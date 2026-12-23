@@ -40,7 +40,7 @@ func TestGoUnarySelfLoop(t *testing.T) {
 		t.Fatalf("call: %v", err)
 	}
 	if resp.GetMessage() != "hi-go" || resp.GetFrom() != "go-server" {
-		t.Fatalf("unexpected resp: %+v", resp)
+		t.Fatalf("unexpected resp: %+v", &resp)
 	}
 }
 
