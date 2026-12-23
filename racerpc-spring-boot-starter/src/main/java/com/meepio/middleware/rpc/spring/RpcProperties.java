@@ -82,6 +82,9 @@ public class RpcProperties {
         private int port = 18888;
         private long heartbeatIntervalMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS;
         private long heartbeatTimeoutMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS;
+        private TlsProps tls = new TlsProps();
+        public TlsProps getTls() { return tls; }
+        public void setTls(TlsProps tls) { this.tls = tls; }
         public long getHeartbeatIntervalMillis() { return heartbeatIntervalMillis; }
         public void setHeartbeatIntervalMillis(long value) { this.heartbeatIntervalMillis = value; }
         public long getHeartbeatTimeoutMillis() { return heartbeatTimeoutMillis; }
@@ -90,6 +93,25 @@ public class RpcProperties {
         public void setType(String type) { this.type = type; }
         public int getPort() { return port; }
         public void setPort(int port) { this.port = port; }
+    }
+
+    /** native 传输的 TLS 配置，路径均为 PEM 文件。任意一项非空即开启 TLS。 */
+    public static class TlsProps {
+        private String certChain;
+        private String privateKey;
+        private String trustCert;
+        private boolean requireClientAuth;
+        private boolean insecureSkipVerify;
+        public String getCertChain() { return certChain; }
+        public void setCertChain(String certChain) { this.certChain = certChain; }
+        public String getPrivateKey() { return privateKey; }
+        public void setPrivateKey(String privateKey) { this.privateKey = privateKey; }
+        public String getTrustCert() { return trustCert; }
+        public void setTrustCert(String trustCert) { this.trustCert = trustCert; }
+        public boolean isRequireClientAuth() { return requireClientAuth; }
+        public void setRequireClientAuth(boolean requireClientAuth) { this.requireClientAuth = requireClientAuth; }
+        public boolean isInsecureSkipVerify() { return insecureSkipVerify; }
+        public void setInsecureSkipVerify(boolean insecureSkipVerify) { this.insecureSkipVerify = insecureSkipVerify; }
     }
 
     public static class RegistryProps {

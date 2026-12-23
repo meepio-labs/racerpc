@@ -12,6 +12,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.handler.ssl.SslContext;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,16 +41,22 @@ public class NativeTransport implements Transport {
 
     private final long intervalMillis;
     private final long timeoutMillis;
+    private final SslContext sslContext;
 
     public NativeTransport(InstanceInfo instance) {
         this(instance, NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS,
-                NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS);
+                NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS, null);
     }
 
     NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis) {
+        this(instance, intervalMillis, timeoutMillis, null);
+    }
+
+    NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis, SslContext sslContext) {
         this.instance = instance;
         this.intervalMillis = intervalMillis;
         this.timeoutMillis = timeoutMillis;
+        this.sslContext = sslContext;
     }
 
     public int getReconnectCount() {
@@ -63,6 +70,10 @@ public class NativeTransport implements Transport {
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
+                        if (sslContext != null) {
+                            ch.pipeline().addLast(sslContext.newHandler(ch.alloc(),
+                                    instance.getHost(), instance.getPort()));
+                        }
                         ch.pipeline().addLast(new FrameDecoder());
                         ch.pipeline().addLast(new FrameEncoder());
                         if (intervalMillis > 0) {
