@@ -1,0 +1,40 @@
+README.md
+  h_3407f4a8b1f0e2 77
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 174,192,395,539
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 356-377
+docs/TRD.md
+  h_3407f4a8b1f0e2 191-192
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/LoadBalanceWiringTest.java
+  h_3407f4a8b1f0e2 1-101
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/ConsistentHashLoadBalance.java
+  h_3407f4a8b1f0e2 1-116
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/FailoverClusterInvoker.java
+  h_3407f4a8b1f0e2 7,9,15-16,40-41,47,53-60,66,71
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/LoadBalance.java
+  h_3407f4a8b1f0e2 5,7,11-13,20-38
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/LoadBalanceRegistry.java
+  h_3407f4a8b1f0e2 1-88
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/ConsistentHashLoadBalanceTest.java
+  h_3407f4a8b1f0e2 1-101
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/FailoverClusterInvokerTest.java
+  h_3407f4a8b1f0e2 1-142
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/LoadBalanceRegistryTest.java
+  h_3407f4a8b1f0e2 1-71
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 4,8,24-25,135-151
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcReferencedBeanPostProcessor.java
+  h_3407f4a8b1f0e2 8,57,68,78-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1bcc79b35938c2045e342db644df7a27a4142d53",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
