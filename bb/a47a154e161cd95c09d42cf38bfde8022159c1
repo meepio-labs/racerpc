@@ -1,0 +1,36 @@
+README.md
+  h_3407f4a8b1f0e2 67,97-98
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 329-370
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 40-44,127
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 19
+racerpc-node/governance/circuitbreaker.js
+  h_3407f4a8b1f0e2 1-100
+racerpc-node/governance/client_governance.js
+  h_3407f4a8b1f0e2 1-28
+racerpc-node/governance/index.js
+  h_3407f4a8b1f0e2 1-24
+racerpc-node/governance/ratelimit.js
+  h_3407f4a8b1f0e2 1-54
+racerpc-node/governance/retry.js
+  h_3407f4a8b1f0e2 1-98
+racerpc-node/index.js
+  h_3407f4a8b1f0e2 7,15
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 12
+racerpc-node/test/governance.test.js
+  h_3407f4a8b1f0e2 1-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bba47a154e161cd95c09d42cf38bfde8022159c1",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
