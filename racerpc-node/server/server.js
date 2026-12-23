@@ -3,6 +3,7 @@
 // Unary + streaming RPC 服务端，与 Java native / Go / Python server 互通。
 
 const net = require('node:net');
+const tls = require('node:tls');
 
 const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
@@ -17,7 +18,10 @@ function _peerAddr(sock) {
 }
 
 class Server {
-  constructor() {
+  constructor(opts) {
+    opts = opts || {};
+    // Native listener TLS options (cert, key, ca, requestCert, rejectUnauthorized).
+    this._tlsOptions = opts.tls || null;
     this._handlers = new Map();          // serviceKey#methodName -> unary handler
     this._streamHandlers = new Map();    // serviceKey#methodName -> server-streaming handler
     this._bidiHandlers = new Map();      // serviceKey#methodName -> {newMsg, handle}
@@ -104,7 +108,9 @@ class Server {
 
   start(addr = { host: '127.0.0.1', port: 0 }) {
     return new Promise((resolve, reject) => {
-      this._ln = net.createServer((sock) => this._serve(sock));
+      this._ln = this._tlsOptions
+        ? tls.createServer(this._tlsOptions, (sock) => this._serve(sock))
+        : net.createServer((sock) => this._serve(sock));
       this._ln.on('error', (e) => {
         this._log('error', 'rpc listen failed', { addr, err: String(e && e.message || e) });
         reject(e);

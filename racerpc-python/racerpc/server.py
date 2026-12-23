@@ -189,8 +189,10 @@ class Server:
     # 默认 server 侧 handler 超时，对齐 client 默认调用超时。
     DEFAULT_HANDLER_TIMEOUT = 10.0
 
-    def __init__(self, addr):
+    def __init__(self, addr, tls_config=None):
         self.addr = addr
+        self._tls_config = tls_config
+        self._tls_context = None
         self._handlers = {}
         self._stream_handlers = {}
         self._bidi_handlers = {}
@@ -258,6 +260,10 @@ class Server:
         """设置 server 侧 handler 超时（秒）。超时回 TIMEOUT，handler 线程仍会跑完
         （Python 无法强杀线程），inflight 在 handler 真正结束时释放。<=0 不限。"""
         self._handler_timeout = float(seconds) if seconds else 0.0
+
+    def set_tls_config(self, tls_config):
+        """配置 native 监听 TLS；需要在 start 前调用。None 保持明文。"""
+        self._tls_config = tls_config
 
     def publish(self, registry, instance):
         """绑定注册中心与自身实例：start 成功后注册，shutdown 在摘流与排空之间注销。
@@ -392,6 +398,8 @@ class Server:
             return True
 
     def start(self):
+        if self._tls_config is not None and self._tls_config.enabled:
+            self._tls_context = self._tls_config.create_server_context()
         try:
             self._ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -445,11 +453,21 @@ class Server:
                 conn, _ = self._ln.accept()
             except OSError:
                 return
-            with self._conns_lock:
-                self._conns.add(conn)
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
+        if self._tls_context is not None:
+            try:
+                conn = self._tls_context.wrap_socket(conn, server_side=True)
+            except OSError as e:
+                self._log("warn", "rpc TLS handshake failed", err=str(e))
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+        with self._conns_lock:
+            self._conns.add(conn)
         buf = b""
         conn_lock = threading.Lock()
         bidi_streams = {}  # stream_id -> BidiReceiver

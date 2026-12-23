@@ -41,7 +41,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | 序列化选择 | Java Consumer 默认 `HESSIAN2`，可以通过 `rpc.serialize.type` 选择 `PROTOBUF` 或 `JSON`。Java Provider 按每一帧的 `serializeType` 解码，默认接收三种格式，可用 `rpc.serialize.allowed-types` 限定。四语言互通采用 `PROTOBUF`，双方使用同一份业务 `.proto`，Java 端在 `TypeRegistry` 登记消息类型。 |
 | 调用形态 | 四端均提供一问一答（unary）。Java 提供 `exportStream` 和 `invokeStream` 支持服务端流。Go、Node.js 和 Python 还提供双向流 API，调用方可以连续发送消息并单独关闭发送方向。RACE 用 `streamId` 关联同一条连接上的流，使用 OPEN、DATA、CLOSE、RST 帧表达流的生命周期。 |
 | 长连接与心跳 | 四端原生客户端默认在读空闲 **30 秒**后发 PING，等待同一连接上匹配的 PONG，默认 **5 秒**超时。服务端在传输层应答。Java 可通过 `rpc.transport.heartbeat-interval-millis` 和 `rpc.transport.heartbeat-timeout-millis`调整。单独测端口的协议往返，可在 `racerpc-go` 中执行 `go run ./cmd/raceping 127.0.0.1:18888`。这个探针覆盖 TCP 和 RACE 心跳处理。 |
-| 传输加密 | Java native 传输支持 TLS 与双向认证，证书为 PEM 格式，配置前缀 `rpc.transport.tls.*`。Provider 开启 TLS 却缺少证书会启动失败，不会退回明文。gRPC、Thrift 监听端口维持明文，Go、Node.js、Python 客户端暂未实现 TLS。 |
+| 传输加密 | 四端 native 传输均支持 TLS 与双向认证。Java 使用 `rpc.transport.tls.*` 和 PEM 文件，Go 使用 `client.Config.TLSConfig` 与 `Server.SetTLSConfig`，Python 使用 `racerpc.tls.TlsConfig`，Node.js 向 `Server` 或 `Client` 传入 `tls` 选项。客户端自动重连复用同一 TLS 配置。gRPC、Thrift 监听端口维持各自协议的明文入口。 |
 
 [帧编解码器](racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultFrameCodec.java) · [业务 Echo 契约](racerpc-example/src/main/proto/demo/echo.proto) · [raceping](racerpc-go/cmd/raceping)
 
