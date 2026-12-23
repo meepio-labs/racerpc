@@ -49,6 +49,11 @@ public class GrpcTransportServer implements TransportServer {
     }
 
     @Override
+    public void setMaxConnections(int maxConnections) {
+        connections.setMaxConnections(maxConnections);
+    }
+
+    @Override
     public void bind(int port, Consumer<Frame> onFrame) {
         this.onFrame = onFrame;
         try {

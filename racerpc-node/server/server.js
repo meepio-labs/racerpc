@@ -48,6 +48,8 @@ class Server {
     this._drainWaiters = [];             // inflight 归零时的等待回调
     this._stopped = false;
     this._conns = new Set();             // 活跃 client 连接
+    this._maxConnections = 10000;        // 入站连接上限，<=0 不限
+    this._admitted = new Set();          // 已占位的原始连接（含 TLS 握手中的连接）
   }
 
   register(serviceKey, methodName, handler) {
@@ -67,6 +69,8 @@ class Server {
   setRateLimiter(fn) { this._rateLimiter = fn; }
 
   setMaxInflight(n) { this._maxInflight = n; }
+
+  setMaxConnections(n) { this._maxConnections = n; }
 
   // 注入结构化 logger：fn(level, msg, fields)。默认 no-op（对齐 Go io.Discard）。
   setLogger(fn) { this._log = fn; }
@@ -119,9 +123,15 @@ class Server {
 
   start(addr = { host: '127.0.0.1', port: 0 }) {
     return new Promise((resolve, reject) => {
-      this._ln = this._tlsOptions
-        ? tls.createServer(this._tlsOptions, (sock) => this._serve(sock))
-        : net.createServer((sock) => this._serve(sock));
+      if (this._tlsOptions) {
+        this._ln = tls.createServer(this._tlsOptions, (sock) => this._serve(sock));
+        // TLS 回调在握手完成后才触发，原始连接先在这里占位，避免握手连接绕过上限。
+        this._ln.on('connection', (sock) => { this._admit(sock); });
+      } else {
+        this._ln = net.createServer((sock) => {
+          if (this._admit(sock)) this._serve(sock);
+        });
+      }
       this._ln.on('error', (e) => {
         this._log('error', 'rpc listen failed', { addr, err: String(e && e.message || e) });
         reject(e);
@@ -143,9 +153,21 @@ class Server {
 
   // 强制关闭所有活跃 client 连接（测试/运维用）。
   disconnectAll() {
-    for (const sock of this._conns) {
+    for (const sock of this._admitted) {
       try { sock.destroy(); } catch (_) {}
     }
+  }
+
+  _admit(sock) {
+    if (this._maxConnections > 0 && this._admitted.size >= this._maxConnections) {
+      this._log('warn', 'rpc reject connection: max connections reached',
+        { addr: _peerAddr(sock), max: this._maxConnections });
+      try { sock.destroy(); } catch (_) {}
+      return false;
+    }
+    this._admitted.add(sock);
+    sock.on('close', () => { this._admitted.delete(sock); });
+    return true;
   }
 
   _serve(sock) {

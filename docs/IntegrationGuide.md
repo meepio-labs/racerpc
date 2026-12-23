@@ -184,6 +184,7 @@ rpc:
 |------|------|------|
 | rpc.transport.type | native | 协议栈，native 自研 | grpc 双栈 |
 | rpc.transport.port | 18888 | Provider 监听端口；Consumer 设 0 不监听 |
+| rpc.transport.max-connections | 10000 | 每个协议监听器的入站连接上限，小于等于 0 表示不限。超限连接会被立即关闭，已建立连接不受影响。 |
 | rpc.registry.type | static | static 仅同 JVM 可见，nacos 提供跨进程服务发现 |
 | rpc.registry.address | — | 选择 nacos 时必填 |
 | rpc.governance.timeout-millis | 3000 | 方法级可在 `@RpcReferenced` 覆盖 |

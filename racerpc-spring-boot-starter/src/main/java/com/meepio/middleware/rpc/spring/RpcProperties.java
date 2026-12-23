@@ -2,6 +2,7 @@ package com.meepio.middleware.rpc.spring;
 
 import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.governance.consumer.ConsumerRule;
+import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -80,6 +81,7 @@ public class RpcProperties {
     public static class TransportProps {
         private String type = "native";
         private int port = 18888;
+        private int maxConnections = TransportServer.DEFAULT_MAX_CONNECTIONS;
         private long heartbeatIntervalMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS;
         private long heartbeatTimeoutMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS;
         private TlsProps tls = new TlsProps();
@@ -93,6 +95,8 @@ public class RpcProperties {
         public void setType(String type) { this.type = type; }
         public int getPort() { return port; }
         public void setPort(int port) { this.port = port; }
+        public int getMaxConnections() { return maxConnections; }
+        public void setMaxConnections(int maxConnections) { this.maxConnections = maxConnections; }
     }
 
     /** native 传输的 TLS 配置，路径均为 PEM 文件。任意一项非空即开启 TLS。 */

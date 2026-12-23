@@ -197,6 +197,8 @@ class _BidiQueue:
 class Server:
     # 默认 inflight 上限（批次 6⑧）：背压端到端生效的前置。<=0 不限。
     DEFAULT_MAX_INFLIGHT = 1024
+    # 默认入站连接上限，与其他 SDK 保持一致。<=0 不限。
+    DEFAULT_MAX_CONNECTIONS = 10000
     # 默认 server 侧 handler 超时，对齐 client 默认调用超时。
     DEFAULT_HANDLER_TIMEOUT = 10.0
 
@@ -223,6 +225,8 @@ class Server:
         self._stopped = False
         self._conns = set()
         self._conns_lock = threading.Lock()
+        self._max_connections = self.DEFAULT_MAX_CONNECTIONS
+        self._active_connections = 0
         # handler 超时
         self._handler_timeout = self.DEFAULT_HANDLER_TIMEOUT
         # 服务注册（可选）：start 成功后注册，shutdown 在摘流与排空之间注销。
@@ -267,6 +271,11 @@ class Server:
     def set_max_inflight(self, n):
         """设置 Provider 端 inflight 并发上限（<=0 不限）。溢出回 LIMIT: server busy。"""
         self._max_inflight = n
+
+    def set_max_connections(self, n):
+        """设置入站连接上限（<=0 不限）。超过上限的新连接会被立即关闭。"""
+        with self._conns_lock:
+            self._max_connections = n
 
     def set_handler_timeout(self, seconds):
         """设置 server 侧 handler 超时（秒）。超时回 TIMEOUT，handler 线程仍会跑完
@@ -493,9 +502,30 @@ class Server:
                 except Exception:
                     pass
                 return
+            with self._conns_lock:
+                if self._max_connections > 0 and self._active_connections >= self._max_connections:
+                    rejected = True
+                else:
+                    self._active_connections += 1
+                    rejected = False
+            if rejected:
+                self._log("warn", "rpc reject connection: max connections reached",
+                          addr=_peer_ok(conn), max=self._max_connections)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
+        try:
+            self._serve_admitted(conn)
+        finally:
+            with self._conns_lock:
+                self._active_connections = max(0, self._active_connections - 1)
+
+    def _serve_admitted(self, conn):
         if self._tls_context is not None:
             try:
                 conn = self._tls_context.wrap_socket(conn, server_side=True)
