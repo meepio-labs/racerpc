@@ -1,0 +1,98 @@
+.github/workflows/release.yml
+  h_3407f4a8b1f0e2 1-141
+.gitignore
+  h_3407f4a8b1f0e2 48-49
+CHANGELOG.md
+  h_3407f4a8b1f0e2 1-39
+README.md
+  h_3407f4a8b1f0e2 70
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 73,338
+docs/Release.md
+  h_3407f4a8b1f0e2 1-53
+docs/site/index.html
+  h_3407f4a8b1f0e2 86,251
+pom.xml
+  h_3407f4a8b1f0e2 9,34-41
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen-maven-plugin/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen-maven-plugin/src/main/java/com/meepio/middleware/rpc/codegen/maven/RpcCodegenMojo.java
+  h_3407f4a8b1f0e2 30
+racerpc-codegen/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-apollo/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-example/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-go/client/cluster.go
+  h_3407f4a8b1f0e2 42-45,79-92,96-101,107-110,219-220,226-232,241-249
+racerpc-go/client/cluster_test.go
+  h_3407f4a8b1f0e2 17-72
+racerpc-go/frame/frame.go
+  h_3407f4a8b1f0e2 26-35,136-146,148,157-162
+racerpc-go/frame/frame_test.go
+  h_3407f4a8b1f0e2 5,65-122
+racerpc-governance-sentinel/pom.xml
+  h_3407f4a8b1f0e2 5
+racerpc-governance/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-java/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 26,31-32,38,106,108-112
+racerpc-node/frame/frame.js
+  h_3407f4a8b1f0e2 16-22,84-92,95,114-119,176,183
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 6-23
+racerpc-node/test/cluster.test.js
+  h_3407f4a8b1f0e2 104-130
+racerpc-node/test/frame.test.js
+  h_3407f4a8b1f0e2 9-10,82-112
+racerpc-observability/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-protocol/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 347-348,374,382
+racerpc-python/racerpc/cluster_client.py
+  h_3407f4a8b1f0e2 30,34-47,51-53,125-131
+racerpc-python/racerpc/frame.py
+  h_3407f4a8b1f0e2 16-22,91-94,97-102,105,110-116,120-126,159,162,167,169,173,175
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 500-501,526-531
+racerpc-python/tests/test_cluster_client.py
+  h_3407f4a8b1f0e2 8,14,159-190
+racerpc-python/tests/test_frame_limits.py
+  h_3407f4a8b1f0e2 1-78
+racerpc-python/tests/test_logging.py
+  h_3407f4a8b1f0e2 83-86,89-91
+racerpc-registry-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-transport-grpc/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-transport-native/pom.xml
+  h_3407f4a8b1f0e2 7
+racerpc-transport-thrift/pom.xml
+  h_3407f4a8b1f0e2 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b25fb51edb48ed3810588abd8ec9e2ce0ff863ab",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
