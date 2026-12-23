@@ -80,10 +80,15 @@ class ServerLoggingTest(unittest.TestCase):
             host, port = srv.actual_addr()
             c = cli_mod.Client((host, port))
             try:
-                # 启动 shutdown（异步摘流），随后发请求应被拒
+                # 先完成一次调用，确保连接已建立、读循环已就绪
+                _safe_call(c, SERVICE_KEY, "echo")
+                # 启动 shutdown（异步摘流），等到确实进入 draining 再发请求，
+                # 避免依赖 sleep 的时序竞态
                 threading.Thread(target=lambda: srv.shutdown(timeout=2.0),
                                  daemon=True).start()
-                time.sleep(0.1)
+                deadline = time.time() + 2.0
+                while time.time() < deadline and not srv.is_draining():
+                    time.sleep(0.005)
                 _safe_call(c, SERVICE_KEY, "echo")
                 deadline = time.time() + 1.0
                 while time.time() < deadline and not cap.find("reject"):

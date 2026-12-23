@@ -344,7 +344,8 @@ class Client:
         watchdog = None
         nonce = 0
         next_probe = time.monotonic() + self._heartbeat_interval
-        buf = b""
+        # bytearray 追加是摊还 O(1)，避免大帧按 4KB 分片到达时反复整体拷贝。
+        buf = bytearray()
         try:
             if self._heartbeat_interval:
                 selector = selectors.DefaultSelector()
@@ -370,7 +371,7 @@ class Client:
                         f, consumed = frame.decode(buf)
                     except frame.ShortReadError:
                         break
-                    buf = buf[consumed:]
+                    del buf[:consumed]
                     if (watchdog is not None and f.frame_type == frame.FRAME_HEARTBEAT_PONG
                             and f.request_id == nonce):
                         watchdog.cancel()
@@ -378,7 +379,7 @@ class Client:
                     if selector is not None and watchdog is None:
                         next_probe = time.monotonic() + self._heartbeat_interval
                     self._dispatch(f)
-        except (OSError, ValueError, frame.MagicMismatchError):
+        except (OSError, ValueError, frame.MagicMismatchError, frame.FrameTooLargeError):
             pass
         finally:
             if watchdog is not None:

@@ -6,7 +6,8 @@ const assert = require('node:assert');
 const {
   Frame, encode, decode, HEADER_LENGTH, GOLDEN_HEX,
   FRAME_REQUEST, FRAME_RESPONSE, CONSISTENCY_AP,
-  ShortReadError, MagicMismatchError,
+  MAX_BODY_LENGTH, MAX_ATTACH_LENGTH,
+  ShortReadError, MagicMismatchError, FrameTooLargeError,
 } = require('../frame/frame.js');
 
 // 构造与 Java/Go/Python 三端 golden 同源的帧：
@@ -77,4 +78,35 @@ test('magic mismatch', () => {
   const bad = Buffer.alloc(HEADER_LENGTH + 6);
   bad.writeUInt32BE(0xDEADBEEF, 0);
   assert.throws(() => decode(bad), MagicMismatchError);
+});
+
+// 头部声明超限长度时必须在解析到头部就失败，不能等 payload 收齐再判，
+// 否则对端只要持续发送字节就能把读缓冲撑爆。
+function oversizedHeader(bodyLen, attachLen) {
+  const hdr = Buffer.alloc(HEADER_LENGTH);
+  hdr.writeUInt32BE(0x52414345, 0);
+  hdr.writeUInt8(1, 4);
+  hdr.writeUInt8(FRAME_REQUEST, 5);
+  hdr.writeUInt8(1, 6);
+  hdr.writeUInt8(CONSISTENCY_AP, 8);
+  hdr.writeUInt32BE(bodyLen, 26);
+  hdr.writeUInt32BE(attachLen, 30);
+  return hdr;
+}
+
+test('decode rejects body over limit', () => {
+  assert.throws(() => decode(oversizedHeader(MAX_BODY_LENGTH + 1, 0)),
+    (e) => e instanceof FrameTooLargeError && e.field === 'bodyLength');
+});
+
+test('decode rejects attachments over limit', () => {
+  assert.throws(() => decode(oversizedHeader(0, MAX_ATTACH_LENGTH + 1)),
+    (e) => e instanceof FrameTooLargeError && e.field === 'attachLength');
+});
+
+test('decode accepts body exactly at limit', () => {
+  const buf = encode(new Frame({ body: Buffer.alloc(MAX_BODY_LENGTH) }));
+  const { frame, consumed } = decode(buf);
+  assert.strictEqual(consumed, buf.length);
+  assert.strictEqual(frame.body.length, MAX_BODY_LENGTH);
 });

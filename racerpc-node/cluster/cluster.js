@@ -23,15 +23,19 @@ class ClusterClient {
     this._retries = Math.max(0, Number(options.retries) || 0);
     this._idempotent = !!options.idempotent;
     this._pools = new Map(); // serviceKey -> Endpoint[]
+    this._subscriptions = new Set(); // 本客户端发起的订阅，close 时逐个退订
     this._closed = false;
   }
 
   subscribe(serviceKey) {
+    if (this._closed) throw new Error('cluster client closed');
+    this._subscriptions.add(serviceKey);
     return this._registry.subscribe(serviceKey, new SubscribeOptions(AP),
       (svc, instances) => this._onInstances(svc, instances));
   }
 
   _onInstances(serviceKey, instances) {
+    if (this._closed) return; // 关闭后的在途推送直接丢弃，避免重新建连泄漏连接
     const native = (instances || []).filter((instance) =>
       !instance.transportType || instance.transportType === 'native');
     const old = this._pools.get(serviceKey) || [];
@@ -99,7 +103,13 @@ class ClusterClient {
   }
 
   close() {
+    if (this._closed) return;
     this._closed = true;
+    const subscriptions = [...this._subscriptions];
+    this._subscriptions.clear();
+    for (const serviceKey of subscriptions) {
+      try { this._registry.unsubscribe(serviceKey); } catch (_) { /* registry may be gone */ }
+    }
     for (const pool of this._pools.values()) {
       for (const endpoint of pool) endpoint.client.close();
     }

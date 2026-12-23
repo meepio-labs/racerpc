@@ -39,7 +39,10 @@ type ClusterClient struct {
 	mu        sync.RWMutex
 	pools     map[string][]clusterEndpoint
 	instances map[string][]registry.InstanceInfo
-	closed    atomic.Bool
+	// subscribed 记录本客户端发起的订阅，Close 时逐个退订。
+	// 订阅由 ClusterClient 自己发起，调用方拿不到句柄，因此必须由这里负责回收。
+	subscribed []string
+	closed     atomic.Bool
 }
 
 // NewClusterClient constructs a cluster client with weighted-random selection
@@ -73,15 +76,38 @@ func NewClusterClientWithOptions(reg registry.Registry, config Config, options C
 
 // Subscribe starts discovery for a service key and maintains its connection pool.
 func (c *ClusterClient) Subscribe(serviceKey string) error {
-	return c.registry.Subscribe(serviceKey, registry.SubscribeOptions{ConsistencyLevel: registry.AP},
+	if c.closed.Load() {
+		return errors.New("cluster client closed")
+	}
+	c.mu.Lock()
+	for _, key := range c.subscribed {
+		if key == serviceKey {
+			c.mu.Unlock()
+			return nil
+		}
+	}
+	c.subscribed = append(c.subscribed, serviceKey)
+	c.mu.Unlock()
+
+	err := c.registry.Subscribe(serviceKey, registry.SubscribeOptions{ConsistencyLevel: registry.AP},
 		func(svc string, insts []registry.InstanceInfo) {
 			c.onInstances(svc, insts)
 		})
+	if err != nil {
+		c.mu.Lock()
+		c.removeSubscribedLocked(serviceKey)
+		c.mu.Unlock()
+	}
+	return err
 }
 
 func (c *ClusterClient) onInstances(serviceKey string, insts []registry.InstanceInfo) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed.Load() {
+		// 关闭后仍可能收到在途推送：直接丢弃，避免重新建连泄漏连接。
+		return
+	}
 	native := make([]registry.InstanceInfo, 0, len(insts))
 	for _, instance := range insts {
 		if instance.TransportType == "" || instance.TransportType == "native" {
@@ -190,11 +216,18 @@ func isRetryable(err error) bool {
 	return false
 }
 
-// Close closes all pooled connections. The registry subscription is owned by
-// the caller and is not closed here, matching the existing API contract.
+// Close unsubscribes every service key this client subscribed to, then closes
+// all pooled connections. Later registry pushes are ignored.
 func (c *ClusterClient) Close() {
 	if c.closed.Swap(true) {
 		return
+	}
+	c.mu.Lock()
+	subscribed := c.subscribed
+	c.subscribed = nil
+	c.mu.Unlock()
+	for _, serviceKey := range subscribed {
+		c.registry.Unsubscribe(serviceKey)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -203,5 +236,14 @@ func (c *ClusterClient) Close() {
 			_ = endpoint.client.Close()
 		}
 		delete(c.pools, serviceKey)
+	}
+}
+
+func (c *ClusterClient) removeSubscribedLocked(serviceKey string) {
+	for i, key := range c.subscribed {
+		if key == serviceKey {
+			c.subscribed = append(c.subscribed[:i], c.subscribed[i+1:]...)
+			return
+		}
 	}
 }

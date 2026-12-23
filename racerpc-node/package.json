@@ -3,6 +3,24 @@
   "version": "1.0.0",
   "description": "RaceRPC Node.js SDK for the RACE wire protocol.",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "client/",
+    "cluster/",
+    "errcode/",
+    "frame/",
+    "loadbalance/",
+    "metrics/",
+    "proto/",
+    "registry/",
+    "server/",
+    "wire/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/meepio-labs/racerpc.git",
+    "directory": "racerpc-node"
+  },
   "scripts": {
     "test": "node --test --test-force-exit test/*.test.js"
   },

@@ -497,7 +497,8 @@ class Server:
                 return
         with self._conns_lock:
             self._conns.add(conn)
-        buf = b""
+        # bytearray 追加是摊还 O(1)，避免大帧按 4KB 分片到达时反复整体拷贝。
+        buf = bytearray()
         conn_lock = threading.Lock()
         bidi_streams = {}  # stream_id -> BidiReceiver
         bidi_lock = threading.Lock()
@@ -522,7 +523,12 @@ class Server:
                     except frame.MagicMismatchError:
                         self._fail_bidi_all(bidi_streams, bidi_lock)
                         return
-                    buf = buf[consumed:]
+                    except frame.FrameTooLargeError as e:
+                        self._log("warn", "rpc frame too large, closing connection",
+                                  addr=_peer_ok(conn), err=str(e))
+                        self._fail_bidi_all(bidi_streams, bidi_lock)
+                        return
+                    del buf[:consumed]
                     self._handle(conn, f, conn_lock, bidi_streams, bidi_lock)
         finally:
             with self._conns_lock:

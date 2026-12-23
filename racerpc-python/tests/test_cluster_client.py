@@ -5,11 +5,13 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from echo_pb2 import EchoReq, EchoResp
+from racerpc import client as cli_mod
 from racerpc import server as srv_mod
 from racerpc.client import RpcError
 from racerpc.registry import StaticRegistry, InstanceInfo, default_register_options
@@ -152,6 +154,38 @@ class ClusterClientTest(unittest.TestCase):
             host, port = srv.actual_addr()
             reg.register(InstanceInfo(service_key=SERVICE_KEY, host=host, port=port))
         return s1, s2, reg, cc
+
+
+class ClusterClientLifecycleTest(unittest.TestCase):
+    """关闭语义：必须退订，且在途推送不能把连接重新建回来。"""
+
+    def test_close_unsubscribes_and_ignores_late_updates(self):
+        reg = StaticRegistry()
+        cc = ClusterClient(reg)
+        cc.subscribe(SERVICE_KEY)
+        cc.close()
+        self.assertEqual([], cc._subscriptions)
+        with mock.patch.object(cli_mod, "Client",
+                               side_effect=AssertionError("must not dial after close")):
+            reg.register(InstanceInfo(service_key=SERVICE_KEY, host="127.0.0.1", port=1))
+        self.assertEqual({}, cc._pools)
+        with self.assertRaises(RuntimeError):
+            cc.call(SERVICE_KEY, "echo", [EchoReq(message="hi")], EchoResp())
+
+    def test_close_is_idempotent(self):
+        reg = StaticRegistry()
+        cc = ClusterClient(reg)
+        cc.subscribe(SERVICE_KEY)
+        cc.close()
+        cc.close()
+        self.assertEqual([], cc._subscriptions)
+
+    def test_subscribe_after_close_rejected(self):
+        reg = StaticRegistry()
+        cc = ClusterClient(reg)
+        cc.close()
+        with self.assertRaises(RuntimeError):
+            cc.subscribe(SERVICE_KEY)
 
 
 if __name__ == "__main__":
