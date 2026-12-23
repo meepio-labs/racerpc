@@ -1,0 +1,18 @@
+ci/conformance.sh
+  h_3407f4a8b1f0e2 8,83-94,133-134
+racerpc-go/client/client_server_test.go
+  h_3407f4a8b1f0e2 43
+racerpc-go/client/governance_e2e_test.go
+  h_3407f4a8b1f0e2 54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "03f8d22873cafa26649c7a51fb750bd860744b4f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
