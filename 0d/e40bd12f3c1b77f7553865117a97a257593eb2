@@ -1,0 +1,498 @@
+README.md
+  h_3407f4a8b1f0e2 9-10,34,45,64,69,107,112-113
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 71,82,254,307,335,345,403,434,438-439,458,477
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 6,14,27,49,61,71,80,93,112,127,141,162,179,215,235,259,277,286,300,327,349,358,367,384,414,423,436,451,467,478,491,524,544-545,567-568,574,581,603,614
+docs/TRD.md
+  h_3407f4a8b1f0e2 73,309
+docs/error-codes.md
+  h_3407f4a8b1f0e2 4
+docs/site/index.html
+  h_3407f4a8b1f0e2 50,61,71-72,84,94,115,133,186,210,251,262,287,324,364,368-369
+pom.xml
+  h_3407f4a8b1f0e2 7,59
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 7,35,40,45,50,55,60,65,70,75,80,85,90,95,100,106,112
+racerpc-codegen-maven-plugin/pom.xml
+  h_3407f4a8b1f0e2 7,17
+racerpc-codegen-maven-plugin/src/main/java/com/meepio/middleware/rpc/codegen/maven/RpcCodegenMojo.java
+  h_3407f4a8b1f0e2 1,5,28
+racerpc-codegen/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-codegen/src/main/java/com/meepio/middleware/rpc/codegen/RpcProtocPlugin.java
+  h_3407f4a8b1f0e2 1
+racerpc-codegen/src/main/java/com/meepio/middleware/rpc/codegen/RpcStubGenerator.java
+  h_3407f4a8b1f0e2 1,27,51-58,78,114
+racerpc-codegen/src/test/java/com/meepio/middleware/rpc/codegen/RpcProtocPluginTest.java
+  h_3407f4a8b1f0e2 1,26,48-50
+racerpc-codegen/src/test/java/com/meepio/middleware/rpc/codegen/RpcStubGeneratorTest.java
+  h_3407f4a8b1f0e2 1,17,19-20,26
+racerpc-config-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-api/src/main/java/com/meepio/middleware/rpc/config/ConfigCenter.java
+  h_3407f4a8b1f0e2 1
+racerpc-config-api/src/main/java/com/meepio/middleware/rpc/config/ConfigCenterConfig.java
+  h_3407f4a8b1f0e2 1
+racerpc-config-api/src/main/java/com/meepio/middleware/rpc/config/ConfigCenterFactory.java
+  h_3407f4a8b1f0e2 1
+racerpc-config-api/src/main/java/com/meepio/middleware/rpc/config/ConfigListener.java
+  h_3407f4a8b1f0e2 1
+racerpc-config-apollo/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-config-apollo/src/main/java/com/meepio/middleware/rpc/config/apollo/ApolloConfigCenter.java
+  h_3407f4a8b1f0e2 1,7-9
+racerpc-config-apollo/src/main/java/com/meepio/middleware/rpc/config/apollo/ApolloConfigCenterFactory.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-config-apollo/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.config.ConfigCenterFactory
+  h_3407f4a8b1f0e2 1
+racerpc-config-nacos/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-config-nacos/src/main/java/com/meepio/middleware/rpc/config/nacos/NacosConfigCenter.java
+  h_3407f4a8b1f0e2 1,7-9
+racerpc-config-nacos/src/main/java/com/meepio/middleware/rpc/config/nacos/NacosConfigCenterFactory.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-config-nacos/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.config.ConfigCenterFactory
+  h_3407f4a8b1f0e2 1
+racerpc-example/echo.sh
+  h_3407f4a8b1f0e2 20
+racerpc-example/pom.xml
+  h_3407f4a8b1f0e2 4,8,11-13,21
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/api/EchoService.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/api/EchoThriftCodec.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/api/HelloService.java
+  h_3407f4a8b1f0e2 1
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/consumer/ConsumerApplication.java
+  h_3407f4a8b1f0e2 1,3-10
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/provider/HelloServiceImpl.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/provider/ProviderApplication.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-example/src/main/java/com/meepio/middleware/rpc/example/quickstart/EchoDemo.java
+  h_3407f4a8b1f0e2 1,3-18
+racerpc-example/src/main/proto/demo/echo.proto
+  h_3407f4a8b1f0e2 5
+racerpc-example/src/main/resources/application-consumer.yml
+  h_3407f4a8b1f0e2 25
+racerpc-example/src/main/resources/application-multiprotocol.yml
+  h_3407f4a8b1f0e2 8,12-13
+racerpc-example/src/main/resources/application-provider.yml
+  h_3407f4a8b1f0e2 21
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ConformancePaths.java
+  h_3407f4a8b1f0e2 1
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ConsumerGovernanceTest.java
+  h_3407f4a8b1f0e2 1,3-15
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ErrorCodeConformanceTest.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/FailoverPolicyTest.java
+  h_3407f4a8b1f0e2 1,3-6,9-23
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/GovernanceIntegrationTest.java
+  h_3407f4a8b1f0e2 1,3-27,85
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/GracefulShutdownTest.java
+  h_3407f4a8b1f0e2 1,3-21
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/GrpcConformanceTest.java
+  h_3407f4a8b1f0e2 1,3-23
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaBackpressureTimeoutTest.java
+  h_3407f4a8b1f0e2 1,3-20
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaBenchmarkTest.java
+  h_3407f4a8b1f0e2 1-15,38
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoConformanceTest.java
+  h_3407f4a8b1f0e2 1-16,42
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoStreamConformanceTest.java
+  h_3407f4a8b1f0e2 1-12,36
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaNodeConformanceTest.java
+  h_3407f4a8b1f0e2 1,3-15,39
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaPythonConformanceTest.java
+  h_3407f4a8b1f0e2 1,3-15,39
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaPythonStreamConformanceTest.java
+  h_3407f4a8b1f0e2 1-12,37
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/MethodLoadMetricsTest.java
+  h_3407f4a8b1f0e2 1,3-9,11-21
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/MetricsConformanceTest.java
+  h_3407f4a8b1f0e2 1,3-16,38,65
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/MetricsStarterTest.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/NacosDiscoveryIT.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderProtocolsTest.java
+  h_3407f4a8b1f0e2 1,3-13,15-22,38,412
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderSerializationTest.java
+  h_3407f4a8b1f0e2 1,3-14
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RegistryStarterTest.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcConcurrencyTest.java
+  h_3407f4a8b1f0e2 1,3-19
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcFrameLimitsTest.java
+  h_3407f4a8b1f0e2 1,3-13
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java
+  h_3407f4a8b1f0e2 1,3-19
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcStreamTest.java
+  h_3407f4a8b1f0e2 1,3-19
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/TracingIntegrationTest.java
+  h_3407f4a8b1f0e2 1,3-23
+racerpc-go/cmd/benchmark/main.go
+  h_3407f4a8b1f0e2 33
+racerpc-go/cmd/conformance/main.go
+  h_3407f4a8b1f0e2 53,87,113
+racerpc-go/demo/echo.pb.go
+  h_3407f4a8b1f0e2 130-131
+racerpc-go/demo/echo.proto
+  h_3407f4a8b1f0e2 5
+racerpc-go/proto/rpc/wire.pb.go
+  h_3407f4a8b1f0e2 192-193
+racerpc-go/proto/rpc/wire.proto
+  h_3407f4a8b1f0e2 5
+racerpc-governance-sentinel/pom.xml
+  h_3407f4a8b1f0e2 5,9
+racerpc-governance-sentinel/src/main/java/com/meepio/middleware/rpc/governance/sentinel/ProviderQpsSlot.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance-sentinel/src/main/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderAdmission.java
+  h_3407f4a8b1f0e2 1,11-13
+racerpc-governance-sentinel/src/main/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderAutoConfiguration.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance-sentinel/src/main/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderProperties.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance-sentinel/src/main/resources/META-INF/services/com.alibaba.csp.sentinel.slotchain.ProcessorSlot
+  h_3407f4a8b1f0e2 1
+racerpc-governance-sentinel/src/main/resources/META-INF/spring.factories
+  h_3407f4a8b1f0e2 1
+racerpc-governance-sentinel/src/test/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderAdmissionTest.java
+  h_3407f4a8b1f0e2 1,9-10
+racerpc-governance/pom.xml
+  h_3407f4a8b1f0e2 4,8-9
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/CircuitBreaker.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/CircuitState.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/RateLimiter.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/SlidingWindowCircuitBreaker.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/TokenBucketRateLimiter.java
+  h_3407f4a8b1f0e2 1
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/CircuitBreakerInvoker.java
+  h_3407f4a8b1f0e2 1,3-13
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/ConsumerGovernance.java
+  h_3407f4a8b1f0e2 1,3-10
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/ConsumerRule.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/RpcFallback.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/provider/RateLimitFilter.java
+  h_3407f4a8b1f0e2 1,3-13,63
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/trace/TracingClusterInvoker.java
+  h_3407f4a8b1f0e2 1,3-10
+racerpc-governance/src/test/java/com/meepio/middleware/rpc/governance/CircuitPermitTest.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/pom.xml
+  h_3407f4a8b1f0e2 7,16,20,24,28
+racerpc-java/src/main/java/com/meepio/middleware/rpc/RpcErrorCode.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/RpcException.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/ClusterInvoker.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/FailfastClusterInvoker.java
+  h_3407f4a8b1f0e2 1,3,26-27
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/FailoverClusterInvoker.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/Invocation.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/InvocationAction.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/InvocationOptions.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/LoadBalance.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/RandomLoadBalance.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/Router.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/ContextMapper.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/DefaultContextMapper.java
+  h_3407f4a8b1f0e2 1,3-5,44
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/LifecycleManager.java
+  h_3407f4a8b1f0e2 1,3-4,44
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/ReferFactory.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/ReferInvocationHandler.java
+  h_3407f4a8b1f0e2 1,3-9
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RegistryDiscovery.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java
+  h_3407f4a8b1f0e2 1-18,42,150,155,371
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcIdempotent.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcRequest.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcResponse.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 1-14,217,476
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcTimers.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/SafeMetrics.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/ServiceKeyUtil.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 1-12,24,29,35,41
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamService.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/UnaryAdmission.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/UnaryCallPolicy.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/UnaryHooks.java
+  h_3407f4a8b1f0e2 1,3,47-48
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/UnaryInterceptor.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/extension/ExtensionLoader.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/Hessian2Serializer.java
+  h_3407f4a8b1f0e2 1,5
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/JsonSerializer.java
+  h_3407f4a8b1f0e2 1,5
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/ProtobufSerializer.java
+  h_3407f4a8b1f0e2 1,6-9
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/SerializeException.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/Serializer.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/SerializerFactory.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/wire/TypeRegistry.java
+  h_3407f4a8b1f0e2 1,13
+racerpc-java/src/main/java/com/meepio/middleware/rpc/serialize/wire/WireEnvelopeCodec.java
+  h_3407f4a8b1f0e2 1,5-9
+racerpc-java/src/main/java/com/meepio/middleware/rpc/stream/DefaultStreamManager.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/stream/StreamHandler.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/stream/StreamManager.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/ProviderProtocol.java
+  h_3407f4a8b1f0e2 1
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/Transport.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TransportFactory.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TransportServer.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-java/src/test/java/com/meepio/middleware/rpc/serialize/ProtobufSerializerTest.java
+  h_3407f4a8b1f0e2 1,5-7
+racerpc-java/src/test/java/com/meepio/middleware/rpc/serialize/wire/WireEnvelopeCodecTest.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-node/cmd/conformance.js
+  h_3407f4a8b1f0e2 18
+racerpc-node/demo/echo.proto
+  h_3407f4a8b1f0e2 5
+racerpc-node/proto/rpc/wire.proto
+  h_3407f4a8b1f0e2 5
+racerpc-observability/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/DefaultLoggingProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/LoggingProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/MetricsProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/MetricsRegistry.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/NoopMetricsProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/NoopTraceProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/PrometheusMetricsProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/SkyWalkingTraceProvider.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/TraceProvider.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/TraceSpan.java
+  h_3407f4a8b1f0e2 1
+racerpc-observability/src/test/java/com/meepio/middleware/rpc/observation/PrometheusMetricsProviderTest.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/pom.xml
+  h_3407f4a8b1f0e2 7
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/AttachmentsCodec.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/CompressType.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/ConsistencyLevel.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/ControlAction.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultAttachmentsCodec.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultFrameCodec.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/Frame.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/FrameCodec.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/FrameProtocolException.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/FrameType.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/InvocationContext.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/ProtocolConstants.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/SerializeType.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/main/proto/rpc/wire.proto
+  h_3407f4a8b1f0e2 5
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameGoldenTest.java
+  h_3407f4a8b1f0e2 1
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameLimitsTest.java
+  h_3407f4a8b1f0e2 1
+racerpc-python/cmd/benchmark.py
+  h_3407f4a8b1f0e2 20
+racerpc-python/cmd/conformance.py
+  h_3407f4a8b1f0e2 23
+racerpc-python/echo_pb2.py
+  h_3407f4a8b1f0e2 27,34
+racerpc-python/proto/echo.proto
+  h_3407f4a8b1f0e2 5
+racerpc-python/proto/rpc/wire.proto
+  h_3407f4a8b1f0e2 5
+racerpc-python/rpc/wire_pb2.py
+  h_3407f4a8b1f0e2 27,34
+racerpc-registry-api/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/InstanceInfo.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/NotifyListener.java
+  h_3407f4a8b1f0e2 1
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/RegisterOptions.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/Registry.java
+  h_3407f4a8b1f0e2 1
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/RegistryConfig.java
+  h_3407f4a8b1f0e2 1
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/RegistryException.java
+  h_3407f4a8b1f0e2 1
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/RegistryFactory.java
+  h_3407f4a8b1f0e2 1
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/StaticRegistry.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/SubscribeOptions.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-registry-nacos/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-registry-nacos/src/main/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistry.java
+  h_3407f4a8b1f0e2 1,3-10
+racerpc-registry-nacos/src/main/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistryFactory.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-registry-nacos/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.registry.RegistryFactory
+  h_3407f4a8b1f0e2 1
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 4,8-13
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/EnableRpc.java
+  h_3407f4a8b1f0e2 1
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/ProtocolListeners.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 1,3-18,21,23-34
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 1,3-5,139-140,149-150,153-154,188
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcReferenced.java
+  h_3407f4a8b1f0e2 1
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcReferencedBeanPostProcessor.java
+  h_3407f4a8b1f0e2 1,3-9
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcService.java
+  h_3407f4a8b1f0e2 1
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcServiceBeanPostProcessor.java
+  h_3407f4a8b1f0e2 1
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcServicePublisher.java
+  h_3407f4a8b1f0e2 1,3-8
+racerpc-spring-boot-starter/src/main/resources/META-INF/spring.factories
+  h_3407f4a8b1f0e2 2
+racerpc-transport-grpc/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcChannelRegistry.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcConnections.java
+  h_3407f4a8b1f0e2 1
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcContextMapper.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcContract.java
+  h_3407f4a8b1f0e2 1
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcFrameAdapter.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcFrameService.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransport.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransportFactory.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransportServer.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/StandardGrpcListener.java
+  h_3407f4a8b1f0e2 1,5-10
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/StandardGrpcProtocol.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-grpc/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.transport.ProviderProtocol
+  h_3407f4a8b1f0e2 1
+racerpc-transport-grpc/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.transport.TransportFactory
+  h_3407f4a8b1f0e2 1
+racerpc-transport-native/pom.xml
+  h_3407f4a8b1f0e2 5,12
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/FrameDecoder.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/FrameEncoder.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeChannelInboundHandler.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeHeartbeatHandler.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeResponseWriter.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportFactory.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportServer.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/ServerChannelRegistry.java
+  h_3407f4a8b1f0e2 1
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/ServerFrameHandler.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-native/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.transport.TransportFactory
+  h_3407f4a8b1f0e2 1
+racerpc-transport-native/src/test/java/com/meepio/middleware/rpc/transport/nativec/FrameDecoderLimitsTest.java
+  h_3407f4a8b1f0e2 1,3-6
+racerpc-transport-native/src/test/java/com/meepio/middleware/rpc/transport/nativec/NativeHeartbeatTest.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-transport-native/src/test/java/com/meepio/middleware/rpc/transport/nativec/NativeReplyRoutingTest.java
+  h_3407f4a8b1f0e2 1,3-4
+racerpc-transport-thrift/pom.xml
+  h_3407f4a8b1f0e2 4,8
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftDispatch.java
+  h_3407f4a8b1f0e2 1,3-7
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftListener.java
+  h_3407f4a8b1f0e2 1,3-5
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftMethod.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftMethodCodec.java
+  h_3407f4a8b1f0e2 1
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftProtocol.java
+  h_3407f4a8b1f0e2 1,3
+racerpc-transport-thrift/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.transport.ProviderProtocol
+  h_3407f4a8b1f0e2 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0de40bd12f3c1b77f7553865117a97a257593eb2",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
