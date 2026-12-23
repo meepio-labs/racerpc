@@ -156,3 +156,29 @@ func TestEncodeDefaultsToVersionOne(t *testing.T) {
 		t.Fatalf("default wire version = %d; want %d", version, Version)
 	}
 }
+
+// Java DefaultFrameCodec 会拒绝未知版本，Go 必须同样拒绝，否则协议升版时四端行为分叉。
+func TestDecodeRejectsUnsupportedVersion(t *testing.T) {
+	enc := Encode(&Frame{FrameType: FrameRequest, SerializeType: SerializeProtobuf, ConsistencyLevel: ConsistencyAP})
+	enc[4] = Version + 1
+	_, _, err := Decode(enc)
+	bad, ok := err.(*ErrUnsupportedHeader)
+	if !ok || bad.Field != "version" {
+		t.Fatalf("want version header error, got %v", err)
+	}
+}
+
+// v1 没有实现压缩：收到 GZIP 标识必须当协议错误，不能把压缩字节当明文交给反序列化。
+func TestDecodeRejectsCompression(t *testing.T) {
+	enc := Encode(&Frame{
+		FrameType:        FrameRequest,
+		SerializeType:    SerializeProtobuf,
+		CompressType:     1, // GZIP 占位值
+		ConsistencyLevel: ConsistencyAP,
+	})
+	_, _, err := Decode(enc)
+	bad, ok := err.(*ErrUnsupportedHeader)
+	if !ok || bad.Field != "compressType" {
+		t.Fatalf("want compressType header error, got %v", err)
+	}
+}

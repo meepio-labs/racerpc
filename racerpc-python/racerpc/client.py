@@ -379,7 +379,8 @@ class Client:
                     if selector is not None and watchdog is None:
                         next_probe = time.monotonic() + self._heartbeat_interval
                     self._dispatch(f)
-        except (OSError, ValueError, frame.MagicMismatchError, frame.FrameTooLargeError):
+        except (OSError, ValueError, frame.MagicMismatchError, frame.FrameTooLargeError,
+                frame.UnsupportedHeaderError):
             pass
         finally:
             if watchdog is not None:

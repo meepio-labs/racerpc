@@ -25,6 +25,17 @@ def _peer_ok(conn):
         return None
 
 
+_SERIALIZE_TYPE_NAMES = {
+    frame.SERIALIZE_PROTOBUF: "PROTOBUF",
+    frame.SERIALIZE_HESSIAN2: "HESSIAN2",
+    frame.SERIALIZE_JSON: "JSON",
+}
+
+
+def _serialize_type_name(code):
+    return _SERIALIZE_TYPE_NAMES.get(code, f"UNKNOWN({code})")
+
+
 def _local_advertise_host():
     """取本机第一个非回环 IPv4 地址，取不到时回落到 127.0.0.1。"""
     try:
@@ -528,6 +539,11 @@ class Server:
                                   addr=_peer_ok(conn), err=str(e))
                         self._fail_bidi_all(bidi_streams, bidi_lock)
                         return
+                    except frame.UnsupportedHeaderError as e:
+                        self._log("warn", "rpc unsupported frame header, closing connection",
+                                  addr=_peer_ok(conn), err=str(e))
+                        self._fail_bidi_all(bidi_streams, bidi_lock)
+                        return
                     del buf[:consumed]
                     self._handle(conn, f, conn_lock, bidi_streams, bidi_lock)
         finally:
@@ -578,6 +594,15 @@ class Server:
         """read loop 线程执行：摘流/背压快路径判断同步完成并回拒绝响应；
         通过后提交 executor 异步执行 handler（批次 6⑧），让同连接多请求并发、
         inflight 上限端到端生效。"""
+        # 序列化校验：SDK 只实现 protobuf wire，按 protobuf 解析 HESSIAN2/JSON 字节
+        # 会得到与真实原因无关的解析报错，因此在解析 body 之前直接回 SERIALIZE。
+        if f.serialize_type != frame.SERIALIZE_PROTOBUF:
+            self._log("warn", "rpc reject: unsupported serializeType",
+                      requestId=f.request_id, serializeType=f.serialize_type)
+            body = wire.build_error_response(
+                "SERIALIZE", "provider does not accept " + _serialize_type_name(f.serialize_type))
+            self._send_unary_resp(conn, f, conn_lock, body)
+            return
         # 摘流：快路径
         if self._draining:
             self._log("warn", "rpc reject: draining", requestId=f.request_id)
@@ -699,6 +724,14 @@ class Server:
                 _release_once()
 
     def _handle_stream_open(self, conn, f, conn_lock, bidi_streams, bidi_lock):
+        if f.serialize_type != frame.SERIALIZE_PROTOBUF:
+            self._log("warn", "rpc reject: unsupported serializeType",
+                      requestId=f.request_id, streamId=f.stream_id,
+                      serializeType=f.serialize_type)
+            sender = self._make_sender(conn, f, conn_lock)
+            sender.error("SERIALIZE: provider does not accept " +
+                         _serialize_type_name(f.serialize_type))
+            return
         try:
             parsed = wire.parse_request(f.body)
         except Exception as e:

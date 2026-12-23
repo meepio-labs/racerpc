@@ -91,6 +91,12 @@ public class DefaultFrameCodec implements FrameCodec {
         FrameType frameType = FrameType.of(in.readByte());
         SerializeType serializeType = SerializeType.of(in.readByte());
         CompressType compressType = CompressType.of(in.readByte());
+        if (compressType != CompressType.NONE) {
+            // v1 只传未压缩正文：GZIP/SNAPPY 只是枚举占位，四端都没有解压实现。
+            // 放行会让压缩字节进入反序列化，报出的错误与真实原因无关。
+            throw new FrameProtocolException("unsupported RACE compressType: " + compressType
+                    + ", v1 only transports uncompressed bodies");
+        }
         ConsistencyLevel consistencyLevel = ConsistencyLevel.of(in.readByte());
         in.readByte(); // reserved
         int streamId = in.readInt();
