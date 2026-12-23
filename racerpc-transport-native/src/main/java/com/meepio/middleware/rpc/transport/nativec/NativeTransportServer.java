@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 自研协议栈服务端（Netty）。
@@ -30,6 +31,8 @@ public class NativeTransportServer implements TransportServer {
     private Consumer<Frame> onFrame;
     private Consumer<Frame> sendBackHook;
     private final SslContext sslContext;
+    private volatile int maxConnections = DEFAULT_MAX_CONNECTIONS;
+    private final AtomicInteger activeConnections = new AtomicInteger();
 
     public NativeTransportServer() {
         this(null);
@@ -41,6 +44,15 @@ public class NativeTransportServer implements TransportServer {
 
     public void setSendBackHook(Consumer<Frame> hook) {
         this.sendBackHook = hook;
+    }
+
+    @Override
+    public void setMaxConnections(int maxConnections) {
+        this.maxConnections = maxConnections;
+    }
+
+    int activeConnections() {
+        return activeConnections.get();
     }
 
     private java.util.function.BiConsumer<String, Integer> connections = (protocol, delta) -> { };
@@ -61,8 +73,18 @@ public class NativeTransportServer implements TransportServer {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
+                        int active = activeConnections.incrementAndGet();
+                        if (maxConnections > 0 && active > maxConnections) {
+                            activeConnections.decrementAndGet();
+                            log.warn("native transport rejected connection, max-connections={} reached", maxConnections);
+                            ch.close();
+                            return;
+                        }
                         connections.accept("native", 1);
-                        ch.closeFuture().addListener(done -> connections.accept("native", -1));
+                        ch.closeFuture().addListener(done -> {
+                            activeConnections.decrementAndGet();
+                            connections.accept("native", -1);
+                        });
                         if (sslContext != null) {
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
                         }

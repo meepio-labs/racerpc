@@ -16,12 +16,18 @@ import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 final class ThriftListener implements ProviderProtocol.Listener {
+    private static final Logger log = LoggerFactory.getLogger(ThriftListener.class);
     private final ThriftDispatch dispatch = new ThriftDispatch();
     private EventLoopGroup group;
     private Channel listener;
+    private volatile int maxConnections = DEFAULT_MAX_CONNECTIONS;
+    private final AtomicInteger activeConnections = new AtomicInteger();
 
     @Override
     public boolean export(String key, Class<?> api, Object implementation) {
@@ -36,14 +42,29 @@ final class ThriftListener implements ProviderProtocol.Listener {
     }
 
     @Override
+    public void setMaxConnections(int maxConnections) {
+        this.maxConnections = maxConnections;
+    }
+
+    @Override
     public void bind(int port, Consumer<Frame> processor) {
         group = new NioEventLoopGroup();
         try {
             listener = new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override protected void initChannel(SocketChannel channel) {
+                            int active = activeConnections.incrementAndGet();
+                            if (maxConnections > 0 && active > maxConnections) {
+                                activeConnections.decrementAndGet();
+                                log.warn("thrift transport rejected connection, max-connections={} reached", maxConnections);
+                                channel.close();
+                                return;
+                            }
                             connections.accept("thrift", 1);
-                            channel.closeFuture().addListener(done -> connections.accept("thrift", -1));
+                            channel.closeFuture().addListener(done -> {
+                                activeConnections.decrementAndGet();
+                                connections.accept("thrift", -1);
+                            });
                             channel.pipeline().addLast(new LengthFieldBasedFrameDecoder(
                                     ProtocolConstants.MAX_BODY_LENGTH + 4, 0, 4, 0, 4));
                             channel.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {

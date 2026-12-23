@@ -34,6 +34,10 @@ type RateLimiter interface {
 // <=0 表示不限；显式 SetMaxInflight 可覆盖。
 const defaultMaxInflight = 1024
 
+// defaultMaxConnections caps concurrently accepted client connections.
+// <=0 disables the cap; SetMaxConnections overrides it before Start.
+const defaultMaxConnections = 10000
+
 // defaultHandlerTimeout 默认 server 侧 handler 超时，对齐 client DefaultCallTimeout。
 var defaultHandlerTimeout = 10 * time.Second
 
@@ -60,6 +64,8 @@ type Server struct {
 	logger    *slog.Logger
 	// 活跃连接集合（供 DisconnectAll 测试/运维用：强制断开所有 client）
 	conns map[net.Conn]*connState
+	// 入站连接上限，0 表示不限。在 accept 时原子占位，避免并发超限。
+	maxConnections int
 	// 服务注册（可选）：Start 成功后注册，Shutdown 在摘流与排空之间注销。
 	registry  registry.Registry
 	instance  registry.InstanceInfo
@@ -81,6 +87,7 @@ func New(addr string) *Server {
 		bidiHandlers:   map[string]BidiStreamHandler{},
 		bidiStreams:    map[int32]*BidiReceiver{},
 		handlerTimeout: defaultHandlerTimeout,
+		maxConnections: defaultMaxConnections,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
 	s.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -135,6 +142,14 @@ func (s *Server) SetMaxInflight(n int) {
 	if n > 0 {
 		s.inflightSem = make(chan struct{}, n)
 	}
+}
+
+// SetMaxConnections caps concurrently accepted client connections. Values <=0
+// disable the cap. Must be called before Start.
+func (s *Server) SetMaxConnections(n int) {
+	s.mu.Lock()
+	s.maxConnections = n
+	s.mu.Unlock()
 }
 
 // InFlight 返回当前在途请求数（含 unary/stream/bidi）。
@@ -418,16 +433,30 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
-		go s.serve(conn)
+		cs, admitted := s.reserveConn(conn)
+		if !admitted {
+			s.log().Warn("rpc reject connection: max connections reached",
+				"peer", conn.RemoteAddr().String(), "max", s.maxConnections)
+			_ = conn.Close()
+			continue
+		}
+		go s.serve(conn, cs)
 	}
 }
 
-func (s *Server) serve(conn net.Conn) {
-	defer conn.Close()
-	cs := &connState{}
+func (s *Server) reserveConn(conn net.Conn) (*connState, bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxConnections > 0 && len(s.conns) >= s.maxConnections {
+		return nil, false
+	}
+	cs := &connState{}
 	s.conns[conn] = cs
-	s.mu.Unlock()
+	return cs, true
+}
+
+func (s *Server) serve(conn net.Conn, cs *connState) {
+	defer conn.Close()
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, conn)

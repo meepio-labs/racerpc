@@ -41,6 +41,11 @@ final class ProtocolListeners implements TransportServer {
         servers.values().forEach(server -> server.onConnectionChange(observer));
     }
 
+    @Override
+    public void setMaxConnections(int maxConnections) {
+        servers.values().forEach(server -> server.setMaxConnections(maxConnections));
+    }
+
     List<String> export(String key, Class<?> api, Object bean, RpcProperties.ServiceExposure rule) {
         List<String> published = new ArrayList<>();
         for (String type : rule == null ? servers.keySet() : rule.getProtocols()) {

@@ -162,6 +162,11 @@ final class StandardGrpcListener implements ProviderProtocol.Listener {
     }
 
     @Override
+    public void setMaxConnections(int maxConnections) {
+        connections.setMaxConnections(maxConnections);
+    }
+
+    @Override
     public void bind(int port, Consumer<Frame> processor) {
         this.processor = processor;
         try {

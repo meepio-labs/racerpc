@@ -213,6 +213,7 @@ public class RpcAutoConfiguration {
         TransportServer server = props.getProvider().getListeners().isEmpty()
                 ? transportFactory.createServer(props.getTransport().getPort())
                 : new ProtocolListeners(props.getProvider().getListeners(), transportFactory);
+        server.setMaxConnections(props.getTransport().getMaxConnections());
         RpcProperties.GovernanceProps governance = props.getGovernance();
         RpcServer rpcServer = new RpcServer(server, sf, cm, props.getSerialize().getAllowedTypes(), governance.getQueueCapacity());
         rpcServer.setMaxConnectionInflight(governance.getMaxConnectionInflight());

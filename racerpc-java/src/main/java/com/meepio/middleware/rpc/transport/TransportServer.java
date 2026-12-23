@@ -10,8 +10,14 @@ import java.util.function.Consumer;
  */
 public interface TransportServer {
 
+    /** Default inbound connection cap shared by the Java, Go, Python and Node providers. */
+    int DEFAULT_MAX_CONNECTIONS = 10_000;
+
     /** Report +1 on connection establishment and -1 on termination. */
     default void onConnectionChange(java.util.function.BiConsumer<String, Integer> observer) { }
+
+    /** Cap concurrently accepted inbound connections. Values <= 0 disable the cap. */
+    default void setMaxConnections(int maxConnections) { }
 
     void bind(int port, Consumer<Frame> onFrame);
 
