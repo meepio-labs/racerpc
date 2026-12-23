@@ -5,6 +5,7 @@ import com.meepio.middleware.rpc.protocol.Frame;
 import com.meepio.middleware.rpc.transport.ProviderProtocol;
 import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.transport.TransportServer;
+import com.meepio.middleware.rpc.transport.TlsSettings;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -13,7 +14,7 @@ final class ProtocolListeners implements TransportServer {
     private final Map<String, TransportServer> servers = new LinkedHashMap<>();
     private final Map<String, Integer> ports = new LinkedHashMap<>();
 
-    ProtocolListeners(Map<String, Integer> configured, TransportFactory defaultFactory) {
+    ProtocolListeners(Map<String, Integer> configured, TransportFactory defaultFactory, TlsSettings tls) {
         Set<Integer> fixedPorts = new HashSet<>();
         for (Map.Entry<String, Integer> entry : configured.entrySet()) {
             String type = entry.getKey();
@@ -24,12 +25,12 @@ final class ProtocolListeners implements TransportServer {
             ProviderProtocol adapter = ExtensionLoader.get(ProviderProtocol.class).getExtension(type);
             TransportServer server;
             if (adapter != null) {
-                server = adapter.createListener();
+                server = adapter.createListener(tls);
             } else {
                 TransportFactory factory = type.equals(defaultFactory.type()) ? defaultFactory
                         : ExtensionLoader.get(TransportFactory.class).getExtension(type);
                 if (factory == null) throw new IllegalArgumentException("No provider protocol adapter for " + type);
-                server = factory.createServer(port);
+                server = factory == defaultFactory ? factory.createServer(port) : factory.withTls(tls).createServer(port);
             }
             servers.put(type, server);
             ports.put(type, port);

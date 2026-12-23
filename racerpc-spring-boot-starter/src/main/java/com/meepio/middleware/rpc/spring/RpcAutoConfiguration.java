@@ -35,7 +35,7 @@ import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
-import com.meepio.middleware.rpc.transport.nativec.NativeTlsConfig;
+import com.meepio.middleware.rpc.transport.TlsSettings;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.PrometheusMetricsProvider;
 import io.prometheus.client.CollectorRegistry;
@@ -95,10 +95,11 @@ public class RpcAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public TransportFactory transportFactory() {
+        TlsSettings tls = tlsSettings(props.getTransport().getTls());
         NativeTransportFactory nativeFactory = new NativeTransportFactory(
                 props.getTransport().getHeartbeatIntervalMillis(),
                 props.getTransport().getHeartbeatTimeoutMillis(),
-                nativeTls(props.getTransport().getTls()));
+                tls);
         // 多协议监听器按扩展名解析 native 服务端。登记这个实例，使 native 无论是否为默认协议，
         // 其监听端口都使用同一份心跳与 TLS 配置。
         ExtensionLoader.get(TransportFactory.class).register("native", nativeFactory);
@@ -108,14 +109,18 @@ public class RpcAutoConfiguration {
         }
         TransportFactory factory = ExtensionLoader.get(TransportFactory.class).getExtension(type);
         if (factory == null) throw new IllegalArgumentException("No transport adapter for rpc.transport.type=" + type);
-        return factory;
+        return factory.withTls(tls);
     }
 
-    static NativeTlsConfig nativeTls(RpcProperties.TlsProps tls) {
+    /**
+     * rpc.transport.tls 同时作用于 provider 的所有监听端口与 consumer 的客户端连接。
+     * 未配置任何一项时返回 {@link TlsSettings#disabled()}，保持明文。
+     */
+    static TlsSettings tlsSettings(RpcProperties.TlsProps tls) {
         if (tls == null) {
-            return null;
+            return TlsSettings.disabled();
         }
-        return NativeTlsConfig.builder()
+        return TlsSettings.builder()
                 .certChain(tls.getCertChain())
                 .privateKey(tls.getPrivateKey())
                 .trustCert(tls.getTrustCert())
@@ -212,7 +217,8 @@ public class RpcAutoConfiguration {
                                ObjectProvider<UnaryInterceptor> interceptors) {
         TransportServer server = props.getProvider().getListeners().isEmpty()
                 ? transportFactory.createServer(props.getTransport().getPort())
-                : new ProtocolListeners(props.getProvider().getListeners(), transportFactory);
+                : new ProtocolListeners(props.getProvider().getListeners(), transportFactory,
+                        tlsSettings(props.getTransport().getTls()));
         server.setMaxConnections(props.getTransport().getMaxConnections());
         RpcProperties.GovernanceProps governance = props.getGovernance();
         RpcServer rpcServer = new RpcServer(server, sf, cm, props.getSerialize().getAllowedTypes(), governance.getQueueCapacity());

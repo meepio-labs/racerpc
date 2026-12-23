@@ -4,6 +4,7 @@ import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
+import com.meepio.middleware.rpc.transport.TlsSettings;
 
 import javax.net.ssl.SSLException;
 import java.io.File;
@@ -41,6 +42,20 @@ public final class NativeTlsConfig {
 
     public static Builder builder() {
         return new Builder();
+    }
+
+    /** 把与网络库无关的 TLS 配置翻译成 Netty 上下文；未开启 TLS 时返回 null。 */
+    public static NativeTlsConfig from(TlsSettings tls) {
+        if (tls == null || !tls.isEnabled()) {
+            return null;
+        }
+        return builder()
+                .certChain(tls.getCertChain())
+                .privateKey(tls.getPrivateKey())
+                .trustCert(tls.getTrustCert())
+                .requireClientAuth(tls.isRequireClientAuth())
+                .insecureSkipVerify(tls.isInsecureSkipVerify())
+                .build();
     }
 
     /** 任意一项配置即视为开启 TLS。 */

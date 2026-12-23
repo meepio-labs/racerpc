@@ -470,6 +470,8 @@ rpc:
 
 保留其中一项即可只启用该协议。端口 0 由操作系统分配。省略整个列表时沿用 `rpc.transport.type` 和 `rpc.transport.port` 的单监听配置。修改后重启 Provider。各服务仅将所支持的协议和实际端口登记到注册中心。本版本的 Java、Go、Python 集群客户端按协议筛选端点。启用双端点注册前，先升级使用同一服务键的旧版发现客户端。Go 客户端同时需要使用发送 RACE v1 帧的版本。
 
+`rpc.transport.tls.*` 一旦配置，这三个入口都会要求 TLS 握手。标准 gRPC 客户端与 grpcurl 用 `-cacert`、`-cert`、`-key` 连接加密端口，去掉 `-plaintext`。Thrift 客户端先在 socket 传输层完成握手，再发送 `TFramedTransport` 帧。Provider 只配证书链与私钥时是单向 TLS，要求客户端证书还需要 `trust-cert` 与 `require-client-auth`。
+
 `services` 按完整的 `group/接口全名:version` 选择入口。上例中 Echo 开放三个协议，Hello 仅接受 native。显式选择的协议必须已启用且能发布该服务。注册中心只登记选中的端点，直连也受相同规则约束。省略某个服务的规则时，该服务按原有的监听器和契约自动发布。
 
 标准 gRPC 需要依赖 `racerpc-transport-grpc`，并在业务 .proto 中声明 service。`contracts.grpc-standard.schema` 填生成的 Java 描述符外层类全名，`service` 可选，填写 proto 文件内的服务短名，默认取 Java 接口简单名。配置了契约时优先使用配置；省略契约时读取接口上的 `@GrpcContract`。实现类仍通过 `@RpcService` 发布。每个 unary RPC 对应一个 Java 方法，方法名首字母小写，参数与返回值均为 IDL 声明的 protobuf 类型。标准入口使用 PROTOBUF，若配置 `rpc.serialize.allowed-types` 应包含它。同一监听器中 protobuf 服务全名必须唯一。已有 `grpc` 传输名保留给 RACE 帧隧道。
@@ -550,7 +552,9 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888
 
 ### 原生端口 TLS 与双向认证
 
-native 传输可以在 RACE 帧之外套一层 TLS，帧布局、心跳和自动重连行为都不变。Java 的握手由 Netty `SslContext` 完成，Go 使用 `crypto/tls`，Python 使用 `ssl`，Node.js 使用 `node:tls`。任意一项 TLS 配置非空即开启加密，全部留空保持明文。Java、Go 和 Python 的证书文件使用 PEM。
+### 传输端口 TLS 与双向认证
+
+native 传输可以在 RACE 帧之外套一层 TLS，帧布局、心跳和自动重连行为都不变。Java 的握手由 Netty `SslContext` 完成，Go 使用 `crypto/tls`，Python 使用 `ssl`，Node.js 使用 `node:tls`。Java Provider 的 gRPC、grpc-standard 与 Thrift 监听端口复用同一份 `rpc.transport.tls.*`，加密加在各自协议的传输层上，Thrift 的 `TFramedTransport` 帧布局和 gRPC 的 HTTP/2 语义都不受影响。任意一项 TLS 配置非空即开启加密，全部留空保持明文。Java、Go 和 Python 的证书文件使用 PEM。
 
 ```yaml
 rpc:
@@ -570,7 +574,7 @@ rpc:
 | rpc.transport.tls.require-client-auth | false | 只对 Provider 生效，要求客户端出示证书，必须同时配置 trust-cert |
 | rpc.transport.tls.insecure-skip-verify | false | 只对 Consumer 生效，跳过服务端证书校验，与 trust-cert 互斥，仅用于本地调试 |
 
-Provider 只配 cert-chain 与 private-key 是单向 TLS，再加 trust-cert 与 require-client-auth 就是双向认证。Consumer 配 trust-cert 校验服务端，需要出示客户端证书时再配自己的 cert-chain 与 private-key。普通 Java 用法是 `new NativeTransportFactory(30000, 5000, NativeTlsConfig.builder()...build())`。
+Provider 只配 cert-chain 与 private-key 是单向 TLS，再加 trust-cert 与 require-client-auth 就是双向认证。Consumer 配 trust-cert 校验服务端，需要出示客户端证书时再配自己的 cert-chain 与 private-key。普通 Java 用法是 `new NativeTransportFactory(30000, 5000, TlsSettings.builder()...build())`。gRPC 传输用 `new GrpcTransportFactory().withTls(tls)`，Thrift 监听器由 `ThriftProtocol.createListener(tls)` 创建。
 
 Go 的 `client.Config.TLSConfig` 同时用于首次连接和自动重连。Provider 在 `Start` 前调用 `SetTLSConfig`：
 
@@ -634,9 +638,10 @@ const cli = new Client(["provider.internal", 18888], {
 
 几个边界：
 
-- TLS 只作用于 native 传输。同一个 Provider 上的 gRPC、Thrift 监听端口仍是明文，这些协议需要各自的 TLS 配置或在网关层加密。
+- `rpc.transport.tls.*` 是一份进程级配置。Provider 开启后 native、gRPC、grpc-standard 与 Thrift 的所有监听端口都要求 TLS，Java Consumer 的 native 与 gRPC 连接也使用同一份配置。
+- Thrift 只提供 Provider 监听器，Java 侧没有对应客户端。接入加密端口的外部 Thrift 客户端需要在自身的 socket 传输层完成 TLS 握手。
 - Java 单向 TLS 当前校验证书链但不做主机名校验。Go、Python、Node.js 默认执行主机名校验，可用各自客户端参数覆盖证书名称；仅本地调试时才应关闭校验。
-- Provider 开了 TLS 却没配 cert-chain/private-key 会直接启动失败，不会静默退回明文。
+- Provider 开了 TLS 却没配 cert-chain/private-key 会直接启动失败，不会静默退回明文。gRPC、grpc-standard 与 Thrift 在绑定端口前做同样的校验。
 - Spring 上下文启动时会把 native 工厂登记到 `ExtensionLoader`，同一进程内的多个 Spring 上下文共享最后一次登记的结果。
 
 ---
@@ -721,9 +726,9 @@ mvn -o test                      # 全量测试
 9. **ConfigCenter（批次二新增）**：Apollo（racerpc-config-apollo）、Nacos（racerpc-config-nacos）适配已实现，独立 client 与 Registry 解耦。publish 仅 Nacos 支持，Apollo 需走 Portal/Open API。
 10. **配置中心联调**：Nacos 和 Apollo 的配置发布、监听与业务动态调参需要在相应环境另行验证。
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
-12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go/Node 支持 server-streaming + bidi + client-streaming，Python 暂仅 unary。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python 治理（限流/熔断/重试）对齐，Go/Python Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
+12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python 治理（限流/熔断/重试）对齐，Go/Python Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **Go/Python conformance 二进制需手动构建**：Java conformance 测试依赖 `/tmp/racerpc-conformance`（`cd racerpc-go && go build -o /tmp/racerpc-conformance ./cmd/conformance`）与 Python venv（`cd racerpc-python && python3 -m venv .venv && .venv/bin/pip install protobuf`）。CI 应集成此构建步骤。
-14. **TLS 目前只有 Java 侧**：native 传输的 TLS 与双向认证在 Java SDK 与 Spring Boot Starter 可用（`rpc.transport.tls.*`），Go、Node.js、Python 的 native 客户端仍是明文，接入加密端口前需要补齐各自 SDK。
+14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。剩余缺口是其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置，以及 Java Consumer 尚未做主机名校验。
 
 ---
 

@@ -9,6 +9,7 @@ import io.grpc.ServerCallHandler;
 import io.grpc.ServerInterceptor;
 import io.grpc.ServerInterceptors;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,10 +32,16 @@ public class GrpcTransportServer implements TransportServer {
     private Server server;
     private int boundPort;
     private Consumer<Frame> onFrame;
+    private final SslContext sslContext;
 
     public GrpcTransportServer() {
+        this(null);
+    }
+
+    public GrpcTransportServer(SslContext sslContext) {
         this.adapter = new GrpcFrameAdapter();
         this.registry = new GrpcChannelRegistry();
+        this.sslContext = sslContext;
     }
 
     public GrpcChannelRegistry getRegistry() {
@@ -67,11 +74,14 @@ public class GrpcTransportServer implements TransportServer {
                     return next.startCall(call, headers);
                 }
             };
-            server = NettyServerBuilder.forPort(port).addTransportFilter(connections).intercept(connections)
+            NettyServerBuilder builder = NettyServerBuilder.forPort(port).addTransportFilter(connections)
+                    .intercept(connections)
                     .addService(ServerInterceptors.intercept(frameService, ctxInterceptor))
-                    .maxInboundMessageSize(64 * 1024 * 1024)
-                    .build()
-                    .start();
+                    .maxInboundMessageSize(64 * 1024 * 1024);
+            if (sslContext != null) {
+                builder.sslContext(sslContext);
+            }
+            server = builder.build().start();
             this.boundPort = server.getPort();
             log.info("grpc transport server bound on {}", boundPort);
         } catch (Exception e) {
