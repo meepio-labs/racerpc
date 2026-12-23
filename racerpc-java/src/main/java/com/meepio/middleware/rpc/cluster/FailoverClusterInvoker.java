@@ -64,7 +64,7 @@ public class FailoverClusterInvoker implements ClusterInvoker {
             return;
         }
         attempted.add(selected.address());
-        action.doInvoke(selected, invocation).whenComplete((resp, err) -> {
+        TrackedInvocation.invoke(loadBalance, selected, invocation, action).whenComplete((resp, err) -> {
             if (err == null) {
                 result.complete(resp);
             } else if (isRetryable(err)) {

@@ -54,8 +54,17 @@ public class LoadBalanceRegistryTest {
         LoadBalanceRegistry registry = new LoadBalanceRegistry(Arrays.<LoadBalance>asList(
                 new RandomLoadBalance(), new ConsistentHashLoadBalance()));
 
-        assertEquals("random", registry.resolve("leastactive").type());
+        assertEquals("random", registry.resolve("no-such-strategy").type());
         assertEquals(2, registry.types().size());
+    }
+
+    @Test
+    public void leastActiveIsResolvedCaseInsensitively() {
+        LeastActiveLoadBalance leastActive = new LeastActiveLoadBalance();
+        LoadBalanceRegistry registry = new LoadBalanceRegistry(Arrays.<LoadBalance>asList(
+                new RandomLoadBalance(), leastActive));
+
+        assertSame(leastActive, registry.resolve("LeastActive"));
     }
 
     @Test(expected = IllegalStateException.class)

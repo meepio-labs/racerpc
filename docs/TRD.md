@@ -188,7 +188,7 @@ gRPC 复用 HTTP/2 帧、流控、多路复用。Runtime 层的 `InvocationConte
 
 ### 4.5 Cluster / LoadBalance SPI
 - `ClusterInvoker`：Failover/Failfast/Failsafe/Forking
-- `LoadBalance`：加权随机（默认，已实现）/一致性哈希（已实现）/最少活跃数（规划）
+- `LoadBalance`：加权随机（默认）/一致性哈希/最少活跃数，三者均已实现；调用边界通过 `onCallStart`/`onCallEnd` 回调
 - 选型：实现按 `type()` 注册进 `LoadBalanceRegistry`，配置或注解的 `load-balance` 在此解析；failover 通过带排除集合的重载方法在重试时换实例
 - Router Chain：灰度/分组/同机房路由在前，负载均衡在后
 

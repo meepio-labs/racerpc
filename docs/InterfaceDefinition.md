@@ -350,19 +350,27 @@ package com.meepio.middleware.rpc.cluster;
 public interface LoadBalance {
     InstanceInfo select(List<InstanceInfo> invokers, Invocation invocation);
     String type();   // random | consistenthash | leastactive
+    default void onCallStart(InstanceInfo instance, Invocation invocation) {}  // 调用发出前
+    default void onCallEnd(InstanceInfo instance, Invocation invocation) {}    // 响应、失败或超时后
 }
 ```
 
 实现通过 `LoadBalanceRegistry` 按 `type()` 注册，策略名大小写不敏感。`rpc.governance.load-balance`
 与 `@RpcReferenced(loadBalance = ...)` 都走这个注册表解析，未知策略名回落默认实现并打 WARN。
 不指定策略时使用第一个注册的实现，Spring Starter 把应用自定义 Bean 排在前面，内置
-`ConsistentHashLoadBalance` 追加在后，因此单个自定义 `LoadBalance` Bean 仍然整体替换默认实现。
+`ConsistentHashLoadBalance` 与 `LeastActiveLoadBalance` 追加在后，因此单个自定义 `LoadBalance` Bean
+仍然整体替换默认实现。
 
-框架自带两种实现：
+框架自带三种实现：
 
 - `RandomLoadBalance`：按实例权重随机，默认策略。
 - `ConsistentHashLoadBalance`：每实例 160 个虚拟节点，MD5 取前 4 字节成环；请求 key 由方法名、参数类型名和参数
-  `String.valueOf(arg)` 组成，参数对象需要稳定的 `toString()`；实例权重不参与哈希分布。
+  值组成，参数对象需要稳定的 `toString()`，数组按内容参与哈希；实例权重不参与哈希分布。哈希环按实例地址与权重
+  生成快照，实例顺序变化不会重建，实例集合变化时原子替换。
+- `LeastActiveLoadBalance`：按“服务 + 方法 + 实例地址”统计客户端本地已发出、未收到响应的调用数，优先选择活跃数最小的
+  实例，平票时按权重随机；计数归零后从表中移除。该计数是单客户端视角，多客户端之间不共享。
+
+`onCallStart` / `onCallEnd` 由 Failfast、Failover 在真正发起实例调用前后触发，自定义策略可以借此维护自身的在途状态。
 
 为支持 failover 换实例，接口提供带排除集合的默认方法：
 

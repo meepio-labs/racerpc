@@ -77,6 +77,22 @@ public class LoadBalanceWiringTest {
     }
 
     @Test
+    public void leastActiveCanBeSelectedByConfig() throws Exception {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            Map<String, Object> properties = new HashMap<String, Object>();
+            properties.put("rpc.provider.listeners.native", 0);
+            properties.put("rpc.governance.load-balance", "leastactive");
+            ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("loadBalance", properties));
+            ctx.register(RpcAutoConfiguration.class, Client.class);
+            ctx.refresh();
+
+            LoadBalanceRegistry registry = ctx.getBean(LoadBalanceRegistry.class);
+            assertEquals("leastactive", registry.resolve("leastactive").type());
+            assertEquals("leastactive", loadBalanceOf(ctx.getBean(Client.class).fromGlobal).type());
+        }
+    }
+
+    @Test
     public void customBeanReplacesDefaultButKeepsConsistentHash() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             ctx.registerBean("customLoadBalance", LoadBalance.class, CustomLoadBalance::new);
@@ -89,6 +105,7 @@ public class LoadBalanceWiringTest {
             LoadBalanceRegistry registry = ctx.getBean(LoadBalanceRegistry.class);
             assertEquals("custom", registry.getDefault().type());
             assertEquals("consistenthash", registry.resolve("consistenthash").type());
+            assertEquals("leastactive", registry.resolve("leastactive").type());
         }
     }
 
