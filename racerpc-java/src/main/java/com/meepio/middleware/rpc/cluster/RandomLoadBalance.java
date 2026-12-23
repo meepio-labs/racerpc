@@ -18,20 +18,20 @@ public class RandomLoadBalance implements LoadBalance {
         if (invokers.size() == 1) {
             return invokers.get(0);
         }
-        int totalWeight = 0;
+        double totalWeight = 0;
         boolean sameWeight = true;
-        int firstWeight = invokers.get(0).getWeight();
+        double firstWeight = weightOf(invokers.get(0));
         for (InstanceInfo ins : invokers) {
-            int w = ins.getWeight();
+            double w = weightOf(ins);
             totalWeight += w;
-            if (sameWeight && w != firstWeight) {
+            if (sameWeight && Double.compare(w, firstWeight) != 0) {
                 sameWeight = false;
             }
         }
         if (totalWeight > 0 && !sameWeight) {
-            int offset = ThreadLocalRandom.current().nextInt(totalWeight);
+            double offset = ThreadLocalRandom.current().nextDouble(totalWeight);
             for (InstanceInfo ins : invokers) {
-                offset -= ins.getWeight();
+                offset -= weightOf(ins);
                 if (offset < 0) {
                     return ins;
                 }
@@ -43,5 +43,10 @@ public class RandomLoadBalance implements LoadBalance {
     @Override
     public String type() {
         return "random";
+    }
+
+    /** 负权重没有实际含义，按 0 处理，避免污染总权重与取值区间。 */
+    private static double weightOf(InstanceInfo instance) {
+        return Math.max(0.0d, instance.getWeight());
     }
 }

@@ -43,7 +43,7 @@ func (r *NacosRegistry) Register(instance InstanceInfo, opts RegisterOptions) er
 		ServiceName: instance.ServiceKey,
 		Ip:          instance.Host,
 		Port:        uint64(instance.Port),
-		Weight:      float64(instance.Weight),
+		Weight:      instance.Weight,
 		Metadata:    mergeMetadata(instance),
 		Enable:      true,
 		Healthy:     true,
@@ -74,7 +74,10 @@ func (r *NacosRegistry) Subscribe(serviceKey string, opts SubscribeOptions, list
 	}
 	err := r.naming.Subscribe(&vo.SubscribeParam{
 		ServiceName: serviceKey,
-		SubscribeCallback: func(services []model.Instance) {
+		SubscribeCallback: func(services []model.Instance, err error) {
+			if err != nil {
+				return
+			}
 			cb(serviceKey, services)
 		},
 	})
@@ -95,7 +98,7 @@ func (r *NacosRegistry) Unsubscribe(serviceKey string) {
 }
 
 func (r *NacosRegistry) List(serviceKey string) []InstanceInfo {
-	instances, err := r.naming.SelectInstances(&vo.SelectInstancesParam{
+	instances, err := r.naming.SelectInstances(vo.SelectInstancesParam{
 		ServiceName: serviceKey,
 		HealthyOnly: true,
 	})
@@ -131,7 +134,7 @@ func convertNacos(instances []model.Instance, serviceKey string) []InstanceInfo 
 			ServiceKey: serviceKey,
 			Host:       ins.Ip,
 			Port:       int(ins.Port),
-			Weight:     int(ins.Weight),
+			Weight:     ins.Weight,
 			Metadata:   ins.Metadata,
 		}
 		if t, ok := ins.Metadata["transportType"]; ok {

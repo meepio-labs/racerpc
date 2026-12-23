@@ -1,9 +1,11 @@
 """StaticRegistry 测试，对齐 Go registry/static_test.go。"""
+import types
 import unittest
 
 from racerpc.registry import (
     StaticRegistry, InstanceInfo, default_register_options, SubscribeOptions, AP,
 )
+from racerpc.registry.nacos import NacosRegistry
 
 
 class StaticRegistryTest(unittest.TestCase):
@@ -72,6 +74,26 @@ class StaticRegistryTest(unittest.TestCase):
             self.assertEqual("h1", received[0][0].host)
         finally:
             r.close()
+
+
+class NacosConvertTest(unittest.TestCase):
+    """Nacos 小数权重不能被截断，与 Java / Go 的 double 权重对齐。"""
+
+    def test_convert_keeps_fractional_weight(self):
+        insts = [types.SimpleNamespace(ip="127.0.0.1", port=8080, weight=0.5,
+                                       metadata={"transportType": "native"})]
+        infos = NacosRegistry._convert(insts, "svc")
+        self.assertEqual(1, len(infos))
+        self.assertEqual(0.5, infos[0].weight)
+        self.assertEqual("native", infos[0].transport_type)
+
+    def test_convert_defaults_weight_to_one(self):
+        insts = [types.SimpleNamespace(ip="127.0.0.1", port=8080, metadata={})]
+        infos = NacosRegistry._convert(insts, "svc")
+        self.assertEqual(1.0, infos[0].weight)
+
+    def test_instance_info_default_weight_is_one(self):
+        self.assertEqual(1.0, InstanceInfo(service_key="svc", host="h", port=1).weight)
 
 
 if __name__ == "__main__":

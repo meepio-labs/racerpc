@@ -79,7 +79,7 @@ class NacosRegistry(Registry):
                 service_key=service_key,
                 host=getattr(ins, "ip", ""),
                 port=int(getattr(ins, "port", 0)),
-                weight=int(getattr(ins, "weight", 1)),
+                weight=float(getattr(ins, "weight", 1.0)),
                 metadata=dict(meta),
             )
             info.transport_type = meta.get("transportType", "")

@@ -13,7 +13,7 @@ CP = ConsistencyLevel.CP
 
 class InstanceInfo:
     def __init__(self, service_key="", host="", port=0, transport_type="",
-                 weight=1, metadata=None):
+                 weight=1.0, metadata=None):
         self.service_key = service_key
         self.host = host
         self.port = port
@@ -25,7 +25,7 @@ class InstanceInfo:
         return "%s:%d" % (self.host, self.port)
 
     def __repr__(self):
-        return "Instance(%s@%s, w=%d, t=%s)" % (
+        return "Instance(%s@%s, w=%s, t=%s)" % (
             self.service_key, self.address(), self.weight, self.transport_type)
 
 
