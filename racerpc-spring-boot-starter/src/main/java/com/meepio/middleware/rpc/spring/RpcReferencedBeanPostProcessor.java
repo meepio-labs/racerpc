@@ -5,6 +5,7 @@ import com.meepio.middleware.rpc.cluster.FailfastClusterInvoker;
 import com.meepio.middleware.rpc.cluster.FailoverClusterInvoker;
 import com.meepio.middleware.rpc.cluster.InvocationOptions;
 import com.meepio.middleware.rpc.cluster.LoadBalance;
+import com.meepio.middleware.rpc.cluster.LoadBalanceRegistry;
 import com.meepio.middleware.rpc.core.ReferFactory;
 import com.meepio.middleware.rpc.core.ServiceKeyUtil;
 import org.slf4j.Logger;
@@ -53,7 +54,7 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
     private void inject(Object bean, Field field, RpcReferenced ref) {
         RpcProperties props = ctx.getBean(RpcProperties.class);
         ReferFactory referFactory = ctx.getBean(ReferFactory.class);
-        LoadBalance loadBalance = ctx.getBean(LoadBalance.class);
+        LoadBalanceRegistry loadBalanceRegistry = ctx.getBean(LoadBalanceRegistry.class);
 
         Class<?> interfaceClass = ref.interfaceClass();
         String serviceKey = ServiceKeyUtil.build(ref.group(), interfaceClass.getName(), ref.version());
@@ -64,6 +65,7 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
                 .setCluster(emptyOr(ref.cluster(), props.getGovernance().getCluster()))
                 .setLoadBalance(emptyOr(ref.loadBalance(), props.getGovernance().getLoadBalance()));
 
+        LoadBalance loadBalance = loadBalanceRegistry.resolve(options.getLoadBalance());
         ClusterInvoker clusterInvoker = buildClusterInvoker(options.getCluster(), loadBalance);
 
         Object proxy = referFactory.create(interfaceClass, serviceKey, options, loadBalance, clusterInvoker);
@@ -73,7 +75,8 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
         } catch (IllegalAccessException e) {
             throw new IllegalStateException("inject @RpcReferenced failed: " + field.getName(), e);
         }
-        log.info("@RpcReferenced injected: {}", serviceKey);
+        log.info("@RpcReferenced injected: {} (loadBalance={}, cluster={})",
+                serviceKey, loadBalance.type(), clusterInvoker.type());
     }
 
     private ClusterInvoker buildClusterInvoker(String cluster, LoadBalance lb) {

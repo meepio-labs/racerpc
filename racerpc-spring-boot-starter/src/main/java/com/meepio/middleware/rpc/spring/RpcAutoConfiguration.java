@@ -1,9 +1,11 @@
 package com.meepio.middleware.rpc.spring;
 
 import com.meepio.middleware.rpc.cluster.ClusterInvoker;
+import com.meepio.middleware.rpc.cluster.ConsistentHashLoadBalance;
 import com.meepio.middleware.rpc.cluster.FailfastClusterInvoker;
 import com.meepio.middleware.rpc.cluster.FailoverClusterInvoker;
 import com.meepio.middleware.rpc.cluster.LoadBalance;
+import com.meepio.middleware.rpc.cluster.LoadBalanceRegistry;
 import com.meepio.middleware.rpc.cluster.RandomLoadBalance;
 import com.meepio.middleware.rpc.core.ContextMapper;
 import com.meepio.middleware.rpc.core.DefaultContextMapper;
@@ -19,6 +21,8 @@ import com.meepio.middleware.rpc.observation.MetricsRegistry;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
 import com.meepio.middleware.rpc.core.UnaryInterceptor;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Collectors;
 import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.extension.ExtensionLoader;
@@ -126,6 +130,23 @@ public class RpcAutoConfiguration {
     @ConditionalOnMissingBean
     public LoadBalance loadBalance() {
         return new RandomLoadBalance();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LoadBalanceRegistry loadBalanceRegistry(List<LoadBalance> loadBalances) {
+        List<LoadBalance> implementations = new ArrayList<LoadBalance>(loadBalances);
+        boolean consistentHashRegistered = false;
+        for (LoadBalance loadBalance : loadBalances) {
+            if ("consistenthash".equalsIgnoreCase(loadBalance.type())) {
+                consistentHashRegistered = true;
+                break;
+            }
+        }
+        if (!consistentHashRegistered) {
+            implementations.add(new ConsistentHashLoadBalance());
+        }
+        return new LoadBalanceRegistry(implementations);
     }
 
     @Bean
