@@ -1,0 +1,14 @@
+racerpc-go/client/cluster_failover_test.go
+  h_3407f4a8b1f0e2 4,25,47,56-68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c8b757aea77a4027581f26b2c4aba6883d8108cd",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
