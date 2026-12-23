@@ -1,0 +1,44 @@
+README.md
+  h_3407f4a8b1f0e2 44
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 552,574-633,637
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 6,49-51,91,132-133,152,408,434-448
+racerpc-go/client/tls_test.go
+  h_3407f4a8b1f0e2 1-128
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 6,67,110-121,361-370
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 7,36-37,58,60,67-71,267-268
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 6,21-24,111-113
+racerpc-node/test/tls.test.js
+  h_3407f4a8b1f0e2 1-103
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 169-172,180-185,187,225-235,428
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 192,194-195,264-267,401-402,459-470
+racerpc-python/racerpc/tls.py
+  h_3407f4a8b1f0e2 1-65
+racerpc-python/tests/test_tls.py
+  h_3407f4a8b1f0e2 1-100
+testdata/tls/README.md
+  h_3407f4a8b1f0e2 13-16
+testdata/tls/ca.crt
+  h_3407f4a8b1f0e2 2-4,11-18
+testdata/tls/client.crt
+  h_3407f4a8b1f0e2 2-4,11-19
+testdata/tls/server.crt
+  h_3407f4a8b1f0e2 2-4,10-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e0f8e20f069d4917e80bb87d712beff88ce15199",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
