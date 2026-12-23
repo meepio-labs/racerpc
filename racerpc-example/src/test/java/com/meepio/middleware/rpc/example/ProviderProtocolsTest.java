@@ -175,6 +175,7 @@ public class ProviderProtocolsTest {
                 assertTrue(busy.getMessage(), busy.getMessage().startsWith("LIMIT:"));
                 provider.release.countDown();
                 assertEquals("hold", pending.get(5, TimeUnit.SECONDS).getMessage());
+                awaitAdmissionReleased(ctx);
                 assertEquals("again", thriftEcho(binary, "echo", 21, "again"));
             } finally {
                 provider.release.countDown();
