@@ -35,6 +35,7 @@ import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
+import com.meepio.middleware.rpc.transport.nativec.NativeTlsConfig;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.PrometheusMetricsProvider;
 import io.prometheus.client.CollectorRegistry;
@@ -94,14 +95,33 @@ public class RpcAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public TransportFactory transportFactory() {
+        NativeTransportFactory nativeFactory = new NativeTransportFactory(
+                props.getTransport().getHeartbeatIntervalMillis(),
+                props.getTransport().getHeartbeatTimeoutMillis(),
+                nativeTls(props.getTransport().getTls()));
+        // 多协议监听器按扩展名解析 native 服务端。登记这个实例，使 native 无论是否为默认协议，
+        // 其监听端口都使用同一份心跳与 TLS 配置。
+        ExtensionLoader.get(TransportFactory.class).register("native", nativeFactory);
         String type = props.getTransport().getType();
         if ("native".equalsIgnoreCase(type) || type == null || type.isEmpty()) {
-            return new NativeTransportFactory(props.getTransport().getHeartbeatIntervalMillis(),
-                    props.getTransport().getHeartbeatTimeoutMillis());
+            return nativeFactory;
         }
         TransportFactory factory = ExtensionLoader.get(TransportFactory.class).getExtension(type);
         if (factory == null) throw new IllegalArgumentException("No transport adapter for rpc.transport.type=" + type);
         return factory;
+    }
+
+    static NativeTlsConfig nativeTls(RpcProperties.TlsProps tls) {
+        if (tls == null) {
+            return null;
+        }
+        return NativeTlsConfig.builder()
+                .certChain(tls.getCertChain())
+                .privateKey(tls.getPrivateKey())
+                .trustCert(tls.getTrustCert())
+                .requireClientAuth(tls.isRequireClientAuth())
+                .insecureSkipVerify(tls.isInsecureSkipVerify())
+                .build();
     }
 
     @Bean

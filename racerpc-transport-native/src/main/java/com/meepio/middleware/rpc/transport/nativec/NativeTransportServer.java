@@ -10,6 +10,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,8 +29,14 @@ public class NativeTransportServer implements TransportServer {
     private int boundPort;
     private Consumer<Frame> onFrame;
     private Consumer<Frame> sendBackHook;
+    private final SslContext sslContext;
 
     public NativeTransportServer() {
+        this(null);
+    }
+
+    public NativeTransportServer(SslContext sslContext) {
+        this.sslContext = sslContext;
     }
 
     public void setSendBackHook(Consumer<Frame> hook) {
@@ -56,6 +63,9 @@ public class NativeTransportServer implements TransportServer {
                     protected void initChannel(SocketChannel ch) throws Exception {
                         connections.accept("native", 1);
                         ch.closeFuture().addListener(done -> connections.accept("native", -1));
+                        if (sslContext != null) {
+                            ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
+                        }
                         ch.pipeline().addLast(new FrameDecoder());
                         ch.pipeline().addLast(new FrameEncoder());
                         ch.pipeline().addLast(new NativeHeartbeatHandler(0));

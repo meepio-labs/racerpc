@@ -521,6 +521,39 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888
 
 ---
 
+### 原生端口 TLS 与双向认证
+
+native 传输可以在 RACE 帧之外套一层 TLS，帧布局与心跳行为都不变，握手由 Netty 的 `SslContext` 完成。任意一项 TLS 配置非空即开启加密，全部留空保持明文。证书文件只支持 PEM。
+
+```yaml
+rpc:
+  transport:
+    tls:
+      cert-chain: /etc/racerpc/server.crt      # 本端证书链
+      private-key: /etc/racerpc/server.key     # 本端私钥
+      trust-cert: /etc/racerpc/ca.crt          # 校验对端证书的 CA
+      require-client-auth: true                # 仅 Provider：拒绝没有客户端证书的连接
+```
+
+| 配置 | 默认 | 说明 |
+|------|------|------|
+| rpc.transport.tls.cert-chain | — | PEM 证书链，必须与 private-key 同时配置 |
+| rpc.transport.tls.private-key | — | PEM 私钥，必须与 cert-chain 同时配置 |
+| rpc.transport.tls.trust-cert | — | 校验对端证书的 CA。Consumer 用它校验服务端，Provider 用它校验客户端 |
+| rpc.transport.tls.require-client-auth | false | 只对 Provider 生效，要求客户端出示证书，必须同时配置 trust-cert |
+| rpc.transport.tls.insecure-skip-verify | false | 只对 Consumer 生效，跳过服务端证书校验，与 trust-cert 互斥，仅用于本地调试 |
+
+Provider 只配 cert-chain 与 private-key 是单向 TLS，再加 trust-cert 与 require-client-auth 就是双向认证。Consumer 配 trust-cert 校验服务端，需要出示客户端证书时再配自己的 cert-chain 与 private-key。普通 Java 用法是 `new NativeTransportFactory(30000, 5000, NativeTlsConfig.builder()...build())`。
+
+几个边界：
+
+- TLS 只作用于 native 传输。同一个 Provider 上的 gRPC、Thrift 监听端口仍是明文，这些协议需要各自的 TLS 配置或在网关层加密。
+- 单向 TLS 校验证书链，不做主机名校验。用专用 CA 按环境隔离即可覆盖内部调用，连接地址与证书 DNS 名不一致不会报错。
+- Provider 开了 TLS 却没配 cert-chain/private-key 会直接启动失败，不会静默退回明文。
+- Spring 上下文启动时会把 native 工厂登记到 `ExtensionLoader`，同一进程内的多个 Spring 上下文共享最后一次登记的结果。
+
+---
+
 ## 8. SPI 扩展指南
 
 框架核心能力均通过 SPI 扩展，扩展文件位置：
@@ -603,6 +636,7 @@ mvn -o test                      # 全量测试
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go/Node 支持 server-streaming + bidi + client-streaming，Python 暂仅 unary。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python 治理（限流/熔断/重试）对齐，Go/Python Registry SPI（StaticRegistry + Nacos 适配）对齐 Java。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **Go/Python conformance 二进制需手动构建**：Java conformance 测试依赖 `/tmp/racerpc-conformance`（`cd racerpc-go && go build -o /tmp/racerpc-conformance ./cmd/conformance`）与 Python venv（`cd racerpc-python && python3 -m venv .venv && .venv/bin/pip install protobuf`）。CI 应集成此构建步骤。
+14. **TLS 目前只有 Java 侧**：native 传输的 TLS 与双向认证在 Java SDK 与 Spring Boot Starter 可用（`rpc.transport.tls.*`），Go、Node.js、Python 的 native 客户端仍是明文，接入加密端口前需要补齐各自 SDK。
 
 ---
 
