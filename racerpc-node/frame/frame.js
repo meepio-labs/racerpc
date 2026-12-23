@@ -29,7 +29,15 @@ const FRAME_STREAM_RST = 6;
 const FRAME_HEARTBEAT_PING = 7;
 const FRAME_HEARTBEAT_PONG = 8;
 
+// 序列化算法，与 Java SerializeType / Go frame.SerializeType 一致。
 const SERIALIZE_PROTOBUF = 1;
+const SERIALIZE_HESSIAN2 = 2;
+const SERIALIZE_JSON = 3;
+
+// 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，四端都没有实现
+// 压缩与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把压缩字节当明文反序列化。
+const COMPRESS_NONE = 0;
+
 const CONSISTENCY_AP = 1;
 
 // 与 Java/Go/Python 三端 golden hex 同常量
@@ -90,18 +98,29 @@ class FrameTooLargeError extends Error {
     this.max = max;
   }
 }
+class UnsupportedHeaderError extends Error {
+  constructor(field, value) {
+    super('unsupported ' + field + ' ' + value);
+    this.name = 'UnsupportedHeaderError';
+    this.field = field;
+    this.value = value;
+  }
+}
 
 // 从 buf 解码一个完整帧。返回 {frame, consumed}。
-// 半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；头部声明长度超限抛 FrameTooLargeError。
+// 半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；头部声明长度超限抛 FrameTooLargeError；
+// 版本或压缩算法不受支持抛 UnsupportedHeaderError。
 function decode(buf) {
   if (!(buf.length >= HEADER_LENGTH)) throw new ShortReadError();
   const magic = buf.readUInt32BE(0);
   if (magic !== MAGIC) throw new MagicMismatchError(magic);
   let off = 4;
   const version = buf.readUInt8(off); off += 1;
+  if (version !== VERSION) throw new UnsupportedHeaderError('version', version);
   const frameType = buf.readUInt8(off); off += 1;
   const serializeType = buf.readUInt8(off); off += 1;
   const compressType = buf.readUInt8(off); off += 1;
+  if (compressType !== COMPRESS_NONE) throw new UnsupportedHeaderError('compressType', compressType);
   const consistencyLevel = buf.readUInt8(off); off += 1;
   off += 1; // reserved
   const streamId = buf.readUInt32BE(off); off += 4;
@@ -177,9 +196,9 @@ module.exports = {
   FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
-  SERIALIZE_PROTOBUF, CONSISTENCY_AP,
+  SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON, COMPRESS_NONE, CONSISTENCY_AP,
   GOLDEN_HEX,
   Frame, encode, decode,
-  ShortReadError, MagicMismatchError, FrameTooLargeError,
+  ShortReadError, MagicMismatchError, FrameTooLargeError, UnsupportedHeaderError,
   encodeAttachments, decodeAttachments,
 };

@@ -7,7 +7,8 @@ const {
   Frame, encode, decode, HEADER_LENGTH, GOLDEN_HEX,
   FRAME_REQUEST, FRAME_RESPONSE, CONSISTENCY_AP,
   MAX_BODY_LENGTH, MAX_ATTACH_LENGTH,
-  ShortReadError, MagicMismatchError, FrameTooLargeError,
+  VERSION, COMPRESS_NONE,
+  ShortReadError, MagicMismatchError, FrameTooLargeError, UnsupportedHeaderError,
 } = require('../frame/frame.js');
 
 // 构造与 Java/Go/Python 三端 golden 同源的帧：
@@ -109,4 +110,23 @@ test('decode accepts body exactly at limit', () => {
   const { frame, consumed } = decode(buf);
   assert.strictEqual(consumed, buf.length);
   assert.strictEqual(frame.body.length, MAX_BODY_LENGTH);
+});
+
+test('decode rejects unsupported version', () => {
+  const buf = Buffer.from(encode(new Frame({ body: Buffer.from('hello') })));
+  buf[4] = VERSION + 1;
+  assert.throws(() => decode(buf),
+    (e) => e instanceof UnsupportedHeaderError && e.field === 'version');
+});
+
+test('decode rejects compression because v1 has no codec', () => {
+  const buf = Buffer.from(encode(new Frame({ body: Buffer.from('hello') })));
+  buf[7] = 1; // GZIP 占位枚举，四端都没有解压实现
+  assert.throws(() => decode(buf),
+    (e) => e instanceof UnsupportedHeaderError && e.field === 'compressType');
+});
+
+test('decode accepts compress NONE', () => {
+  const buf = encode(new Frame({ body: Buffer.from('hello'), compressType: COMPRESS_NONE }));
+  assert.strictEqual(decode(buf).frame.body.toString('utf8'), 'hello');
 });

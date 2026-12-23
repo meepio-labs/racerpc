@@ -454,6 +454,10 @@ func (s *Server) serve(conn net.Conn) {
 				case f.FrameType == frame.FrameHeartbeatPong:
 					continue
 				case f.FrameType == frame.FrameStreamOpen:
+					if f.SerializeType != frame.SerializeProtobuf {
+						s.rejectStreamSerializer(conn, f)
+						continue
+					}
 					// bidi 优先：若 bidiHandlers 命中走 bidi，否则 server-streaming
 					isBidi := false
 					if parsed, err := wire.ParseRequest(f.Body); err == nil {
@@ -497,6 +501,12 @@ func (s *Server) dispatchUnary(conn net.Conn, cs *connState, f *frame.Frame) {
 	if f.FrameType != frame.FrameRequest {
 		return
 	}
+	// 序列化校验：SDK 只实现 protobuf wire，按 protobuf 解析 HESSIAN2/JSON 字节
+	// 会得到与真实原因无关的解析报错，因此在解析 body 之前直接回 SERIALIZE。
+	if f.SerializeType != frame.SerializeProtobuf {
+		s.rejectSerializer(conn, cs, f)
+		return
+	}
 	// 摘流：快路径，不进 handler
 	if s.IsDraining() {
 		s.log().Warn("rpc reject: draining", "requestId", f.RequestID)
@@ -524,6 +534,44 @@ func (s *Server) dispatchUnary(conn net.Conn, cs *connState, f *frame.Frame) {
 		return
 	}
 	go s.handleAsync(conn, cs, f)
+}
+
+// serializeTypeName 把线路上的序列化标识还原成与 Java 枚举同名的名字，用于错误信息。
+func serializeTypeName(t frame.SerializeType) string {
+	switch t {
+	case frame.SerializeProtobuf:
+		return "PROTOBUF"
+	case frame.SerializeHessian2:
+		return "HESSIAN2"
+	case frame.SerializeJSON:
+		return "JSON"
+	}
+	return "UNKNOWN(" + strconv.Itoa(int(t)) + ")"
+}
+
+// rejectSerializer 回绝无法解析的序列化请求：Go SDK 没有 HESSIAN2/JSON 实现，
+// 直接回 SERIALIZE 比让 protobuf 解码失败更接近真实原因。
+func (s *Server) rejectSerializer(conn net.Conn, cs *connState, f *frame.Frame) {
+	s.log().Warn("rpc reject: unsupported serializeType",
+		"requestId", f.RequestID, "serializeType", f.SerializeType)
+	body, _ := wire.BuildErrorResponse("SERIALIZE",
+		"provider does not accept "+serializeTypeName(f.SerializeType))
+	s.writeFrame(conn, cs, &frame.Frame{
+		FrameType:        frame.FrameResponse,
+		SerializeType:    frame.SerializeProtobuf,
+		ConsistencyLevel: f.ConsistencyLevel,
+		RequestID:        f.RequestID,
+		Body:             body,
+	})
+}
+
+// rejectStreamSerializer 用 STREAM_RST 回绝无法解析的流式请求，错误串与 Java 侧对齐。
+func (s *Server) rejectStreamSerializer(conn net.Conn, f *frame.Frame) {
+	s.log().Warn("rpc reject: unsupported serializeType",
+		"requestId", f.RequestID, "streamId", f.StreamID, "serializeType", f.SerializeType)
+	sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
+		consistency: f.ConsistencyLevel}
+	sender.Error(&streamErr{"SERIALIZE: provider does not accept " + serializeTypeName(f.SerializeType)})
 }
 
 // handleAsync 异步执行 unary handler：解析→限流→handler→写回。

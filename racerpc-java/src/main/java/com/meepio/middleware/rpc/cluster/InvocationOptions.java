@@ -5,7 +5,8 @@ package com.meepio.middleware.rpc.cluster;
  */
 public class InvocationOptions {
 
-    private long timeoutMillis = 500;
+    // 与 Starter 的 rpc.governance.timeout-millis 默认值保持一致。
+    private long timeoutMillis = 3000;
     private int retries = 0;
     private String cluster = "failfast";
     private String loadBalance = "random";

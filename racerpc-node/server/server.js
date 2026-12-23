@@ -8,13 +8,24 @@ const tls = require('node:tls');
 const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
-  ShortReadError, MagicMismatchError } = require('../frame/frame.js');
+  SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON,
+  ShortReadError, MagicMismatchError, UnsupportedHeaderError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 
 function _peerAddr(sock) {
   try { return sock.remoteAddress + ':' + sock.remotePort; }
   catch (_) { return null; }
+}
+
+const SERIALIZE_TYPE_NAMES = {
+  [SERIALIZE_PROTOBUF]: 'PROTOBUF',
+  [SERIALIZE_HESSIAN2]: 'HESSIAN2',
+  [SERIALIZE_JSON]: 'JSON',
+};
+
+function _serializeTypeName(code) {
+  return SERIALIZE_TYPE_NAMES[code] || ('UNKNOWN(' + code + ')');
 }
 
 class Server {
@@ -149,6 +160,10 @@ class Server {
         try { result = decode(buf); }
         catch (e) {
           if (e instanceof ShortReadError) return;
+          if (e instanceof UnsupportedHeaderError) {
+            this._log('warn', 'rpc unsupported frame header, closing connection',
+              { addr: _peerAddr(sock), err: String(e && e.message || e) });
+          }
           sock.destroy(); return;
         }
         buf = buf.subarray(result.consumed);
@@ -179,6 +194,19 @@ class Server {
     let svc = 'unknown';
     let mth = 'unknown';
     let acquired = false;
+    // 序列化校验：SDK 只实现 protobuf wire，按 protobuf 解析 HESSIAN2/JSON 字节
+    // 会得到与真实原因无关的解析报错，因此在解析 body 之前直接回 SERIALIZE。
+    if (f.serializeType !== SERIALIZE_PROTOBUF) {
+      this._log('warn', 'rpc reject: unsupported serializeType',
+        { requestId: String(f.requestId), serializeType: f.serializeType });
+      const body = wire.buildErrorResponse('SERIALIZE',
+        'provider does not accept ' + _serializeTypeName(f.serializeType));
+      const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
+      try { sock.write(encode(resp)); } catch (_) {}
+      metrics.serverRequestDone(svc, mth, result, start);
+      metrics.serverRequestEnd();
+      return;
+    }
     // 摘流中：立即拒新请求，回 NETWORK
     if (this._draining) {
       this._log('warn', 'rpc reject: draining', { requestId: String(f.requestId) });
@@ -241,6 +269,13 @@ class Server {
   }
 
   _handleStreamOpen(sock, f, bidiStreams) {
+    if (f.serializeType !== SERIALIZE_PROTOBUF) {
+      this._log('warn', 'rpc reject: unsupported serializeType',
+        { requestId: String(f.requestId), streamId: f.streamId, serializeType: f.serializeType });
+      this._sendRst(sock, f,
+        'SERIALIZE: provider does not accept ' + _serializeTypeName(f.serializeType));
+      return;
+    }
     let parsed;
     try { parsed = wire.parseRequest(f.body); }
     catch (e) { this._sendRst(sock, f, 'parse: ' + e.message); return; }

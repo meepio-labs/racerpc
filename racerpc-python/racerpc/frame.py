@@ -30,7 +30,15 @@ FRAME_STREAM_RST = 6
 FRAME_HEARTBEAT_PING = 7
 FRAME_HEARTBEAT_PONG = 8
 
+# 序列化算法，与 Java SerializeType / Go frame.SerializeType 一致。
 SERIALIZE_PROTOBUF = 1
+SERIALIZE_HESSIAN2 = 2
+SERIALIZE_JSON = 3
+
+# 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，四端都没有实现压缩
+# 与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把压缩字节当明文反序列化。
+COMPRESS_NONE = 0
+
 CONSISTENCY_AP = 1
 
 
@@ -92,11 +100,15 @@ class FrameTooLargeError(Exception):
     """头部声明的长度超过上限，连接应关闭。"""
 
 
+class UnsupportedHeaderError(Exception):
+    """头字段取值超出 v1 定义范围（版本、压缩算法），连接应关闭。"""
+
+
 def decode(buf: bytes):
     """从 buf 解码一个完整帧。返回 (Frame, consumed_bytes)。
 
     半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；
-    头部声明长度超限抛 FrameTooLargeError。
+    头部声明长度超限抛 FrameTooLargeError；版本或压缩算法不受支持抛 UnsupportedHeaderError。
     buf 接受 bytes 与 bytearray。所有长度判断都在创建 memoryview 之前完成，
     避免异常路径残留导出视图，导致调用方无法继续扩容读缓冲。
     """
@@ -108,6 +120,10 @@ def decode(buf: bytes):
     (_magic, version, frame_type, serialize_type, compress_type,
      consistency_level, _reserved, stream_id, request_id, sequence,
      body_len, attach_len) = struct.unpack_from(">IBBBBBBIqiII", buf, 0)
+    if version != VERSION:
+        raise UnsupportedHeaderError(f"unsupported version {version}")
+    if compress_type != COMPRESS_NONE:
+        raise UnsupportedHeaderError(f"unsupported compressType {compress_type}")
     if body_len > MAX_BODY_LENGTH:
         raise FrameTooLargeError(
             f"bodyLength {body_len} exceeds limit {MAX_BODY_LENGTH}")

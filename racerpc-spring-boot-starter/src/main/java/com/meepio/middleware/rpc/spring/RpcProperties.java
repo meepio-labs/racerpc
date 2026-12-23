@@ -165,7 +165,9 @@ public class RpcProperties {
         public int getClientMaxPendingPerConnection() { return clientMaxPendingPerConnection; }
         public void setClientMaxPendingPerConnection(int max) { this.clientMaxPendingPerConnection = max; }
         private int retry = 0;
-        private long timeoutMillis = 500;
+        // 3s 覆盖多数同步接口，避免默认配置把正常慢查询判成超时。单接口需要更短
+        // 或更长的预算时，用 @RpcReferenced(timeoutMillis=...) 或此处统一覆盖。
+        private long timeoutMillis = 3000;
         private String cluster = "failfast";
         private String loadBalance = "random";
         private int maxInflight = com.meepio.middleware.rpc.core.RpcServer.DEFAULT_MAX_INFLIGHT;

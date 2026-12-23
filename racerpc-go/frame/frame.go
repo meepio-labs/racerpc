@@ -57,7 +57,9 @@ const (
 	SerializeJSON     SerializeType = 3
 )
 
-// CompressType 压缩算法。
+// CompressType 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，
+// 四端都没有实现压缩与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把
+// 压缩字节当明文反序列化，报出的错误与真实原因完全无关。
 type CompressType byte
 
 const (
@@ -144,8 +146,19 @@ func (e *ErrFrameTooLarge) Error() string {
 	return fmt.Sprintf("frame: %s %d exceeds limit %d", e.Field, e.Length, e.Max)
 }
 
+// ErrUnsupportedHeader 头字段取值超出 v1 定义范围（版本、压缩算法），连接应被关闭。
+type ErrUnsupportedHeader struct {
+	Field string
+	Value byte
+}
+
+func (e *ErrUnsupportedHeader) Error() string {
+	return fmt.Sprintf("frame: unsupported %s %d", e.Field, e.Value)
+}
+
 // Decode 从 in 解码一个完整帧。若字节不足返回 ErrShortRead（半包，调用方应等待更多数据）。
-// magic 不匹配返回 *ErrMagicMismatch，长度超限返回 *ErrFrameTooLarge（均为协议错误，调用方应关闭连接）。
+// magic 不匹配返回 *ErrMagicMismatch，长度超限返回 *ErrFrameTooLarge，
+// 版本或压缩算法不受支持返回 *ErrUnsupportedHeader（均为协议错误，调用方应关闭连接）。
 func Decode(in []byte) (*Frame, int, error) {
 	if len(in) < HeaderLength {
 		return nil, 0, ErrShortRead
@@ -153,6 +166,12 @@ func Decode(in []byte) (*Frame, int, error) {
 	magic := binary.BigEndian.Uint32(in[0:4])
 	if magic != Magic {
 		return nil, 0, &ErrMagicMismatch{Got: magic}
+	}
+	if v := in[4]; v != Version {
+		return nil, 0, &ErrUnsupportedHeader{Field: "version", Value: v}
+	}
+	if c := in[7]; c != byte(CompressNone) {
+		return nil, 0, &ErrUnsupportedHeader{Field: "compressType", Value: c}
 	}
 	if declared := binary.BigEndian.Uint32(in[26:30]); declared > uint32(MaxBodyLength) {
 		return nil, 0, &ErrFrameTooLarge{Field: "bodyLength", Length: declared, Max: MaxBodyLength}
