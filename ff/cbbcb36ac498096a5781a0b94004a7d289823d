@@ -1,0 +1,54 @@
+README.md
+  h_3407f4a8b1f0e2 44
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 473-474,555-557,577,641-642,644,729,731
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/ProviderProtocol.java
+  h_3407f4a8b1f0e2 7-17
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TlsSettings.java
+  h_3407f4a8b1f0e2 1-88
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TransportFactory.java
+  h_3407f4a8b1f0e2 17-26
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/ProtocolListeners.java
+  h_3407f4a8b1f0e2 8,17,28,33
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 38,98,102,112,115-119,121,123,220-221
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcConnections.java
+  h_3407f4a8b1f0e2 44-45
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTls.java
+  h_3407f4a8b1f0e2 1-92
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransport.java
+  h_3407f4a8b1f0e2 20,54-57,60-67
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransportFactory.java
+  h_3407f4a8b1f0e2 7,14-23,26,31-39
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransportServer.java
+  h_3407f4a8b1f0e2 12,35,38-41,44,77-78,80-84
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/StandardGrpcListener.java
+  h_3407f4a8b1f0e2 17,37,40-47,183-189
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/StandardGrpcProtocol.java
+  h_3407f4a8b1f0e2 4,11-16
+racerpc-transport-grpc/src/test/java/com/meepio/middleware/rpc/transport/grpc/GrpcTlsTest.java
+  h_3407f4a8b1f0e2 1-135
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTlsConfig.java
+  h_3407f4a8b1f0e2 7,47-60
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportFactory.java
+  h_3407f4a8b1f0e2 7,26,30-34,80-87
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftListener.java
+  h_3407f4a8b1f0e2 17,32-40,78-80
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftProtocol.java
+  h_3407f4a8b1f0e2 4,11-15
+racerpc-transport-thrift/src/main/java/com/meepio/middleware/rpc/transport/thrift/ThriftTls.java
+  h_3407f4a8b1f0e2 1-40
+racerpc-transport-thrift/src/test/java/com/meepio/middleware/rpc/transport/thrift/ThriftTlsTest.java
+  h_3407f4a8b1f0e2 1-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ffcbbcb36ac498096a5781a0b94004a7d289823d",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
