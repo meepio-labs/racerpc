@@ -51,7 +51,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatalf("first call should succeed, got %v", err)
 	}
 	if resp.GetFrom() != "gov-server" {
-		t.Fatalf("unexpected resp: %+v", resp)
+		t.Fatalf("unexpected resp: %+v", &resp)
 	}
 
 	// 第2次调用：令牌耗尽，Provider 回写 LIMIT 错误；client 收到错误，熔断计入失败 → OPEN

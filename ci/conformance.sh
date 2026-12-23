@@ -5,7 +5,7 @@
 #   1. Go：构建 conformance 二进制到 racerpc-go/build/racerpc-conformance
 #   2. Node：npm install protobufjs
 #   3. Python：建 venv 并装 protobuf
-#   4. 各语言单测（Go / Node / Python）—— 保证语言内自洽
+#   4. 各语言单测（Go / Node / Python）—— 保证语言内自洽；Go 额外跑 vet 与 nacos 构建标签
 #   5. Java：mvn test（racerpc-example 跑跨语言 conformance + racerpc-protocol 跑 golden hex）
 #
 # 任一步失败立即退出（set -euo pipefail）。
@@ -80,6 +80,18 @@ run_go_unit() {
   ( cd racerpc-go && go test ./... )
 }
 
+run_go_static() {
+  log "go vet ./... (racerpc-go)"
+  ( cd racerpc-go && go vet ./... )
+}
+
+# registry/nacos.go 由 //go:build nacos 保护，默认构建不会编译它。
+# 这里显式编译并跑 nacos 包测试，避免 SDK 升级后该适配层悄悄失效。
+run_go_nacos() {
+  log "go build -tags nacos ./... + go test -tags nacos ./registry/ (racerpc-go)"
+  ( cd racerpc-go && go build -tags nacos ./... && go test -tags nacos ./registry/ )
+}
+
 run_node_unit() {
   log "node --test (racerpc-node)"
   ( cd racerpc-node && npm test )
@@ -118,6 +130,8 @@ setup_python
 
 if [ "$RUN_UNIT" -eq 1 ]; then
   run_go_unit
+  run_go_static
+  run_go_nacos
   run_node_unit
   run_python_unit
 fi
