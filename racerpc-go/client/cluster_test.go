@@ -47,7 +47,8 @@ func TestClusterClientRoundRobin(t *testing.T) {
 	inst1 := registry.InstanceInfo{ServiceKey: clusterServiceKey, Host: "127.0.0.1", Port: p1}
 	inst2 := registry.InstanceInfo{ServiceKey: clusterServiceKey, Host: "127.0.0.1", Port: p2}
 
-	cc := NewClusterClient(reg)
+	cc := NewClusterClientWithOptions(reg, Config{AutoReconnect: true},
+		ClusterOptions{LoadBalance: LoadBalanceRoundRobin})
 	defer cc.Close()
 	if err := cc.Subscribe(clusterServiceKey); err != nil {
 		t.Fatalf("subscribe: %v", err)

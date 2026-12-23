@@ -117,7 +117,7 @@ class Client {
         if (this._pending.delete(reqId)) {
           result = 'error';
           metrics.clientRequestDone(serviceKey, methodName, result, start);
-          reject(new Error('rpc call timeout'));
+          reject(new RpcError('TIMEOUT', 'rpc call timeout'));
         }
       }, 10000);
       if (!this._sock || this._sock.destroyed) {
@@ -126,7 +126,7 @@ class Client {
           if (entry.timer) clearTimeout(entry.timer);
           result = 'error';
           metrics.clientRequestDone(serviceKey, methodName, result, start);
-          reject(new Error('connection unavailable: reconnecting'));
+          reject(new RpcError('NETWORK', 'connection unavailable: reconnecting'));
         }
         return;
       }
@@ -243,7 +243,7 @@ class Client {
     for (const [id, entry] of this._pending) {
       this._pending.delete(id);
       if (entry.timer) clearTimeout(entry.timer);
-      entry.reject(new Error(reason));
+      entry.reject(new RpcError('NETWORK', reason));
     }
     for (const st of this._streams.values()) {
       if (st.ended) continue;

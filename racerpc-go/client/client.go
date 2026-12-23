@@ -59,6 +59,18 @@ type TimeoutError struct {
 func (e *TimeoutError) Error() string { return fmt.Sprintf("rpc timeout after %s", e.deadline) }
 func (e *TimeoutError) Code() string  { return "TIMEOUT" }
 
+// RpcError carries the same code/message split used by the Java, Python, and
+// Node.js clients. Failover uses the code to distinguish retryable transport
+// failures from application errors.
+type RpcError struct {
+	Code    string
+	Message string
+	Cause   error
+}
+
+func (e *RpcError) Error() string { return fmt.Sprintf("rpc error: %s: %s", e.Code, e.Message) }
+func (e *RpcError) Unwrap() error { return e.Cause }
+
 // 默认重连参数。
 const (
 	defaultReconnectInitial = 100 * time.Millisecond
@@ -245,7 +257,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 	if conn == nil {
 		// 重连中：写失败，调用方收到错误（重连成功后恢复）。
 		result = "error"
-		return errors.New("connection unavailable: reconnecting")
+		return &RpcError{Code: "NETWORK", Message: "connection unavailable: reconnecting"}
 	}
 	c.mu.Lock()
 	err = writeFrame(conn, req)
@@ -253,7 +265,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 	if err != nil {
 		result = "error"
 		c.logWarn("rpc write failed", "service", serviceKey, "method", methodName, "err", err)
-		return fmt.Errorf("write request: %w", err)
+		return &RpcError{Code: "NETWORK", Message: "write request failed", Cause: err}
 	}
 
 	// 调用级超时：ctx 控制等待响应。超时返回 TimeoutError，并删除 pending（响应晚到时丢弃）。
@@ -261,21 +273,21 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 	case resp, ok := <-respCh:
 		if !ok {
 			result = "error"
-			return errors.New("request cancelled: connection closed")
+			return &RpcError{Code: "NETWORK", Message: "request cancelled: connection closed"}
 		}
 		parsed, err := wire.ParseResponse(resp.Body)
 		if err != nil {
 			result = "error"
-			return fmt.Errorf("parse response: %w", err)
+			return &RpcError{Code: "PARSE", Message: "parse response failed", Cause: err}
 		}
 		if parsed.HasError {
 			result = "error"
-			return fmt.Errorf("rpc error: %s: %s", parsed.ErrorCode, parsed.ErrorMessage)
+			return &RpcError{Code: parsed.ErrorCode, Message: parsed.ErrorMessage}
 		}
 		if out != nil && len(parsed.ValueBytes) > 0 {
 			if err := proto.Unmarshal(parsed.ValueBytes, out); err != nil {
 				result = "error"
-				return fmt.Errorf("unmarshal response value: %w", err)
+				return &RpcError{Code: "PARSE", Message: "unmarshal response value failed", Cause: err}
 			}
 		}
 		return nil
