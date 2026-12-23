@@ -127,8 +127,8 @@ const file_echo_proto_rawDesc = "" +
 	"\amessage\x18\x01 \x01(\tR\amessage\"8\n" +
 	"\bEchoResp\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x12\n" +
-	"\x04from\x18\x02 \x01(\tR\x04fromBM\n" +
-	"\x0fcom.jd.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopbb\x06proto3"
+	"\x04from\x18\x02 \x01(\tR\x04fromBQ\n" +
+	"\x13com.meepio.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopbb\x06proto3"
 
 var (
 	file_echo_proto_rawDescOnce sync.Once

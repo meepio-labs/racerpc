@@ -1,7 +1,7 @@
 # RaceRPC（飞驿）错误码跨语言黄金清单
 
 > 版本：v1.0  日期：2026-11-13
-> 权威来源：Java `com.jd.middleware.rpc.RpcErrorCode` enum。Go/Python/Node 各自的 errcode 模块必须与之逐字对齐。
+> 权威来源：Java `com.meepio.middleware.rpc.RpcErrorCode` enum。Go/Python/Node 各自的 errcode 模块必须与之逐字对齐。
 
 ## 错误码集合（8 个，顺序固定）
 

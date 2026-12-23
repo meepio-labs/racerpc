@@ -1,0 +1,443 @@
+package com.meepio.middleware.rpc.core;
+
+import com.meepio.middleware.rpc.RpcErrorCode;
+import com.meepio.middleware.rpc.RpcException;
+import com.meepio.middleware.rpc.protocol.Frame;
+import com.meepio.middleware.rpc.protocol.FrameType;
+import com.meepio.middleware.rpc.protocol.FrameProtocolException;
+import com.meepio.middleware.rpc.protocol.ProtocolConstants;
+import com.meepio.middleware.rpc.protocol.InvocationContext;
+import com.meepio.middleware.rpc.protocol.SerializeType;
+import com.meepio.middleware.rpc.registry.InstanceInfo;
+import com.meepio.middleware.rpc.serialize.Serializer;
+import com.meepio.middleware.rpc.serialize.SerializerFactory;
+import com.meepio.middleware.rpc.stream.StreamHandler;
+import com.meepio.middleware.rpc.transport.Transport;
+import com.meepio.middleware.rpc.transport.TransportFactory;
+import com.meepio.middleware.rpc.observation.MetricsProvider;
+import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+/**
+ * RPC 消费端：管理到实例的连接，发请求收响应，支持超时。
+ */
+public class RpcClient {
+
+    private static final Logger log = LoggerFactory.getLogger(RpcClient.class);
+
+    private final TransportFactory transportFactory;
+    private final SerializerFactory serializerFactory;
+    private final ContextMapper contextMapper;
+    private final SerializeType defaultSerializeType;
+    private final com.meepio.middleware.rpc.stream.StreamManager streamManager;
+
+    public static final int DEFAULT_MAX_CONNECTIONS = 256;
+    public static final int DEFAULT_MAX_PENDING_PER_CONNECTION = 1024;
+    private int maxConnections = DEFAULT_MAX_CONNECTIONS;
+    private int maxPending = DEFAULT_MAX_PENDING_PER_CONNECTION;
+    private boolean closed;
+    private final Map<String, Connection> connections = new LinkedHashMap<>(16, 0.75f, true);
+
+    /** Configure before the first call. Idle connections are evicted least-recently-used first. */
+    public synchronized void setConnectionLimits(int maximum, int pendingPerConnection) {
+        if (!connections.isEmpty() || maximum <= 0 || pendingPerConnection <= 0) {
+            throw new IllegalArgumentException("configure positive connection limits before use");
+        }
+        maxConnections = maximum;
+        maxPending = pendingPerConnection;
+    }
+
+    private static final class Connection {
+        final Transport transport;
+        final Map<Long, CompletableFuture<Frame>> pending = new ConcurrentHashMap<>();
+        final Map<Integer, PendingStream> streams = new ConcurrentHashMap<>();
+
+        Connection(Transport transport) { this.transport = transport; }
+        int outstanding() { return pending.size() + streams.size(); }
+
+        void disconnected() {
+            RpcException error = new RpcException(RpcErrorCode.NETWORK, "connection closed");
+            pending.forEach((id, future) -> {
+                if (pending.remove(id, future)) future.completeExceptionally(error);
+            });
+            streams.forEach((id, stream) -> {
+                if (streams.remove(id, stream)) {
+                    stream.cancelTimer();
+                    DESERIALIZE_EXECUTOR.execute(() -> stream.handler.onError(error));
+                }
+            });
+        }
+    }
+
+    private static final class PendingStream {
+        final StreamHandler handler;
+        volatile ScheduledFuture<?> timer;
+
+        PendingStream(StreamHandler handler) {
+            this.handler = handler;
+        }
+
+        void cancelTimer() {
+            if (timer != null) timer.cancel(false);
+        }
+    }
+
+    private final AtomicInteger requestIdSeq = new AtomicInteger(1);
+
+    private volatile MetricsProvider metrics = new SafeMetrics(MetricsRegistry.get());
+    private final UnaryHooks hooks = new UnaryHooks();
+
+    public void setInterceptors(java.util.List<UnaryInterceptor> values) { hooks.set(values); }
+
+    CompletableFuture<Object> beginCall(UnaryInterceptor.Stage stage, String service, String method,
+                                        Object[] arguments, InvocationContext context) {
+        CompletableFuture<Object> outcome = new CompletableFuture<>();
+        long start = System.nanoTime();
+        outcome.whenComplete((value, failure) -> {
+            String name = stage == UnaryInterceptor.Stage.CLIENT_CALL
+                    ? "rpc_client_logical_calls_total" : "rpc_client_attempts_total";
+            metrics.incrementCounter(name, tags("service", service, "method", method,
+                    "outcome", UnaryHooks.outcome(failure)));
+            if (stage == UnaryInterceptor.Stage.CLIENT_CALL) {
+                metrics.recordHistogram("rpc_client_logical_duration_seconds", System.nanoTime() - start,
+                        tags("service", service, "method", method));
+            }
+        });
+        try {
+            if (hooks.enabled()) hooks.begin(stage, service, method, transportType(),
+                    contextMapper.toAttachments(context), arguments, outcome);
+        } catch (RuntimeException rejected) {
+            outcome.completeExceptionally(rejected);
+        }
+        return outcome;
+    }
+
+    private static void forward(CompletableFuture<Object> source, CompletableFuture<Object> dest) {
+        source.whenComplete((value, failure) -> {
+            if (failure == null) dest.complete(value);
+            else dest.completeExceptionally(UnaryHooks.unwrap(failure));
+        });
+    }
+
+    public void setMetricsProvider(MetricsProvider metrics) {
+        this.metrics = new SafeMetrics(metrics == null ? MetricsRegistry.get() : metrics);
+    }
+
+    // 诊断计数（并发问题排查用）
+    private final AtomicInteger responsesReceived = new AtomicInteger();
+    private final AtomicInteger responsesNoPending = new AtomicInteger();
+    private final AtomicInteger requestsSent = new AtomicInteger();
+    private final AtomicInteger sendFailed = new AtomicInteger();
+
+    public int getResponsesReceived() { return responsesReceived.get(); }
+    public int getResponsesNoPending() { return responsesNoPending.get(); }
+    public int getRequestsSent() { return requestsSent.get(); }
+    public int getSendFailed() { return sendFailed.get(); }
+
+    public RpcClient(TransportFactory transportFactory, SerializerFactory serializerFactory,
+                     ContextMapper contextMapper, SerializeType defaultSerializeType) {
+        this(transportFactory, serializerFactory, contextMapper, defaultSerializeType,
+                new com.meepio.middleware.rpc.stream.DefaultStreamManager());
+    }
+
+    public RpcClient(TransportFactory transportFactory, SerializerFactory serializerFactory,
+                     ContextMapper contextMapper, SerializeType defaultSerializeType,
+                     com.meepio.middleware.rpc.stream.StreamManager streamManager) {
+        this.transportFactory = transportFactory;
+        this.serializerFactory = serializerFactory;
+        this.contextMapper = contextMapper;
+        this.defaultSerializeType = defaultSerializeType;
+        this.streamManager = streamManager;
+    }
+
+    public String transportType() { return transportFactory.type(); }
+
+    /** 发起一次 unary 调用 */
+    public CompletableFuture<Object> invoke(InstanceInfo instance, RpcRequest request,
+                                            InvocationContext ctx, long timeoutMillis) {
+        if (request.clusterAttempt) return invokeAttempt(instance, request, ctx, timeoutMillis);
+        final String service = request.getServiceKey() == null ? "unknown" : request.getServiceKey();
+        final String method = request.getMethodName() == null ? "unknown" : request.getMethodName();
+        CompletableFuture<Object> call = beginCall(UnaryInterceptor.Stage.CLIENT_CALL, service, method,
+                request.getArguments(), ctx);
+        if (!call.isDone()) forward(invokeAttempt(instance, request, ctx, timeoutMillis), call);
+        return call;
+    }
+
+    private CompletableFuture<Object> invokeAttempt(InstanceInfo instance, RpcRequest request,
+                                             InvocationContext ctx, long timeoutMillis) {
+        String service = request.getServiceKey() == null ? "unknown" : request.getServiceKey();
+        String method = request.getMethodName() == null ? "unknown" : request.getMethodName();
+        CompletableFuture<Object> attempt = beginCall(UnaryInterceptor.Stage.CLIENT_ATTEMPT, service, method,
+                request.getArguments(), ctx);
+        if (!attempt.isDone()) {
+            try {
+                forward(sendRequest(instance, request, ctx, timeoutMillis, service, method), attempt);
+            } catch (RuntimeException failure) {
+                attempt.completeExceptionally(failure);
+            }
+        }
+        return attempt;
+    }
+
+    private CompletableFuture<Object> sendRequest(InstanceInfo instance, RpcRequest request,
+                InvocationContext ctx, long timeoutMillis, String service, String method) {
+        final long startNs = System.nanoTime();
+        long requestId = nextRequestId();
+        int streamId = (int) requestId;
+
+        CompletableFuture<Frame> respFuture = new CompletableFuture<>();
+        Connection connection;
+        try {
+            connection = acquire(instance, c -> c.pending.put(requestId, respFuture));
+        } catch (RuntimeException e) {
+            recordClientResult(service, method, startNs, "error");
+            throw e instanceof RpcException ? e : new RpcException(RpcErrorCode.NETWORK, "connect failed", e);
+        }
+        Serializer serializer;
+        Frame req;
+        try {
+            // 构造请求帧
+            serializer = serializerFactory.get(defaultSerializeType);
+            byte[] body = serializer.serialize(request);
+            req = new Frame()
+                    .setFrameType(FrameType.REQUEST)
+                    .setSerializeType(defaultSerializeType)
+                    .setStreamId(streamId)
+                    .setRequestId(requestId)
+                    .setBody(body);
+            Map<String, String> attachments = contextMapper.toAttachments(ctx);
+            req.setAttachments(new java.util.HashMap<>(attachments == null ? java.util.Collections.emptyMap() : attachments));
+            req.addAttachment("timeoutMillis", String.valueOf(timeoutMillis));
+            req.addAttachment(ProtocolConstants.ATTACH_SERVICE_KEY, service);
+            req.addAttachment(ProtocolConstants.ATTACH_METHOD_NAME, method);
+        } catch (RuntimeException failure) {
+            connection.pending.remove(requestId, respFuture);
+            recordClientResult(service, method, startNs, "error");
+            throw failure;
+        }
+        // 超时
+        if (timeoutMillis > 0) {
+            scheduleTimeout(requestId, timeoutMillis, respFuture);
+        }
+
+        send(connection.transport, req, error -> {
+            if (connection.pending.remove(requestId, respFuture)) {
+                respFuture.completeExceptionally(error);
+            }
+        });
+
+        return respFuture.thenApplyAsync(f -> {
+            if (f.getAttachment("error") != null && (f.getBody() == null || f.getBody().length == 0)) {
+                throw new RpcException(RpcErrorCode.fromWire(f.getAttachment("errorCode")), f.getAttachment("error"));
+            }
+            RpcResponse resp = serializer.deserialize(f.getBody(), RpcResponse.class);
+            if (resp == null) throw new RpcException(RpcErrorCode.SERIALIZE, "empty RPC response");
+            if (resp.isHasError()) {
+                throw new RpcException(RpcErrorCode.fromWire(resp.getErrorCode()), resp.getErrorMessage());
+            }
+            return resp.getValue();
+        }, DESERIALIZE_EXECUTOR).whenComplete((v, ex) -> {
+            connection.pending.remove(requestId, respFuture);
+            recordClientResult(service, method, startNs, ex == null ? "success" : "error");
+        });
+    }
+
+    private void send(Transport transport, Frame frame, Consumer<RpcException> onFailure) {
+        Consumer<Throwable> failed = cause -> {
+            sendFailed.incrementAndGet();
+            // Netty wraps codec failures in EncoderException.
+            for (Throwable t = cause; t != null; t = t.getCause()) {
+                if (t instanceof FrameProtocolException) {
+                    onFailure.accept(new RpcException(RpcErrorCode.SERIALIZE, t.getMessage(), cause));
+                    return;
+                }
+            }
+            onFailure.accept(new RpcException(RpcErrorCode.NETWORK, "send failed", cause));
+        };
+        requestsSent.incrementAndGet();
+        try {
+            transport.send(frame, failed);
+        } catch (RuntimeException e) {
+            failed.accept(e);
+        }
+    }
+
+    private void recordClientResult(String service, String method, long startNs, String result) {
+        metrics.incrementCounter("rpc_client_requests_total", tags("service", service, "method", method, "result", result));
+        metrics.recordHistogram("rpc_client_duration_seconds", System.nanoTime() - startNs, tags("service", service, "method", method));
+    }
+
+    private static Map<String, String> tags(String... kv) {
+        Map<String, String> m = new LinkedHashMap<String, String>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    /** 反序列化用独立线程池，避免在 Netty EventLoop 线程同步执行导致响应处理排队 */
+    private static final java.util.concurrent.ExecutorService DESERIALIZE_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(
+                    Math.max(2, Runtime.getRuntime().availableProcessors()),
+                    new java.util.concurrent.ThreadFactory() {
+                        private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+                        @Override
+                        public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "rpc-deserialize-" + n.incrementAndGet());
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+
+    private synchronized Connection acquire(InstanceInfo instance, Consumer<Connection> register) {
+        if (closed) throw new RpcException(RpcErrorCode.NETWORK, "client closed");
+        String address = instance.address();
+        Connection connection = connections.get(address);
+        if (connection == null || !connection.transport.isActive()) {
+            if (connection != null) {
+                connections.remove(address);
+                DESERIALIZE_EXECUTOR.execute(connection::disconnected);
+                connection.transport.close();
+            }
+            if (connections.size() >= maxConnections) evictIdle();
+            Connection created = new Connection(transportFactory.createClient(instance));
+            created.transport.onFrame(frame -> receive(created, frame));
+            created.transport.onDisconnect(() -> DESERIALIZE_EXECUTOR.execute(created::disconnected));
+            connections.put(address, created);
+            connection = created;
+        }
+        if (connection.outstanding() >= maxPending) {
+            throw new RpcException(RpcErrorCode.LIMIT, "client connection pending limit reached");
+        }
+        register.accept(connection);
+        if (!connection.transport.isActive()) DESERIALIZE_EXECUTOR.execute(connection::disconnected);
+        return connection;
+    }
+
+    private void evictIdle() {
+        java.util.Iterator<Connection> entries = connections.values().iterator();
+        while (entries.hasNext()) {
+            Connection idle = entries.next();
+            if (idle.outstanding() == 0) {
+                entries.remove();
+                idle.transport.close();
+                return;
+            }
+        }
+        throw new RpcException(RpcErrorCode.LIMIT, "client connection pool full");
+    }
+
+    private void receive(Connection connection, Frame frame) {
+        if (frame.getFrameType() == FrameType.RESPONSE) {
+            responsesReceived.incrementAndGet();
+            CompletableFuture<Frame> future = connection.pending.get(frame.getRequestId());
+            if (future == null) responsesNoPending.incrementAndGet();
+            else future.complete(frame);
+        } else {
+            handleStreamFrame(connection, frame);
+        }
+    }
+
+    private long nextRequestId() {
+        int id = requestIdSeq.getAndIncrement();
+        long base = System.currentTimeMillis();
+        return (base << 20) | (id & 0xFFFFF);
+    }
+
+    private void scheduleTimeout(long requestId, long timeoutMillis, CompletableFuture<Frame> future) {
+        ScheduledFuture<?> timer = RpcTimers.CLIENT.schedule(() -> {
+            future.completeExceptionally(new RpcException(RpcErrorCode.TIMEOUT,
+                    "request " + requestId + " timeout after " + timeoutMillis + "ms"));
+        }, timeoutMillis, TimeUnit.MILLISECONDS);
+        future.whenComplete((frame, error) -> timer.cancel(false));
+    }
+
+    /**
+     * 发起 server-streaming 调用。Provider 持续推送 STREAM_DATA，最终 STREAM_CLOSE。
+     * @param handler Consumer 侧流处理器，接收每个数据分片
+     */
+    public void invokeStream(InstanceInfo instance, RpcRequest request, InvocationContext ctx,
+                             long timeoutMillis, final com.meepio.middleware.rpc.stream.StreamHandler handler) {
+        long requestId = nextRequestId();
+        int streamId = (int) requestId;
+
+        Serializer serializer = serializerFactory.get(defaultSerializeType);
+        byte[] body = serializer.serialize(request);
+        Frame open = new Frame()
+                .setFrameType(FrameType.STREAM_OPEN)
+                .setSerializeType(defaultSerializeType)
+                .setStreamId(streamId)
+                .setRequestId(requestId)
+                .setBody(body);
+        open.setAttachments(contextMapper.toAttachments(ctx));
+
+        PendingStream stream = new PendingStream(handler);
+        Connection connection = acquire(instance, c -> c.streams.put(streamId, stream));
+        if (timeoutMillis > 0) {
+            stream.timer = RpcTimers.CLIENT.schedule(() -> {
+                if (connection.streams.remove(streamId, stream)) {
+                    DESERIALIZE_EXECUTOR.execute(() -> handler.onError(new RpcException(RpcErrorCode.TIMEOUT,
+                            "stream " + streamId + " timeout after " + timeoutMillis + "ms")));
+                }
+            }, timeoutMillis, TimeUnit.MILLISECONDS);
+        }
+        send(connection.transport, open, error -> {
+            if (connection.streams.remove(streamId, stream)) {
+                stream.cancelTimer();
+                DESERIALIZE_EXECUTOR.execute(() -> handler.onError(error));
+            }
+        });
+    }
+
+    private void handleStreamFrame(Connection connection, Frame f) {
+        int streamId = f.getStreamId();
+        PendingStream stream = connection.streams.get(streamId);
+        if (stream == null) return;
+
+        switch (f.getFrameType()) {
+            case STREAM_DATA:
+                stream.handler.onData(f.getSequence(), f.getBody());
+                break;
+            case STREAM_CLOSE:
+            case STREAM_RST:
+                if (connection.streams.remove(streamId, stream)) {
+                    stream.cancelTimer();
+                    if (f.getFrameType() == FrameType.STREAM_CLOSE) {
+                        stream.handler.onComplete();
+                    } else {
+                        String message = f.getAttachment("error");
+                        stream.handler.onError(new RpcException(RpcErrorCode.fromWire(f.getAttachment("errorCode")),
+                                message != null ? message : "stream reset"));
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    public void close() {
+        java.util.List<Connection> closing;
+        synchronized (this) {
+            closed = true;
+            closing = new java.util.ArrayList<>(connections.values());
+            connections.clear();
+        }
+        for (Connection connection : closing) {
+            connection.disconnected();
+            try { connection.transport.close(); }
+            catch (RuntimeException error) { log.warn("closing client connection failed", error); }
+        }
+    }
+}

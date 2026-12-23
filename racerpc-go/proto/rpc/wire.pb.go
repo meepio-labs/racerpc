@@ -189,8 +189,8 @@ const file_rpc_wire_proto_rawDesc = "" +
 	"error_code\x18\x02 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12\x14\n" +
 	"\x05value\x18\x04 \x01(\fR\x05value\x12&\n" +
-	"\x0fvalue_type_name\x18\x05 \x01(\tR\rvalueTypeNameBj\n" +
-	"#com.jd.middleware.rpc.protocol.wireB\fRpcWireProtoP\x00Z3github.com/jd-middleware/racerpc-go/proto/rpc;rpcpbb\x06proto3"
+	"\x0fvalue_type_name\x18\x05 \x01(\tR\rvalueTypeNameBn\n" +
+	"'com.meepio.middleware.rpc.protocol.wireB\fRpcWireProtoP\x00Z3github.com/jd-middleware/racerpc-go/proto/rpc;rpcpbb\x06proto3"
 
 var (
 	file_rpc_wire_proto_rawDescOnce sync.Once

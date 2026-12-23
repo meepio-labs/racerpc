@@ -1,0 +1,1 @@
+thrift=com.meepio.middleware.rpc.transport.thrift.ThriftProtocol

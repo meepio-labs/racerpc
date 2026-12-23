@@ -24,14 +24,14 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\necho.proto\x12\x04\x64\x65mo\"\x1a\n\x07\x45\x63hoReq\x12\x0f\n\x07message\x18\x01 \x01(\t\")\n\x08\x45\x63hoResp\x12\x0f\n\x07message\x18\x01 \x01(\t\x12\x0c\n\x04\x66rom\x18\x02 \x01(\tBM\n\x0f\x63om.jd.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopbb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\necho.proto\x12\x04\x64\x65mo\"\x1a\n\x07\x45\x63hoReq\x12\x0f\n\x07message\x18\x01 \x01(\t\")\n\x08\x45\x63hoResp\x12\x0f\n\x07message\x18\x01 \x01(\t\x12\x0c\n\x04\x66rom\x18\x02 \x01(\tBQ\n\x13\x63om.meepio.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopbb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'echo_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
-  _globals['DESCRIPTOR']._serialized_options = b'\n\017com.jd.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopb'
+  _globals['DESCRIPTOR']._serialized_options = b'\n\023com.meepio.demo.apiB\tEchoProtoZ/github.com/jd-middleware/racerpc-go/demo;demopb'
   _globals['_ECHOREQ']._serialized_start=20
   _globals['_ECHOREQ']._serialized_end=46
   _globals['_ECHORESP']._serialized_start=48

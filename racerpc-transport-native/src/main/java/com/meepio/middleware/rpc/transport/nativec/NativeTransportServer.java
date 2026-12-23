@@ -1,0 +1,97 @@
+package com.meepio.middleware.rpc.transport.nativec;
+
+import com.meepio.middleware.rpc.protocol.Frame;
+import com.meepio.middleware.rpc.transport.TransportServer;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.function.Consumer;
+
+/**
+ * 自研协议栈服务端（Netty）。
+ */
+public class NativeTransportServer implements TransportServer {
+
+    private static final Logger log = LoggerFactory.getLogger(NativeTransportServer.class);
+
+    private EventLoopGroup boss;
+    private EventLoopGroup worker;
+    private Channel serverChannel;
+    private int boundPort;
+    private Consumer<Frame> onFrame;
+    private Consumer<Frame> sendBackHook;
+
+    public NativeTransportServer() {
+    }
+
+    public void setSendBackHook(Consumer<Frame> hook) {
+        this.sendBackHook = hook;
+    }
+
+    private java.util.function.BiConsumer<String, Integer> connections = (protocol, delta) -> { };
+
+    @Override
+    public void onConnectionChange(java.util.function.BiConsumer<String, Integer> observer) {
+        this.connections = observer;
+    }
+
+    @Override
+    public void bind(int port, Consumer<Frame> onFrame) {
+        this.onFrame = onFrame;
+        boss = new NioEventLoopGroup(1);
+        worker = new NioEventLoopGroup();
+        ServerBootstrap b = new ServerBootstrap();
+        b.group(boss, worker)
+                .channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) throws Exception {
+                        connections.accept("native", 1);
+                        ch.closeFuture().addListener(done -> connections.accept("native", -1));
+                        ch.pipeline().addLast(new FrameDecoder());
+                        ch.pipeline().addLast(new FrameEncoder());
+                        ch.pipeline().addLast(new NativeHeartbeatHandler(0));
+                        ch.pipeline().addLast(new ServerFrameHandler(onFrame, sendBackHook));
+                    }
+                });
+        try {
+            ChannelFuture f = b.bind(port).sync();
+            this.serverChannel = f.channel();
+            this.boundPort = ((java.net.InetSocketAddress) serverChannel.localAddress()).getPort();
+            log.info("native transport server bound on {}", boundPort);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("bind interrupted", e);
+        }
+    }
+
+    @Override
+    public void shutdownGracefully() {
+        try {
+            if (serverChannel != null) serverChannel.close().sync();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (boss != null) boss.shutdownGracefully();
+            if (worker != null) worker.shutdownGracefully();
+        }
+    }
+
+    @Override
+    public int boundPort() {
+        return boundPort;
+    }
+
+    @Override
+    public boolean isActive() {
+        return serverChannel != null && serverChannel.isActive();
+    }
+}

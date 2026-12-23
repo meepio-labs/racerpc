@@ -1,0 +1,1 @@
+nacos=com.meepio.middleware.rpc.registry.nacos.NacosRegistryFactory

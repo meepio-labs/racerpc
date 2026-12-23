@@ -17,7 +17,7 @@ from echo_pb2 import EchoReq, EchoResp
 from racerpc import client as cli_mod
 from racerpc import server as srv_mod
 
-SERVICE_KEY = "default/com.jd.middleware.rpc.example.api.EchoService:1.0.0"
+SERVICE_KEY = "default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0"
 
 
 class _EchoHandler(srv_mod.Handler):

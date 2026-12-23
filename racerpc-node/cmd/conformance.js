@@ -15,7 +15,7 @@ const protobuf = require('protobufjs');
 const { Server } = require('../server/server.js');
 const { Client } = require('../client/client.js');
 
-const SERVICE_KEY = 'default/com.jd.middleware.rpc.example.api.EchoService:1.0.0';
+const SERVICE_KEY = 'default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0';
 
 const root = protobuf.loadSync(path.join(__dirname, '..', 'demo', 'echo.proto'));
 const EchoReq = root.lookupType('demo.EchoReq');

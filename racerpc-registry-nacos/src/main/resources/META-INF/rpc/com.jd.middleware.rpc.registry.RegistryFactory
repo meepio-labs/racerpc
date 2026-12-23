@@ -1,1 +1,0 @@
-nacos=com.jd.middleware.rpc.registry.nacos.NacosRegistryFactory

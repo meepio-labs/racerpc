@@ -47,7 +47,7 @@ bash racerpc-example/echo.sh build</code></pre>
 <h2>启动 Provider</h2><pre><code>bash racerpc-example/echo.sh provider</code></pre>
 <p>看到下面的输出后保持进程运行。默认端口为 18888，本机直连示例使用进程内注册表。</p>
 <pre data-label="就绪输出"><code>READY 18888</code></pre>
-<h2>调用哪个接口？</h2><dl class="facts"><dt>地址</dt><dd><code>127.0.0.1:18888</code></dd><dt>服务键</dt><dd><code>default/com.jd.middleware.rpc.example.api.EchoService:1.0.0</code></dd><dt>方法</dt><dd><code>echo(demo.EchoReq) → demo.EchoResp</code></dd></dl>
+<h2>调用哪个接口？</h2><dl class="facts"><dt>地址</dt><dd><code>127.0.0.1:18888</code></dd><dt>服务键</dt><dd><code>default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0</code></dd><dt>方法</dt><dd><code>echo(demo.EchoReq) → demo.EchoResp</code></dd></dl>
 <p>示例通过 <code>@RpcService(interfaceClass = EchoService.class)</code> 发布实现，注册两个 Protobuf 类型。业务方法把请求的 <code>message</code> 原样写回，同时将 <code>from</code> 设为 <code>java-server</code>。</p>
 <pre data-label="Java · Spring Bean"><code>@RpcService(interfaceClass = EchoService.class)
 public static class Provider implements EchoService {
@@ -58,7 +58,7 @@ public static class Provider implements EchoService {
     }
 }</code></pre>
 <p>接入自己的服务时，先让调用双方共享消息定义和接口约定，再把实现注册为 Spring Bean。将接口、方法名、参数类型和服务版本替换为自己的值。</p>
-<p class="source"><a href="../../racerpc-example/src/main/java/com/jd/middleware/rpc/example/quickstart/EchoDemo.java">Java 示例源码 ↗</a> <a href="../../racerpc-example/src/main/proto/demo/echo.proto">Echo 消息定义 ↗</a></p>
+<p class="source"><a href="../../racerpc-example/src/main/java/com/meepio/middleware/rpc/example/quickstart/EchoDemo.java">Java 示例源码 ↗</a> <a href="../../racerpc-example/src/main/proto/demo/echo.proto">Echo 消息定义 ↗</a></p>
 <h2>打开终端 B，发送请求</h2><p>在新的终端回到同一仓库根目录，选择客户端。结束体验时，在终端 A 按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 停止 Provider。</p>
 <div class="chips"><a href="#java">Java →</a><a href="#go">Go →</a><a href="#node">Node.js →</a><a href="#python">Python →</a></div>
 </section>
@@ -68,8 +68,8 @@ public static class Provider implements EchoService {
 
 <h2>用仓库示例在本地调试</h2>
 <p>在 IDE 中导入仓库根 <code>pom.xml</code>，从 <code>racerpc-example</code> 依次运行两个 main 类。Provider 默认在 18888 端口接收原生 RACE 请求，Consumer 的 HTTP 入口用于手动调试。</p>
-<ol><li>运行 <code>com.jd.middleware.rpc.example.provider.ProviderApplication</code>。看到 <code>rpc server started on port 18888</code> 后，保持进程运行。</li>
-<li>运行 <code>com.jd.middleware.rpc.example.consumer.ConsumerApplication</code>。它会在 <code>127.0.0.1:18889</code> 提供 HTTP 调试入口，并通过 <code>@RpcReferenced</code> 调用 Provider。</li></ol>
+<ol><li>运行 <code>com.meepio.middleware.rpc.example.provider.ProviderApplication</code>。看到 <code>rpc server started on port 18888</code> 后，保持进程运行。</li>
+<li>运行 <code>com.meepio.middleware.rpc.example.consumer.ConsumerApplication</code>。它会在 <code>127.0.0.1:18889</code> 提供 HTTP 调试入口，并通过 <code>@RpcReferenced</code> 调用 Provider。</li></ol>
 <pre data-label="终端 · 调用 Consumer"><code>curl 'http://127.0.0.1:18889/hello?name=Lin'</code></pre>
 <pre data-label="期望回包"><code>{"message":"hello, Lin (from racerpc-provider)"}</code></pre>
 <p>本例把 <code>127.0.0.1:18888</code> 写入 Consumer 的进程内静态注册表，可直接在本机联调。要换端口，给两个启动配置设置相同的 <code>DEMO_PROVIDER_PORT</code>，在 Consumer 上另设 <code>DEMO_CONSUMER_PORT</code>。客户端向 Provider 发起 TCP 连接时，系统会分配临时源端口。</p>
@@ -81,7 +81,7 @@ public static class Provider implements EchoService {
 <pre data-label="pom.xml · 依赖版本"><code>&lt;dependencyManagement&gt;
     &lt;dependencies&gt;
         &lt;dependency&gt;
-            &lt;groupId&gt;com.jd.middleware&lt;/groupId&gt;
+            &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
             &lt;artifactId&gt;racerpc-bom&lt;/artifactId&gt;
             &lt;version&gt;1.0-SNAPSHOT&lt;/version&gt;
             &lt;type&gt;pom&lt;/type&gt;
@@ -91,7 +91,7 @@ public static class Provider implements EchoService {
 &lt;/dependencyManagement&gt;</code></pre>
 <p>在业务项目 <code>pom.xml</code> 的 <code>dependencies</code> 中加入以下依赖。启动类沿用项目已有的 <code>@SpringBootApplication</code>，Starter 会自动装配。仓库示例中的 <code>@EnableRpc</code> 也可以显式导入这套配置。</p>
 <pre data-label="pom.xml · Provider 和 Consumer"><code>&lt;dependency&gt;
-    &lt;groupId&gt;com.jd.middleware&lt;/groupId&gt;
+    &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
     &lt;artifactId&gt;racerpc-spring-boot-starter&lt;/artifactId&gt;
 &lt;/dependency&gt;
 &lt;!-- HTTP 调试入口使用 Spring MVC --&gt;
@@ -112,7 +112,7 @@ public interface GreetingService {
 <p><code>@Component</code> 让 Spring 扫描到实现，<code>@RpcService</code> 让 Starter 发布接口。示例用 <code>@Profile</code> 控制当前进程启用的角色。</p>
 <pre data-label="GreetingProvider.java"><code>package com.example.greeting;
 
-import com.jd.middleware.rpc.spring.RpcService;
+import com.meepio.middleware.rpc.spring.RpcService;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -130,7 +130,7 @@ public class GreetingProvider implements GreetingService {
 <p><code>@RpcReferenced</code> 给业务 Bean 的字段注入远程代理。示例在应用启动后调用一次，也可以通过 HTTP 反复触发调用。每次最多等待 3 秒。两端使用注解默认的 group <code>default</code> 和 version <code>1.0.0</code>。</p>
 <pre data-label="GreetingCaller.java"><code>package com.example.greeting;
 
-import com.jd.middleware.rpc.spring.RpcReferenced;
+import com.meepio.middleware.rpc.spring.RpcReferenced;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -183,7 +183,7 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888</code></pre>
 <h2>拆成两个进程，用 Nacos 发现实例</h2>
 <p>停止单进程示例。把同版本的注册适配器加入两个角色的运行时依赖，并在两端添加下面的配置文件。<code>nacos</code> profile 会覆盖基础配置中的静态注册表。</p>
 <pre data-label="pom.xml · 两端增加"><code>&lt;dependency&gt;
-    &lt;groupId&gt;com.jd.middleware&lt;/groupId&gt;
+    &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
     &lt;artifactId&gt;racerpc-registry-nacos&lt;/artifactId&gt;
 &lt;/dependency&gt;</code></pre>
 <pre data-label="src/main/resources/application-nacos.yml"><code>rpc:
@@ -207,7 +207,7 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888</code></pre>
 <pre data-label="Java · 直连调用片段"><code>EchoResp response = (EchoResp) client
         .invoke(provider, request, new InvocationContext(), 5000)
         .get(6, TimeUnit.SECONDS);
-System.out.println(response.getMessage());</code></pre><p class="source"><a href="../../racerpc-example/src/main/java/com/jd/middleware/rpc/example/quickstart/EchoDemo.java">Java 客户端完整实现 ↗</a> <a href="../../racerpc-example/src/main/proto/demo/echo.proto">消息契约 ↗</a></p>
+System.out.println(response.getMessage());</code></pre><p class="source"><a href="../../racerpc-example/src/main/java/com/meepio/middleware/rpc/example/quickstart/EchoDemo.java">Java 客户端完整实现 ↗</a> <a href="../../racerpc-example/src/main/proto/demo/echo.proto">消息契约 ↗</a></p>
 <a class="next" href="#errors">回包与预期不符？查看常见错误 →</a></section>
 <section data-page id="go"><div class="crumb">调用服务 / Go</div><h1>用 Go 调用服务</h1><p class="lead">通过原生 TCP 长连接发送一个 Protobuf 请求，读取 Java Provider 返回的 Echo 消息。</p>
 <div class="callout"><strong>开始之前</strong><p>先完成<a href="#provider">发布一个服务</a>，等终端 A 打印 <code>READY 18888</code>。以下命令在终端 B 的仓库根目录运行。</p></div>
@@ -248,7 +248,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
 <section data-page id="nacos">
 <div class="crumb">发现与运维 / 注册中心</div><h1>Nacos 服务发现</h1>
 <p class="lead">让两个 Java Spring 进程按服务名通信。Nacos 提供实例地址，业务请求由 Consumer 直接发给 Provider。</p>
-<h2>两端使用同一注册中心</h2><p>Provider 和 Consumer 均引入 <code>com.jd.middleware:racerpc-spring-boot-starter</code> 和同版本的 <code>com.jd.middleware:racerpc-registry-nacos</code>。本仓库示例使用 <code>1.0-SNAPSHOT</code>；独立应用本地调试前可从仓库根目录运行 <code>mvn install -DskipTests</code> 安装模块。</p>
+<h2>两端使用同一注册中心</h2><p>Provider 和 Consumer 均引入 <code>com.meepio.middleware:racerpc-spring-boot-starter</code> 和同版本的 <code>com.meepio.middleware:racerpc-registry-nacos</code>。本仓库示例使用 <code>1.0-SNAPSHOT</code>；独立应用本地调试前可从仓库根目录运行 <code>mvn install -DskipTests</code> 安装模块。</p>
 <pre data-label="application.yml"><code>rpc:
   registry:
     type: nacos
@@ -259,7 +259,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
   -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false \
   -Dracerpc.it.nacos.address=127.0.0.1:8848</code></pre>
 <pre data-label="验收结果"><code>Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre>
-<p class="source"><a href="../../racerpc-example/src/test/java/com/jd/middleware/rpc/example/NacosDiscoveryIT.java">验证用例 ↗</a> <a href="#errors">排查 NO_PROVIDER →</a></p>
+<p class="source"><a href="../../racerpc-example/src/test/java/com/meepio/middleware/rpc/example/NacosDiscoveryIT.java">验证用例 ↗</a> <a href="#errors">排查 NO_PROVIDER →</a></p>
 </section>
 <section data-page id="limits"><div class="crumb">发现与运维 / 服务治理</div><h1>超时与并发配额</h1>
 <p class="lead">限制慢方法同时占用的名额，为普通查询留出处理容量。</p>
@@ -284,7 +284,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
 <section data-page id="sentinel"><div class="crumb">发现与运维 / Java Provider</div><h1>Sentinel 服务端限流</h1>
 <p class="lead">给慢导出同时设置每秒进入量和在途上限。Java Provider 的 native、标准 gRPC 和 Thrift 入口共用这两项额度。</p>
 <h2>在 Provider 引入适配器</h2><p>已有 Spring Boot Starter 并已导入 RaceRPC BOM 时，加入下列 Maven 依赖。独立声明依赖时填写与 Starter 相同的版本。</p><pre data-label="pom.xml"><code>&lt;dependency&gt;
-    &lt;groupId&gt;com.jd.middleware&lt;/groupId&gt;
+    &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
     &lt;artifactId&gt;racerpc-governance-sentinel&lt;/artifactId&gt;
 &lt;/dependency&gt;</code></pre>
 <h2>在 Provider 配置阈值</h2><pre data-label="application-provider.yml"><code>rpc:
@@ -321,7 +321,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
         fallback-bean: cachedOrder
         fallback-on: [NETWORK, TIMEOUT, CIRCUIT]</code></pre>
 <p>重启 Consumer 后生效。10 秒窗口内至少有 20 个有效样本，最终网络错误和超时占比达到 50% 时开路。重试结束才记一次。冷却 5 秒后只放行一次逻辑调用探测，成功恢复，探测再次超时会重新开始冷却。</p>
-<h2>提供本地返回值</h2><p>假设方法签名为 <code>Order queryOrder(String orderId)</code>。在 Spring 配置类中声明 <code>com.jd.middleware.rpc.governance.consumer.RpcFallback</code> Bean，业务提供的 <code>OrderCache.lastKnown</code> 返回同类型订单。</p>
+<h2>提供本地返回值</h2><p>假设方法签名为 <code>Order queryOrder(String orderId)</code>。在 Spring 配置类中声明 <code>com.meepio.middleware.rpc.governance.consumer.RpcFallback</code> Bean，业务提供的 <code>OrderCache.lastKnown</code> 返回同类型订单。</p>
 <pre data-label="Java · Consumer"><code>@Bean
 RpcFallback cachedOrder(OrderCache cache) {
     return (method, args, cause) -&gt; cache.lastKnown((String) args[0]);
@@ -361,12 +361,12 @@ RpcFallback cachedOrder(OrderCache cache) {
       grpc-standard: 50051
       thrift: 9090
     services:
-      - service-key: default/com.jd.middleware.rpc.example.api.EchoService:1.0.0
+      - service-key: default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0
         protocols: [native, grpc-standard, thrift]
         contracts:
           grpc-standard:
-            schema: com.jd.demo.api.EchoProto
-      - service-key: default/com.jd.middleware.rpc.example.api.HelloService:1.0.0
+            schema: com.meepio.demo.api.EchoProto
+      - service-key: default/com.meepio.middleware.rpc.example.api.HelloService:1.0.0
         protocols: [native]</code></pre>
 <p>在仓库根目录运行以下命令，响应中的 <code>message</code> 为 <code>hello</code>。设置 <code>DEMO_GRPC_PORT</code> 可调整示例的 gRPC 端口。</p>
 <pre data-label="grpcurl"><code>grpcurl -plaintext -import-path racerpc-example/src/main/proto -proto demo/echo.proto -d '{"message":"hello"}' localhost:50051 demo.EchoService/Echo</code></pre>
