@@ -101,11 +101,11 @@ public class ConsistentHashLoadBalance implements LoadBalance {
     private static final class Selector {
 
         /** 构建时的实例快照：地址 -> 权重，用于判断当前实例集合是否仍然适用。 */
-        private final Map<String, Integer> weights;
+        private final Map<String, Double> weights;
         private final TreeMap<Long, InstanceInfo> ring = new TreeMap<Long, InstanceInfo>();
 
         private Selector(List<InstanceInfo> invokers) {
-            this.weights = new HashMap<String, Integer>(invokers.size() * 2);
+            this.weights = new HashMap<String, Double>(invokers.size() * 2);
             for (InstanceInfo instance : invokers) {
                 weights.put(instance.address(), instance.getWeight());
                 for (int replica = 0; replica < REPLICA_NUMBER; replica++) {
@@ -120,8 +120,8 @@ public class ConsistentHashLoadBalance implements LoadBalance {
                 return false;
             }
             for (InstanceInfo instance : invokers) {
-                Integer weight = weights.get(instance.address());
-                if (weight == null || weight.intValue() != instance.getWeight()) {
+                Double weight = weights.get(instance.address());
+                if (weight == null || Double.compare(weight, instance.getWeight()) != 0) {
                     return false;
                 }
             }

@@ -239,7 +239,7 @@ public class InstanceInfo {
     private String host;
     private int port;
     private String transportType;    // native | grpc（实例支持的协议）
-    private int weight;
+    private double weight;   // 默认 1，支持小数
     private Map<String, String> metadata;   // version, idc, gray...
     // getters/setters
 }
@@ -363,7 +363,8 @@ public interface LoadBalance {
 
 框架自带三种实现：
 
-- `RandomLoadBalance`：按实例权重随机，默认策略。
+- `RandomLoadBalance`：按实例权重随机，默认策略。权重是 `double`，与 Nacos 的小数权重直接对齐；权重小于等于 0
+  的实例在其他实例权重为正时不会被选中，全部实例权重非正时退化为等概率随机。
 - `ConsistentHashLoadBalance`：每实例 160 个虚拟节点，MD5 取前 4 字节成环；请求 key 由方法名、参数类型名和参数
   值组成，参数对象需要稳定的 `toString()`，数组按内容参与哈希；实例权重不参与哈希分布。哈希环按实例地址与权重
   生成快照，实例顺序变化不会重建，实例集合变化时原子替换。

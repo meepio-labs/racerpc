@@ -18,7 +18,7 @@ type InstanceInfo struct {
 	Host          string
 	Port          int
 	TransportType string            // native | grpc
-	Weight        int               // 默认 1
+	Weight        float64           // 默认 1，支持小数
 	Metadata      map[string]string
 }
 

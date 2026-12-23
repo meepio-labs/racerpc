@@ -170,7 +170,7 @@ public class NacosRegistry implements Registry {
                     .setServiceKey(serviceKey)
                     .setHost(ins.getIp())
                     .setPort(ins.getPort())
-                    .setWeight((int) ins.getWeight());
+                    .setWeight(ins.getWeight());
             Map<String, String> meta = ins.getMetadata();
             if (meta != null && meta.get("transportType") != null) {
                 info.setTransportType(meta.get("transportType"));
