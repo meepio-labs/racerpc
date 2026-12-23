@@ -307,15 +307,16 @@ public class RpcServer {
     }
 
     private void reject(Frame frame, MethodLoad method, RpcErrorCode code, long arrived, String message) {
-        if (code == RpcErrorCode.LIMIT && method != null) {
-            metrics.incrementCounter("rpc_server_overload_rejections_total", method.labels);
-        }
-        sendError(frame, method, code, message);
         if (method != null) {
+            if (code == RpcErrorCode.LIMIT) {
+                metrics.incrementCounter("rpc_server_overload_rejections_total", method.labels);
+            }
             metrics.incrementCounter("rpc_server_admission_rejections_total", tags("service", method.service,
                     "method", method.method, "reason", code.name()));
             metrics.recordHistogram("rpc_server_rejection_seconds", System.nanoTime() - arrived, method.labels);
         }
+        // 先记录拒绝再写回：客户端观察到 LIMIT 时，对应指标已经可见。
+        sendError(frame, method, code, message);
     }
 
     private MethodLoad methodLoad(String service, String method) {
