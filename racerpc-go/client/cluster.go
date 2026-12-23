@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jd-middleware/racerpc-go/registry"
+	"github.com/meepio-labs/racerpc/racerpc-go/registry"
 	"google.golang.org/protobuf/proto"
 )
 

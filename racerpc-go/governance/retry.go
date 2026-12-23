@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jd-middleware/racerpc-go/metrics"
+	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
 	"google.golang.org/protobuf/proto"
 )
 

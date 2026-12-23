@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/jd-middleware/racerpc-go/errcode"
-	pb "github.com/jd-middleware/racerpc-go/proto/rpc"
+	"github.com/meepio-labs/racerpc/racerpc-go/errcode"
+	pb "github.com/meepio-labs/racerpc/racerpc-go/proto/rpc"
 	"google.golang.org/protobuf/proto"
 )
 

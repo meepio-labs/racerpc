@@ -1,4 +1,4 @@
-// ci/Jenkinsfile — 跨语言 conformance 流水线（JD 内部 Jenkins 用）
+// ci/Jenkinsfile — 跨语言 conformance 流水线（Meepio 内部 Jenkins 用）
 // agent 用带 JDK8/Go/Node/Python 的基础镜像；若公共 agent 缺工具，由 ci/conformance.sh 的 require 自检报错。
 pipeline {
     agent any

@@ -62,7 +62,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | SDK | 入口 | 调用与发现 |
 | --- | --- | --- |
 | [Java](racerpc-java) | Maven 坐标 `com.meepio.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.meepio.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
-| [Go](racerpc-go) | 模块路径为 `github.com/jd-middleware/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译。 |
+| [Go](racerpc-go) | 模块路径为 `github.com/meepio-labs/racerpc/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译。 |
 | [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server` | 按地址直连，支持 unary 和流式调用，可配置断线重连。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配。 |
 

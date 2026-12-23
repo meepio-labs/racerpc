@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jd-middleware/racerpc-go/frame"
-	"github.com/jd-middleware/racerpc-go/server"
+	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/server"
 )
 
 func TestProbeNativeProvider(t *testing.T) {

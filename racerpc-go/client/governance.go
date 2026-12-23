@@ -3,7 +3,7 @@ package client
 import (
 	"context"
 
-	"github.com/jd-middleware/racerpc-go/governance"
+	"github.com/meepio-labs/racerpc/racerpc-go/governance"
 	"google.golang.org/protobuf/proto"
 )
 

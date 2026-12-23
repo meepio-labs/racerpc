@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jd-middleware/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 )
 
 func readTestFrame(t *testing.T, conn net.Conn) *frame.Frame {

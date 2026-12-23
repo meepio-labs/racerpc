@@ -1,4 +1,4 @@
-module github.com/jd-middleware/racerpc-go
+module github.com/meepio-labs/racerpc/racerpc-go
 
 go 1.26.0
 
