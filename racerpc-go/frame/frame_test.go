@@ -2,6 +2,7 @@ package frame
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 )
@@ -58,6 +59,64 @@ func TestMagicMismatch(t *testing.T) {
 	_, _, err := Decode(bad)
 	if _, ok := err.(*ErrMagicMismatch); !ok {
 		t.Fatalf("want ErrMagicMismatch, got %v", err)
+	}
+}
+
+// 头部声明超限长度时必须在解析到头部就失败，不能等到把 payload 收齐再判，
+// 否则对端只要持续发送字节就能把读缓冲撑爆。
+func TestDecodeRejectsOversizedBody(t *testing.T) {
+	hdr := make([]byte, HeaderLength)
+	binary.BigEndian.PutUint32(hdr[0:4], Magic)
+	hdr[4] = Version
+	hdr[5] = byte(FrameRequest)
+	hdr[6] = byte(SerializeProtobuf)
+	hdr[8] = byte(ConsistencyAP)
+	binary.BigEndian.PutUint32(hdr[26:30], uint32(MaxBodyLength)+1)
+
+	_, _, err := Decode(hdr)
+	tooLarge, ok := err.(*ErrFrameTooLarge)
+	if !ok {
+		t.Fatalf("want *ErrFrameTooLarge, got %v", err)
+	}
+	if tooLarge.Field != "bodyLength" {
+		t.Fatalf("field = %q, want bodyLength", tooLarge.Field)
+	}
+}
+
+func TestDecodeRejectsOversizedAttachments(t *testing.T) {
+	hdr := make([]byte, HeaderLength)
+	binary.BigEndian.PutUint32(hdr[0:4], Magic)
+	hdr[4] = Version
+	hdr[5] = byte(FrameRequest)
+	hdr[6] = byte(SerializeProtobuf)
+	hdr[8] = byte(ConsistencyAP)
+	binary.BigEndian.PutUint32(hdr[30:34], uint32(MaxAttachLength)+1)
+
+	_, _, err := Decode(hdr)
+	tooLarge, ok := err.(*ErrFrameTooLarge)
+	if !ok {
+		t.Fatalf("want *ErrFrameTooLarge, got %v", err)
+	}
+	if tooLarge.Field != "attachLength" {
+		t.Fatalf("field = %q, want attachLength", tooLarge.Field)
+	}
+}
+
+// 边界值本身必须放行，保证上限不会误伤正常大报文。
+func TestDecodeAcceptsFramesAtLimit(t *testing.T) {
+	f := &Frame{
+		FrameType:        FrameRequest,
+		SerializeType:    SerializeProtobuf,
+		ConsistencyLevel: ConsistencyAP,
+		Body:             make([]byte, MaxBodyLength),
+	}
+	enc := Encode(f)
+	got, n, err := Decode(enc)
+	if err != nil {
+		t.Fatalf("decode at limit failed: %v", err)
+	}
+	if n != len(enc) || len(got.Body) != MaxBodyLength {
+		t.Fatalf("consumed = %d body = %d, want %d", n, len(got.Body), MaxBodyLength)
 	}
 }
 

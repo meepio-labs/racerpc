@@ -6,7 +6,7 @@
 
     <groupId>com.meepio.middleware</groupId>
     <artifactId>racerpc-parent</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <packaging>pom</packaging>
     <name>RaceRPC（飞驿）</name>
 
@@ -30,6 +30,14 @@
         <module>racerpc-spring-boot-starter</module>
         <module>racerpc-example</module>
     </modules>
+
+    <distributionManagement>
+        <repository>
+            <id>github</id>
+            <name>GitHub Packages</name>
+            <url>https://maven.pkg.github.com/meepio-labs/racerpc</url>
+        </repository>
+    </distributionManagement>
 
     <properties>
         <maven.compiler.source>8</maven.compiler.source>

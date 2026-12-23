@@ -27,15 +27,30 @@ class ClusterClient:
         self._mu = threading.RLock()
         self._pools = {}        # service_key -> list[Endpoint]
         self._instances = {}    # service_key -> list[InstanceInfo]
+        self._subscriptions = []  # 本客户端发起的订阅，close 时逐个退订
         self._closed = False
 
     def subscribe(self, service_key):
-        return self._registry.subscribe(
-            service_key, SubscribeOptions(consistency_level=AP),
-            lambda svc, insts: self._on_instances(svc, insts))
+        if self._closed:
+            raise RuntimeError("cluster client closed")
+        with self._mu:
+            if service_key not in self._subscriptions:
+                self._subscriptions.append(service_key)
+        try:
+            return self._registry.subscribe(
+                service_key, SubscribeOptions(consistency_level=AP),
+                lambda svc, insts: self._on_instances(svc, insts))
+        except Exception:
+            with self._mu:
+                if service_key in self._subscriptions:
+                    self._subscriptions.remove(service_key)
+            raise
 
     def _on_instances(self, service_key, insts):
         with self._mu:
+            if self._closed:
+                # 关闭后仍可能收到在途推送：直接丢弃，避免重新建连泄漏连接。
+                return
             insts = [i for i in insts if not i.transport_type or i.transport_type == "native"]
             old = self._pools.get(service_key, [])
             new_addr_set = {i.address() for i in insts}
@@ -107,6 +122,13 @@ class ClusterClient:
 
     def close(self):
         self._closed = True
+        with self._mu:
+            subscriptions, self._subscriptions = self._subscriptions, []
+        for service_key in subscriptions:
+            try:
+                self._registry.unsubscribe(service_key)
+            except Exception:
+                pass
         with self._mu:
             for pool in self._pools.values():
                 for endpoint in pool:

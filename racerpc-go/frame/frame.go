@@ -23,6 +23,16 @@ const (
 	HeaderLength int = 34
 )
 
+// 帧长度上限，与 Java ProtocolConstants 保持一致。
+// bodyLength / attachLength 来自对端，属于不可信输入：超限必须在解析完头部后立刻拒绝并关闭连接，
+// 否则对端声明一个超大长度再持续发送数据，就能把读缓冲撑到内存耗尽。
+const (
+	MaxBodyLength   int = 10 * 1024 * 1024
+	MaxAttachLength int = 64 * 1024
+	// MaxFrameLength 单帧理论最大长度（头 + 最大 body + 最大 attachments）。
+	MaxFrameLength int = HeaderLength + MaxBodyLength + MaxAttachLength
+)
+
 // FrameType 协议帧类型，与 Java FrameType 一致。
 type FrameType byte
 
@@ -123,8 +133,19 @@ func (e *ErrMagicMismatch) Error() string {
 	return fmt.Sprintf("frame: magic mismatch: expected 0x%x got 0x%x", Magic, e.Got)
 }
 
+// ErrFrameTooLarge 头部声明的长度超过上限，连接应被关闭。
+type ErrFrameTooLarge struct {
+	Field  string
+	Length uint32
+	Max    int
+}
+
+func (e *ErrFrameTooLarge) Error() string {
+	return fmt.Sprintf("frame: %s %d exceeds limit %d", e.Field, e.Length, e.Max)
+}
+
 // Decode 从 in 解码一个完整帧。若字节不足返回 ErrShortRead（半包，调用方应等待更多数据）。
-// magic 不匹配返回 *ErrMagicMismatch（协议错误，调用方应关闭连接）。
+// magic 不匹配返回 *ErrMagicMismatch，长度超限返回 *ErrFrameTooLarge（均为协议错误，调用方应关闭连接）。
 func Decode(in []byte) (*Frame, int, error) {
 	if len(in) < HeaderLength {
 		return nil, 0, ErrShortRead
@@ -132,6 +153,12 @@ func Decode(in []byte) (*Frame, int, error) {
 	magic := binary.BigEndian.Uint32(in[0:4])
 	if magic != Magic {
 		return nil, 0, &ErrMagicMismatch{Got: magic}
+	}
+	if declared := binary.BigEndian.Uint32(in[26:30]); declared > uint32(MaxBodyLength) {
+		return nil, 0, &ErrFrameTooLarge{Field: "bodyLength", Length: declared, Max: MaxBodyLength}
+	}
+	if declared := binary.BigEndian.Uint32(in[30:34]); declared > uint32(MaxAttachLength) {
+		return nil, 0, &ErrFrameTooLarge{Field: "attachLength", Length: declared, Max: MaxAttachLength}
 	}
 	bodyLen := int(binary.BigEndian.Uint32(in[26:30]))
 	attachLen := int(binary.BigEndian.Uint32(in[30:34]))

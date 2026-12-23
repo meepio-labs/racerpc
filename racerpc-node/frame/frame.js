@@ -13,6 +13,13 @@ const MAGIC = 0x52414345;
 const VERSION = 1;
 const HEADER_LENGTH = 34;
 
+// 帧长度上限，与 Java ProtocolConstants 保持一致。
+// bodyLength / attachLength 来自对端，属于不可信输入：超限必须在解析完头部后立刻拒绝并关闭连接，
+// 否则对端声明一个超大长度再持续发送数据，就能把读缓冲撑到内存耗尽。
+const MAX_BODY_LENGTH = 10 * 1024 * 1024;
+const MAX_ATTACH_LENGTH = 64 * 1024;
+const MAX_FRAME_LENGTH = HEADER_LENGTH + MAX_BODY_LENGTH + MAX_ATTACH_LENGTH;
+
 const FRAME_REQUEST = 1;
 const FRAME_RESPONSE = 2;
 const FRAME_STREAM_OPEN = 3;
@@ -74,9 +81,18 @@ class ShortReadError extends Error {
 class MagicMismatchError extends Error {
   constructor(got) { super('magic mismatch'); this.name = 'MagicMismatchError'; this.got = got; }
 }
+class FrameTooLargeError extends Error {
+  constructor(field, length, max) {
+    super(field + ' ' + length + ' exceeds limit ' + max);
+    this.name = 'FrameTooLargeError';
+    this.field = field;
+    this.length = length;
+    this.max = max;
+  }
+}
 
 // 从 buf 解码一个完整帧。返回 {frame, consumed}。
-// 半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError。
+// 半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；头部声明长度超限抛 FrameTooLargeError。
 function decode(buf) {
   if (!(buf.length >= HEADER_LENGTH)) throw new ShortReadError();
   const magic = buf.readUInt32BE(0);
@@ -95,6 +111,12 @@ function decode(buf) {
   const sequence = buf.readInt32BE(off); off += 4;
   const bodyLen = buf.readUInt32BE(off); off += 4;
   const attachLen = buf.readUInt32BE(off); off += 4;
+  if (bodyLen > MAX_BODY_LENGTH) {
+    throw new FrameTooLargeError('bodyLength', bodyLen, MAX_BODY_LENGTH);
+  }
+  if (attachLen > MAX_ATTACH_LENGTH) {
+    throw new FrameTooLargeError('attachLength', attachLen, MAX_ATTACH_LENGTH);
+  }
   const total = HEADER_LENGTH + bodyLen + attachLen;
   if (buf.length < total) throw new ShortReadError();
   const body = buf.subarray(HEADER_LENGTH, HEADER_LENGTH + bodyLen);
@@ -151,12 +173,13 @@ function decodeAttachments(b) {
 
 module.exports = {
   MAGIC, VERSION, HEADER_LENGTH,
+  MAX_BODY_LENGTH, MAX_ATTACH_LENGTH, MAX_FRAME_LENGTH,
   FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
   SERIALIZE_PROTOBUF, CONSISTENCY_AP,
   GOLDEN_HEX,
   Frame, encode, decode,
-  ShortReadError, MagicMismatchError,
+  ShortReadError, MagicMismatchError, FrameTooLargeError,
   encodeAttachments, decodeAttachments,
 };

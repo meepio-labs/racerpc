@@ -70,7 +70,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
         <dependency>
             <groupId>com.meepio.middleware</groupId>
             <artifactId>racerpc-bom</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>1.0.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -335,7 +335,7 @@ RpcFallback cachedOrder(OrderCache cache) {
 <plugin>
   <groupId>com.meepio.middleware</groupId>
   <artifactId>racerpc-codegen-maven-plugin</artifactId>
-  <version>1.0-SNAPSHOT</version>
+  <version>1.0.0</version>
   <executions>
     <execution>
       <goals><goal>generate</goal></goals>

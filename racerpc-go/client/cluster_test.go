@@ -14,6 +14,62 @@ import (
 
 const clusterServiceKey = "default/demo.EchoService:1.0.0"
 
+// spyRegistry 记录退订调用，用于验证 ClusterClient 关闭时会回收自己发起的订阅。
+type spyRegistry struct {
+	*registry.StaticRegistry
+	unsubscribed []string
+}
+
+func (s *spyRegistry) Unsubscribe(serviceKey string) {
+	s.unsubscribed = append(s.unsubscribed, serviceKey)
+	s.StaticRegistry.Unsubscribe(serviceKey)
+}
+
+// 关闭后注册中心在途推送不能把连接重新建回来，并且本客户端发起的订阅必须退订。
+func TestClusterClientCloseUnsubscribesAndIgnoresLateUpdates(t *testing.T) {
+	reg := &spyRegistry{StaticRegistry: registry.NewStaticRegistry()}
+	c := NewClusterClient(reg)
+	if err := c.Subscribe(clusterServiceKey); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	c.Close()
+
+	if len(reg.unsubscribed) != 1 || reg.unsubscribed[0] != clusterServiceKey {
+		t.Fatalf("unsubscribed = %v, want [%s]", reg.unsubscribed, clusterServiceKey)
+	}
+
+	// 关闭后的推送：既不能建连，也不能把服务键重新加回订阅表
+	_ = reg.Register(registry.InstanceInfo{ServiceKey: clusterServiceKey, Host: "127.0.0.1", Port: 1},
+		registry.RegisterOptions{ConsistencyLevel: registry.AP})
+	c.mu.RLock()
+	pool := len(c.pools[clusterServiceKey])
+	subscribed := len(c.subscribed)
+	c.mu.RUnlock()
+	if pool != 0 {
+		t.Fatalf("pool rebuilt after close: %d endpoints", pool)
+	}
+	if subscribed != 0 {
+		t.Fatalf("subscriptions rebuilt after close: %d", subscribed)
+	}
+	if err := c.Call(clusterServiceKey, "echo", nil, nil); err == nil {
+		t.Fatal("call after close should fail")
+	}
+}
+
+// 重复关闭必须幂等，订阅表只回收一次。
+func TestClusterClientCloseIsIdempotent(t *testing.T) {
+	reg := &spyRegistry{StaticRegistry: registry.NewStaticRegistry()}
+	c := NewClusterClient(reg)
+	if err := c.Subscribe(clusterServiceKey); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	c.Close()
+	c.Close()
+	if len(reg.unsubscribed) != 1 {
+		t.Fatalf("unsubscribed %d times, want 1", len(reg.unsubscribed))
+	}
+}
+
 // 验证 ClusterClient 通过 StaticRegistry 发现实例并轮询调用。
 func TestClusterClientRoundRobin(t *testing.T) {
 	h1 := func(paramTypes []string, paramBytes [][]byte) (proto.Message, error) {

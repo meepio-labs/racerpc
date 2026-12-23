@@ -27,7 +27,7 @@ import java.util.List;
  * &lt;plugin&gt;
  *   &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
  *   &lt;artifactId&gt;racerpc-codegen-maven-plugin&lt;/artifactId&gt;
- *   &lt;version&gt;1.0-SNAPSHOT&lt;/version&gt;
+ *   &lt;version&gt;1.0.0&lt;/version&gt;
  *   &lt;executions&gt;
  *     &lt;execution&gt;
  *       &lt;goals&gt;&lt;goal&gt;generate&lt;/goal&gt;&lt;/goals&gt;

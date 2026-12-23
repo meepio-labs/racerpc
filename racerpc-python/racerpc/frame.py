@@ -13,6 +13,13 @@ MAGIC = 0x52414345
 VERSION = 1
 HEADER_LENGTH = 34
 
+# 帧长度上限，与 Java ProtocolConstants 保持一致。
+# bodyLength / attachLength 来自对端，属于不可信输入：超限必须在解析完头部后立刻拒绝并关闭连接，
+# 否则对端声明一个超大长度再持续发送数据，就能把读缓冲撑到内存耗尽。
+MAX_BODY_LENGTH = 10 * 1024 * 1024
+MAX_ATTACH_LENGTH = 64 * 1024
+MAX_FRAME_LENGTH = HEADER_LENGTH + MAX_BODY_LENGTH + MAX_ATTACH_LENGTH
+
 # FrameType 与 Java FrameType 一致
 FRAME_REQUEST = 1
 FRAME_RESPONSE = 2
@@ -81,22 +88,42 @@ class MagicMismatchError(Exception):
     """magic 不匹配，连接应关闭以重置帧边界。"""
 
 
+class FrameTooLargeError(Exception):
+    """头部声明的长度超过上限，连接应关闭。"""
+
+
 def decode(buf: bytes):
     """从 buf 解码一个完整帧。返回 (Frame, consumed_bytes)。
-    半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError。"""
+
+    半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；
+    头部声明长度超限抛 FrameTooLargeError。
+    buf 接受 bytes 与 bytearray。所有长度判断都在创建 memoryview 之前完成，
+    避免异常路径残留导出视图，导致调用方无法继续扩容读缓冲。
+    """
     if len(buf) < HEADER_LENGTH:
         raise ShortReadError()
-    magic = struct.unpack(">I", buf[0:4])[0]
+    magic = struct.unpack_from(">I", buf, 0)[0]
     if magic != MAGIC:
         raise MagicMismatchError(f"expected 0x{MAGIC:x} got 0x{magic:x}")
     (_magic, version, frame_type, serialize_type, compress_type,
      consistency_level, _reserved, stream_id, request_id, sequence,
-     body_len, attach_len) = struct.unpack(">IBBBBBBIqiII", buf[:HEADER_LENGTH])
+     body_len, attach_len) = struct.unpack_from(">IBBBBBBIqiII", buf, 0)
+    if body_len > MAX_BODY_LENGTH:
+        raise FrameTooLargeError(
+            f"bodyLength {body_len} exceeds limit {MAX_BODY_LENGTH}")
+    if attach_len > MAX_ATTACH_LENGTH:
+        raise FrameTooLargeError(
+            f"attachLength {attach_len} exceeds limit {MAX_ATTACH_LENGTH}")
     total = HEADER_LENGTH + body_len + attach_len
     if len(buf) < total:
         raise ShortReadError()
-    body = buf[HEADER_LENGTH:HEADER_LENGTH + body_len]
-    attach_bytes = buf[HEADER_LENGTH + body_len:total]
+    # 视图只在这一次切片里存活，返回前释放，避免调用方的 bytearray 被长期导出。
+    view = memoryview(buf)
+    try:
+        body = view[HEADER_LENGTH:HEADER_LENGTH + body_len].tobytes()
+        attach_bytes = view[HEADER_LENGTH + body_len:total].tobytes()
+    finally:
+        view.release()
     attachments = _decode_attachments(attach_bytes)
     f = Frame(
         version=version,
@@ -129,22 +156,23 @@ def _decode_attachments(b):
     m = {}
     if not b:
         return m
+    b = memoryview(b)
     if len(b) < 2:
         return m
-    count = struct.unpack(">H", b[0:2])[0]
+    count = struct.unpack_from(">H", b, 0)[0]
     off = 2
     for _ in range(count):
         if off + 2 > len(b):
             break
-        klen = struct.unpack(">H", b[off:off + 2])[0]
+        klen = struct.unpack_from(">H", b, off)[0]
         off += 2
-        k = b[off:off + klen].decode("utf-8")
+        k = bytes(b[off:off + klen]).decode("utf-8")
         off += klen
         if off + 4 > len(b):
             break
-        vlen = struct.unpack(">I", b[off:off + 4])[0]
+        vlen = struct.unpack_from(">I", b, off)[0]
         off += 4
-        v = b[off:off + vlen].decode("utf-8")
+        v = bytes(b[off:off + vlen]).decode("utf-8")
         off += vlen
         m[k] = v
     return m

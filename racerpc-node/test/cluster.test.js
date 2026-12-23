@@ -101,3 +101,30 @@ test('static registry notifies on register and unregister', () => {
   registry.unregister(instance);
   assert.deepStrictEqual(snapshots, [1, 0]);
 });
+
+// 关闭必须退订，并在之后忽略注册中心推送，否则会重新建连并泄漏连接。
+test('cluster close unsubscribes and ignores late registry updates', () => {
+  const registry = new StaticRegistry();
+  const cluster = new ClusterClient(registry, {});
+  cluster.subscribe(SERVICE_KEY);
+  assert.strictEqual(registry._listeners.has(SERVICE_KEY), true);
+  cluster.close();
+  assert.strictEqual(registry._listeners.has(SERVICE_KEY), false);
+  registry.register(new InstanceInfo({
+    serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 1,
+  }));
+  assert.strictEqual(cluster._pools.size, 0);
+  assert.strictEqual(cluster._subscriptions.size, 0);
+  assert.throws(() => cluster.subscribe(SERVICE_KEY), /cluster client closed/);
+});
+
+test('cluster close is idempotent and rejects later calls', async () => {
+  const registry = new StaticRegistry();
+  const cluster = new ClusterClient(registry, {});
+  cluster.subscribe(SERVICE_KEY);
+  cluster.close();
+  cluster.close();
+  await assert.rejects(
+    cluster.call(SERVICE_KEY, 'echo', [EchoReq.create({ message: 'hi' })], EchoResp),
+    /cluster client closed/);
+});
