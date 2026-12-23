@@ -1,0 +1,52 @@
+README.md
+  h_3407f4a8b1f0e2 67,78
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 20,32,765-793,833
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 104
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 62-73,260,268,276,281,285,290
+racerpc-go/client/cluster.go
+  h_3407f4a8b1f0e2 1-2,15-31,33-37,39-40,42,45-46,48,51-52,54-62,64-70,74,92-94,97-102,104-109,111,115,118,121,123-130,135,140-188,190,193-194,201-203,205
+racerpc-go/client/cluster_failover_test.go
+  h_3407f4a8b1f0e2 1-92
+racerpc-go/client/cluster_test.go
+  h_3407f4a8b1f0e2 50-51
+racerpc-go/client/loadbalance.go
+  h_3407f4a8b1f0e2 1-315
+racerpc-go/client/loadbalance_test.go
+  h_3407f4a8b1f0e2 1-87
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 120,129,246
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 1-114
+racerpc-node/index.js
+  h_3407f4a8b1f0e2 5-6,8-15
+racerpc-node/loadbalance/loadbalance.js
+  h_3407f4a8b1f0e2 1-246
+racerpc-node/registry/registry.js
+  h_3407f4a8b1f0e2 1-114
+racerpc-node/test/cluster.test.js
+  h_3407f4a8b1f0e2 1-103
+racerpc-node/test/loadbalance.test.js
+  h_3407f4a8b1f0e2 1-67
+racerpc-python/racerpc/cluster_client.py
+  h_3407f4a8b1f0e2 1-4,9,15-17,21-26,28,42-45,47,51-55,57-62,65,69-70,74-75,77-106,112,114,118-123
+racerpc-python/racerpc/loadbalance.py
+  h_3407f4a8b1f0e2 1-250
+racerpc-python/tests/test_cluster_client.py
+  h_3407f4a8b1f0e2 42,113-155
+racerpc-python/tests/test_loadbalance.py
+  h_3407f4a8b1f0e2 1-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c6237f050e9bc8ed00383c52843f1b888e14a81a",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
