@@ -353,6 +353,28 @@ public interface LoadBalance {
 }
 ```
 
+实现通过 `LoadBalanceRegistry` 按 `type()` 注册，策略名大小写不敏感。`rpc.governance.load-balance`
+与 `@RpcReferenced(loadBalance = ...)` 都走这个注册表解析，未知策略名回落默认实现并打 WARN。
+不指定策略时使用第一个注册的实现，Spring Starter 把应用自定义 Bean 排在前面，内置
+`ConsistentHashLoadBalance` 追加在后，因此单个自定义 `LoadBalance` Bean 仍然整体替换默认实现。
+
+框架自带两种实现：
+
+- `RandomLoadBalance`：按实例权重随机，默认策略。
+- `ConsistentHashLoadBalance`：每实例 160 个虚拟节点，MD5 取前 4 字节成环；请求 key 由方法名、参数类型名和参数
+  `String.valueOf(arg)` 组成，参数对象需要稳定的 `toString()`；实例权重不参与哈希分布。
+
+为支持 failover 换实例，接口提供带排除集合的默认方法：
+
+```java
+default InstanceInfo select(List<InstanceInfo> invokers,
+                            Invocation invocation,
+                            Set<String> excludedAddresses)
+```
+
+默认实现先按 `address()` 过滤已失败实例再调用两参数版本，候选为空返回 null。failover 在每次逻辑调用内
+维护已尝试地址集合，选择失败时回退到不排除的选法；全部实例都失败过后清空集合，允许重新使用。
+
 ### 8.3 Router（路由链）
 ```java
 package com.meepio.middleware.rpc.cluster;
