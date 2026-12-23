@@ -1,0 +1,38 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 192
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 242,366-367
+racerpc-go/registry/nacos.go
+  h_3407f4a8b1f0e2 46,77-80,101,137
+racerpc-go/registry/nacos_convert_test.go
+  h_3407f4a8b1f0e2 1-24
+racerpc-go/registry/registry.go
+  h_3407f4a8b1f0e2 21
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/ConsistentHashLoadBalance.java
+  h_3407f4a8b1f0e2 104,108,123-124
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/RandomLoadBalance.java
+  h_3407f4a8b1f0e2 21,23,25,27,32,34,47-51
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/RandomLoadBalanceTest.java
+  h_3407f4a8b1f0e2 1-95
+racerpc-python/racerpc/registry/base.py
+  h_3407f4a8b1f0e2 16,28
+racerpc-python/racerpc/registry/nacos.py
+  h_3407f4a8b1f0e2 82
+racerpc-python/tests/test_registry.py
+  h_3407f4a8b1f0e2 2,8,79-98
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/InstanceInfo.java
+  h_3407f4a8b1f0e2 16-17,32-33
+racerpc-registry-nacos/src/main/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistry.java
+  h_3407f4a8b1f0e2 173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ebec027295f03ac549cfcd14d1c120fa8a4d45b1",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
