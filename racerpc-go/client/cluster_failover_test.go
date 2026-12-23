@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -21,8 +22,7 @@ func TestClusterFailoverRetriesIdempotentNetworkError(t *testing.T) {
 	defer reg.Close()
 	defer cc.Close()
 
-	s1.Stop()
-	s1.DisconnectAll()
+	stopTaggedServer(t, s1)
 	var out pb.EchoResp
 	if err := cc.Call(clusterServiceKey, "echo",
 		[]proto.Message{&pb.EchoReq{Message: "retry"}}, &out); err != nil {
@@ -44,14 +44,26 @@ func TestClusterFailoverDoesNotRetryNonIdempotentCall(t *testing.T) {
 	defer reg.Close()
 	defer cc.Close()
 
-	s1.Stop()
-	s1.DisconnectAll()
+	stopTaggedServer(t, s1)
 	var out pb.EchoResp
 	err := cc.Call(clusterServiceKey, "echo",
 		[]proto.Message{&pb.EchoReq{Message: "once"}}, &out)
 	if err == nil {
 		t.Fatalf("non-idempotent call must not fail over, got reply from %q", out.GetFrom())
 	}
+}
+
+// stopTaggedServer 走优雅停机，确保竞态窗口内刚 accept 的连接也会拒绝新请求。
+// 仅调用 Stop + DisconnectAll 时，acceptLoop 已接受但尚未登记到 conns 的连接
+// 可能逃过 DisconnectAll，导致测试偶发拿到成功响应。
+func stopTaggedServer(t *testing.T, srv *server.Server) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if !srv.Shutdown(ctx) {
+		t.Fatal("server did not drain before shutdown timeout")
+	}
+	srv.DisconnectAll()
 }
 
 func startTaggedEchoServer(t *testing.T, tag string) *server.Server {
