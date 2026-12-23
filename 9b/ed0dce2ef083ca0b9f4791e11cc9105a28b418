@@ -1,0 +1,26 @@
+README.md
+  h_3407f4a8b1f0e2 66,68,80
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 32,421-446,663,744
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 104
+racerpc-go/server/registry_test.go
+  h_3407f4a8b1f0e2 1-105
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 10,17,50-52,55-59,62-65,176-177,182,244-339,349-356,371,599-602
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 7,28-39,214-217,262-320,362-363,368,406-414,422
+racerpc-python/tests/test_server_registry.py
+  h_3407f4a8b1f0e2 1-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9bed0dce2ef083ca0b9f4791e11cc9105a28b418",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
