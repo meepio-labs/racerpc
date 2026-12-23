@@ -3,6 +3,7 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +46,9 @@ type Config struct {
 	ReconnectInitial time.Duration
 	// ReconnectMax 重连退避上限。<=0 用默认 30s。
 	ReconnectMax time.Duration
+	// TLSConfig enables TLS for the native transport. A nil value keeps plaintext.
+	// The configuration is cloned before use and reused for automatic reconnects.
+	TLSConfig *tls.Config
 }
 
 // TimeoutError 调用级超时错误，Code() 对齐 Java RpcErrorCode.TIMEOUT。
@@ -84,6 +88,7 @@ type Client struct {
 	reconnectMax     time.Duration
 	reconnecting     atomic.Bool
 	reconnectStop    chan struct{}
+	tlsConfig        *tls.Config
 }
 
 // Dial 建立到 addr 的连接并启动读循环（默认超时）。
@@ -124,7 +129,8 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	if reconnectMax <= 0 {
 		reconnectMax = defaultReconnectMax
 	}
-	conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+	tlsConfig := cloneTLSConfig(cfg.TLSConfig)
+	conn, err := dialRPC(addr, dialTimeout, tlsConfig)
 	if err != nil {
 		logger.Warn("rpc dial failed", "addr", addr, "err", err, "dialTimeout", dialTimeout)
 		return nil, fmt.Errorf("dial %s: %w", addr, err)
@@ -143,6 +149,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		reconnectInitial:  reconnectInitial,
 		reconnectMax:      reconnectMax,
 		reconnectStop:     make(chan struct{}),
+		tlsConfig:         tlsConfig,
 	}
 	logger.Info("rpc connected", "addr", addr)
 	go c.readLoop(conn)
@@ -398,7 +405,7 @@ func (c *Client) reconnectLoop() {
 			return
 		case <-time.After(backoff):
 		}
-		conn, err := net.DialTimeout("tcp", c.addr, c.dialTimeout)
+		conn, err := dialRPC(c.addr, c.dialTimeout, c.tlsConfig)
 		if err != nil {
 			c.logWarn("rpc reconnect failed", "addr", c.addr, "err", err, "backoff", backoff)
 			// 指数退避，封顶 reconnectMax
@@ -422,6 +429,21 @@ func (c *Client) reconnectLoop() {
 		go c.readLoop(conn)
 		return
 	}
+}
+
+func dialRPC(addr string, timeout time.Duration, tlsConfig *tls.Config) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: timeout}
+	if tlsConfig == nil {
+		return dialer.Dial("tcp", addr)
+	}
+	return tls.DialWithDialer(dialer, "tcp", addr, cloneTLSConfig(tlsConfig))
+}
+
+func cloneTLSConfig(config *tls.Config) *tls.Config {
+	if config == nil {
+		return nil
+	}
+	return config.Clone()
 }
 
 func (c *Client) dispatch(f *frame.Frame) {

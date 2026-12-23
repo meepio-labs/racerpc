@@ -4,6 +4,7 @@
 // 长连接 + requestId 配对 + 读循环半包累积。
 
 const net = require('node:net');
+const tls = require('node:tls');
 const { EventEmitter } = require('node:events');
 
 const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
@@ -32,6 +33,8 @@ class Client {
     this._autoReconnect = !!opts.autoReconnect;
     this._reconnectInitialMs = opts.reconnectInitialMs || 100;
     this._reconnectMaxMs = opts.reconnectMaxMs || 30000;
+    // TLS options are passed to node:tls for every initial connect and reconnect.
+    this._tls = opts.tls || null;
     this._heartbeatInterval = opts.heartbeatIntervalMs ?? 30000;
     this._heartbeatTimeout = opts.heartbeatTimeoutMs ?? 5000;
     for (const [duration, minimum] of [[this._heartbeatInterval, 0], [this._heartbeatTimeout, 1]]) {
@@ -52,13 +55,18 @@ class Client {
   }
 
   _connect(connOpts, dialAddr) {
-    const sock = net.connect(connOpts);
+    const sock = this._newSocket(connOpts);
     this._attachSocket(sock, false);
-    sock.once('connect', () => {
+    sock.once(this._tls ? 'secureConnect' : 'connect', () => {
       this._log('info', 'rpc connected', { addr: dialAddr });
       this._armHeartbeat(sock);
     });
     return sock;
+  }
+
+  _newSocket(connOpts) {
+    if (!this._tls) return net.connect(connOpts);
+    return tls.connect(Object.assign({}, this._tls, connOpts));
   }
 
   _attachSocket(sock, connected = true) {
@@ -256,8 +264,8 @@ class Client {
       if (this._closed) { this._reconnecting = false; return; }
       const connOpts = Array.isArray(this.addr)
         ? { host: this.addr[0], port: this.addr[1] } : this.addr;
-      const sock = net.connect(connOpts);
-      sock.once('connect', () => {
+      const sock = this._newSocket(connOpts);
+      sock.once(this._tls ? 'secureConnect' : 'connect', () => {
         if (this._closed) { sock.destroy(); this._reconnecting = false; return; }
         this._sock = sock;
         this._buf = Buffer.alloc(0);

@@ -549,7 +549,7 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888
 
 ### 原生端口 TLS 与双向认证
 
-native 传输可以在 RACE 帧之外套一层 TLS，帧布局与心跳行为都不变，握手由 Netty 的 `SslContext` 完成。任意一项 TLS 配置非空即开启加密，全部留空保持明文。证书文件只支持 PEM。
+native 传输可以在 RACE 帧之外套一层 TLS，帧布局、心跳和自动重连行为都不变。Java 的握手由 Netty `SslContext` 完成，Go 使用 `crypto/tls`，Python 使用 `ssl`，Node.js 使用 `node:tls`。任意一项 TLS 配置非空即开启加密，全部留空保持明文。Java、Go 和 Python 的证书文件使用 PEM。
 
 ```yaml
 rpc:
@@ -571,10 +571,70 @@ rpc:
 
 Provider 只配 cert-chain 与 private-key 是单向 TLS，再加 trust-cert 与 require-client-auth 就是双向认证。Consumer 配 trust-cert 校验服务端，需要出示客户端证书时再配自己的 cert-chain 与 private-key。普通 Java 用法是 `new NativeTransportFactory(30000, 5000, NativeTlsConfig.builder()...build())`。
 
+Go 的 `client.Config.TLSConfig` 同时用于首次连接和自动重连。Provider 在 `Start` 前调用 `SetTLSConfig`：
+
+```go
+roots := x509.NewCertPool()
+roots.AppendCertsFromPEM(caPEM)
+serverCert, _ := tls.LoadX509KeyPair("server.crt", "server.key")
+clientCert, _ := tls.LoadX509KeyPair("client.crt", "client.key")
+
+srv.SetTLSConfig(&tls.Config{
+    MinVersion:   tls.VersionTLS12,
+    Certificates: []tls.Certificate{serverCert},
+    ClientCAs:    roots,
+    ClientAuth:   tls.RequireAndVerifyClientCert,
+})
+
+cli, err := client.DialWithConfig(addr, client.Config{
+    AutoReconnect: true,
+    TLSConfig: &tls.Config{
+        MinVersion:   tls.VersionTLS12,
+        RootCAs:      roots,
+        Certificates: []tls.Certificate{clientCert},
+        ServerName:   "provider.internal",
+    },
+})
+```
+
+Python 使用同一个 `TlsConfig` 描述两端配置：
+
+```python
+from racerpc.tls import TlsConfig
+
+server_tls = TlsConfig(
+    cert_chain="server.crt",
+    private_key="server.key",
+    trust_cert="ca.crt",
+    require_client_auth=True,
+)
+client_tls = TlsConfig(
+    cert_chain="client.crt",
+    private_key="client.key",
+    trust_cert="ca.crt",
+    server_name="provider.internal",
+)
+
+srv = Server(("0.0.0.0", 18888), tls_config=server_tls)
+cli = Client(("provider.internal", 18888), tls_config=client_tls)
+```
+
+Node.js 直接向标准 `node:tls` 传配置，`servername` 用于 SNI 和主机名校验：
+
+```js
+const srv = new Server({
+  tls: { key, cert: serverCert, ca, requestCert: true, rejectUnauthorized: true },
+});
+const cli = new Client(["provider.internal", 18888], {
+  autoReconnect: true,
+  tls: { ca, cert: clientCert, key: clientKey, servername: "provider.internal" },
+});
+```
+
 几个边界：
 
 - TLS 只作用于 native 传输。同一个 Provider 上的 gRPC、Thrift 监听端口仍是明文，这些协议需要各自的 TLS 配置或在网关层加密。
-- 单向 TLS 校验证书链，不做主机名校验。用专用 CA 按环境隔离即可覆盖内部调用，连接地址与证书 DNS 名不一致不会报错。
+- Java 单向 TLS 当前校验证书链但不做主机名校验。Go、Python、Node.js 默认执行主机名校验，可用各自客户端参数覆盖证书名称；仅本地调试时才应关闭校验。
 - Provider 开了 TLS 却没配 cert-chain/private-key 会直接启动失败，不会静默退回明文。
 - Spring 上下文启动时会把 native 工厂登记到 `ExtensionLoader`，同一进程内的多个 Spring 上下文共享最后一次登记的结果。
 

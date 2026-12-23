@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -63,6 +64,7 @@ type Server struct {
 	registry  registry.Registry
 	instance  registry.InstanceInfo
 	published bool
+	tlsConfig *tls.Config
 }
 
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
@@ -102,6 +104,18 @@ func (s *Server) SetHandlerTimeout(d time.Duration) {
 func (s *Server) SetLogger(l *slog.Logger) {
 	s.mu.Lock()
 	s.logger = l
+	s.mu.Unlock()
+}
+
+// SetTLSConfig enables TLS for the native listener. A nil value keeps plaintext.
+// Configure the certificate before Start; the server clones the supplied config.
+func (s *Server) SetTLSConfig(config *tls.Config) {
+	s.mu.Lock()
+	if config == nil {
+		s.tlsConfig = nil
+	} else {
+		s.tlsConfig = config.Clone()
+	}
 	s.mu.Unlock()
 }
 
@@ -343,6 +357,16 @@ func (s *Server) Start() error {
 	if err != nil {
 		s.log().Error("rpc listen failed", "addr", s.addr, "err", err)
 		return err
+	}
+	s.mu.RLock()
+	tlsConfig := s.tlsConfig
+	s.mu.RUnlock()
+	if tlsConfig != nil {
+		if len(tlsConfig.Certificates) == 0 && tlsConfig.GetCertificate == nil && tlsConfig.GetConfigForClient == nil {
+			_ = ln.Close()
+			return fmt.Errorf("rpc TLS listener needs a server certificate")
+		}
+		ln = tls.NewListener(ln, tlsConfig)
 	}
 	s.ln = ln
 	s.log().Info("rpc listening", "addr", s.Addr())

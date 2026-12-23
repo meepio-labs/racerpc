@@ -166,8 +166,10 @@ DEFAULT_HEARTBEAT_TIMEOUT = 5.0
 class Client:
     def __init__(self, addr, auto_reconnect=False, reconnect_initial=0.1,
                  reconnect_max=30.0, dial_timeout=3.0, logger=None,
-                 heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL, heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT):
-        """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连。"""
+                 heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL,
+                 heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None):
+        """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连。
+        tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
@@ -175,8 +177,14 @@ class Client:
         self._heartbeat_timeout = heartbeat_timeout
         self.addr = addr
         self._logger = logger if logger is not None else _NULL
+        self._tls_config = tls_config
+        self._tls_context = None
+        self._tls_server_name = None
+        if tls_config is not None and tls_config.enabled:
+            self._tls_context = tls_config.create_client_context()
+            self._tls_server_name = tls_config.server_name or addr[0]
         try:
-            self._sock = socket.create_connection(addr, timeout=dial_timeout)
+            self._sock = self._connect(dial_timeout)
         except OSError as e:
             self._log("warn", "rpc dial failed", addr=addr, err=str(e),
                       dialTimeout=dial_timeout)
@@ -213,6 +221,17 @@ class Client:
             self._logger.log(level, msg, **fields)
         except Exception:
             pass
+
+    def _connect(self, timeout):
+        sock = socket.create_connection(self.addr, timeout=timeout)
+        if self._tls_context is None:
+            return sock
+        try:
+            return self._tls_context.wrap_socket(
+                sock, server_hostname=self._tls_server_name)
+        except Exception:
+            sock.close()
+            raise
 
     def close(self):
         self._stopped.set()
@@ -406,7 +425,7 @@ class Client:
                 if self._stopped.wait(backoff):
                     return
                 try:
-                    sock = socket.create_connection(self.addr, timeout=self._dial_timeout)
+                    sock = self._connect(self._dial_timeout)
                 except OSError:
                     backoff = min(backoff * 2, self._reconnect_max)
                     continue
