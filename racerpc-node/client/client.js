@@ -37,6 +37,11 @@ class Client {
     this._tls = opts.tls || null;
     this._heartbeatInterval = opts.heartbeatIntervalMs ?? 30000;
     this._heartbeatTimeout = opts.heartbeatTimeoutMs ?? 5000;
+    // 单次 unary 调用的等待上限，覆盖建连与重连前的排队时间
+    this._callTimeoutMs = opts.callTimeoutMs ?? 10000;
+    if (!Number.isInteger(this._callTimeoutMs) || this._callTimeoutMs < 1) {
+      throw new RangeError('invalid call timeout');
+    }
     for (const [duration, minimum] of [[this._heartbeatInterval, 0], [this._heartbeatTimeout, 1]]) {
       if (!Number.isInteger(duration) || duration < minimum || duration > 2147483647) {
         throw new RangeError('invalid heartbeat timer duration');
@@ -119,7 +124,7 @@ class Client {
           metrics.clientRequestDone(serviceKey, methodName, result, start);
           reject(new RpcError('TIMEOUT', 'rpc call timeout'));
         }
-      }, 10000);
+      }, this._callTimeoutMs);
       if (!this._sock || this._sock.destroyed) {
         // 重连中：立即失败
         if (this._pending.delete(reqId)) {
