@@ -1,0 +1,14 @@
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderProtocolsTest.java
+  h_3407f4a8b1f0e2 98-110,130,163,165,169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "773d2b07dc147df83a8c5e7342fe6807d3db35ed",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
