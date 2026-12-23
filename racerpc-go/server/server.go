@@ -455,7 +455,7 @@ func (s *Server) serve(conn net.Conn) {
 					continue
 				case f.FrameType == frame.FrameStreamOpen:
 					if f.SerializeType != frame.SerializeProtobuf {
-						s.rejectStreamSerializer(conn, f)
+						s.rejectStreamSerializer(conn, cs, f)
 						continue
 					}
 					// bidi 优先：若 bidiHandlers 命中走 bidi，否则 server-streaming
@@ -566,12 +566,18 @@ func (s *Server) rejectSerializer(conn net.Conn, cs *connState, f *frame.Frame) 
 }
 
 // rejectStreamSerializer 用 STREAM_RST 回绝无法解析的流式请求，错误串与 Java 侧对齐。
-func (s *Server) rejectStreamSerializer(conn net.Conn, f *frame.Frame) {
+func (s *Server) rejectStreamSerializer(conn net.Conn, cs *connState, f *frame.Frame) {
 	s.log().Warn("rpc reject: unsupported serializeType",
 		"requestId", f.RequestID, "streamId", f.StreamID, "serializeType", f.SerializeType)
-	sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-		consistency: f.ConsistencyLevel}
-	sender.Error(&streamErr{"SERIALIZE: provider does not accept " + serializeTypeName(f.SerializeType)})
+	errText := "SERIALIZE: provider does not accept " + serializeTypeName(f.SerializeType)
+	s.writeFrame(conn, cs, &frame.Frame{
+		FrameType:        frame.FrameStreamRst,
+		SerializeType:    frame.SerializeProtobuf,
+		ConsistencyLevel: f.ConsistencyLevel,
+		StreamID:         f.StreamID,
+		RequestID:        f.RequestID,
+		Attachments:      map[string]string{"error": errText},
+	})
 }
 
 // handleAsync 异步执行 unary handler：解析→限流→handler→写回。
