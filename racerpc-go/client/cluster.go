@@ -1,4 +1,5 @@
-// Package client 提供基于 Registry 的集群客户端：服务发现 + 轮询负载均衡 + 连接池。
+// Package client provides a registry-backed cluster client: discovery,
+// load balancing, failover, and per-instance connection reuse.
 package client
 
 import (
@@ -11,44 +12,67 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// ClusterClient 基于 Registry 的集群客户端。
-//
-// 订阅 Registry 实例变更，维护 serviceKey -> []*Client 连接池，
-// Call 时按轮询策略选一个实例转发。实例下线时关闭对应连接。
+// ClusterOptions controls instance selection. LoadBalance defaults to random.
+// Retries only take effect when a call is marked idempotent, matching Java
+// failover semantics; Call is fail-fast by default.
+type ClusterOptions struct {
+	LoadBalance string
+	Retries     int
+	Idempotent  bool
+}
+
+// CallOptions overrides retry behavior for one logical cluster call.
+type CallOptions struct {
+	Retries    int
+	Idempotent bool
+}
+
+// ClusterClient subscribes to a registry and keeps one native connection per
+// discovered instance. It selects an instance for every logical call.
 type ClusterClient struct {
-	registry registry.Registry
-	config Config
+	registry   registry.Registry
+	config     Config
+	balancer   loadBalancer
+	retries    int
+	idempotent bool
 
-	mu       sync.RWMutex
-	pools    map[string][]*Client // serviceKey -> 连接池（与 instances 顺序对齐)
+	mu        sync.RWMutex
+	pools     map[string][]clusterEndpoint
 	instances map[string][]registry.InstanceInfo
-	rr       map[string]*uint64 // serviceKey -> 轮询计数器
-	closed   atomic.Bool
+	closed    atomic.Bool
 }
 
-// NewClusterClient 构造集群客户端。需在调用 Call 前对每个 serviceKey 调 Subscribe。
+// NewClusterClient constructs a cluster client with weighted-random selection
+// and automatic reconnect enabled for each discovered instance.
 func NewClusterClient(reg registry.Registry) *ClusterClient {
-	return NewClusterClientWithConfig(reg, Config{AutoReconnect: true})
+	return NewClusterClientWithOptions(reg, Config{AutoReconnect: true}, ClusterOptions{})
 }
 
-// NewClusterClientWithConfig applies the supplied transport settings to discovered instances.
+// NewClusterClientWithConfig applies transport settings to discovered instances.
+// Selection defaults to weighted random.
 func NewClusterClientWithConfig(reg registry.Registry, config Config) *ClusterClient {
+	return NewClusterClientWithOptions(reg, config, ClusterOptions{})
+}
+
+// NewClusterClientWithOptions applies both transport and selection settings.
+func NewClusterClientWithOptions(reg registry.Registry, config Config, options ClusterOptions) *ClusterClient {
+	retries := options.Retries
+	if retries < 0 {
+		retries = 0
+	}
 	return &ClusterClient{
-		config:    config,
-		registry:  reg,
-		pools:     make(map[string][]*Client),
-		instances: make(map[string][]registry.InstanceInfo),
-		rr:        make(map[string]*uint64),
+		config:     config,
+		registry:   reg,
+		balancer:   newLoadBalancer(options.LoadBalance, config.Logger),
+		retries:    retries,
+		idempotent: options.Idempotent,
+		pools:      make(map[string][]clusterEndpoint),
+		instances:  make(map[string][]registry.InstanceInfo),
 	}
 }
 
-// Subscribe 订阅服务实例变更，自动维护连接池。
+// Subscribe starts discovery for a service key and maintains its connection pool.
 func (c *ClusterClient) Subscribe(serviceKey string) error {
-	var rr uint64
-	c.mu.Lock()
-	c.rr[serviceKey] = &rr
-	c.mu.Unlock()
-
 	return c.registry.Subscribe(serviceKey, registry.SubscribeOptions{ConsistencyLevel: registry.AP},
 		func(svc string, insts []registry.InstanceInfo) {
 			c.onInstances(svc, insts)
@@ -64,71 +88,120 @@ func (c *ClusterClient) onInstances(serviceKey string, insts []registry.Instance
 			native = append(native, instance)
 		}
 	}
-	insts = native
 	old := c.pools[serviceKey]
-	// 关闭已不在新列表的连接
-	newAddrSet := make(map[string]bool, len(insts))
-	for _, ins := range insts {
-		newAddrSet[ins.Address()] = true
+	newAddrSet := make(map[string]bool, len(native))
+	for _, instance := range native {
+		newAddrSet[instance.Address()] = true
 	}
-	for _, cli := range old {
-		if !newAddrSet[cli.addr] {
-			_ = cli.Close()
-		}
-	}
-	// 复用仍在新列表的连接，按 insts 顺序重建池
-	newPool := make([]*Client, 0, len(insts))
 	existing := make(map[string]*Client, len(old))
-	for _, cli := range old {
-		existing[cli.addr] = cli
+	for _, endpoint := range old {
+		if !newAddrSet[endpoint.instance.Address()] {
+			_ = endpoint.client.Close()
+			continue
+		}
+		existing[endpoint.instance.Address()] = endpoint.client
 	}
-	for _, ins := range insts {
-		if cli, ok := existing[ins.Address()]; ok {
-			newPool = append(newPool, cli)
-		} else {
-			cli, err := DialWithConfig(ins.Address(), c.config)
+	newPool := make([]clusterEndpoint, 0, len(native))
+	for _, instance := range native {
+		cli := existing[instance.Address()]
+		if cli == nil {
+			var err error
+			cli, err = DialWithConfig(instance.Address(), c.config)
 			if err != nil {
-				// 连接失败跳过，由后续调用发现无可用实例
+				// A failed instance is skipped; discovery will retry on the next update.
 				continue
 			}
-			newPool = append(newPool, cli)
 		}
+		newPool = append(newPool, clusterEndpoint{instance: instance, client: cli})
 	}
 	c.pools[serviceKey] = newPool
-	c.instances[serviceKey] = insts
+	c.instances[serviceKey] = append([]registry.InstanceInfo(nil), native...)
 }
 
-// Call 集群调用：轮询选实例，转发到底层 Client.Call。
+// Call performs one fail-fast cluster call using the configured strategy.
 func (c *ClusterClient) Call(serviceKey, methodName string, args []proto.Message, out proto.Message) error {
+	return c.CallWithOptions(serviceKey, methodName, args, out,
+		CallOptions{Retries: c.retries, Idempotent: c.idempotent})
+}
+
+// CallWithOptions performs one logical cluster call. Retries are used only when
+// the call is marked idempotent and the failure is a network or timeout error.
+func (c *ClusterClient) CallWithOptions(serviceKey, methodName string, args []proto.Message,
+	out proto.Message, options CallOptions) error {
 	if c.closed.Load() {
 		return errors.New("cluster client closed")
 	}
 	c.mu.RLock()
-	pool := c.pools[serviceKey]
-	counter := c.rr[serviceKey]
+	pool := append([]clusterEndpoint(nil), c.pools[serviceKey]...)
 	c.mu.RUnlock()
 	if len(pool) == 0 {
 		return fmt.Errorf("no available instance for %s", serviceKey)
 	}
-	idx := int(atomic.AddUint64(counter, 1)-1) % len(pool)
-	cli := pool[idx]
-	if cli == nil {
-		return fmt.Errorf("instance at index %d is nil for %s", idx, serviceKey)
+
+	retries := options.Retries
+	if retries < 0 || !options.Idempotent {
+		retries = 0
 	}
-	return cli.Call(serviceKey, methodName, args, out)
+	inv := invocation{serviceKey: serviceKey, methodName: methodName, args: args}
+	attempted := make(map[string]bool, len(pool))
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		if len(attempted) >= len(pool) {
+			clear(attempted)
+		}
+		candidates := make([]clusterEndpoint, 0, len(pool))
+		for _, endpoint := range pool {
+			if !attempted[endpoint.instance.Address()] {
+				candidates = append(candidates, endpoint)
+			}
+		}
+		index := c.balancer.selectIndex(candidates, inv)
+		if index < 0 || index >= len(candidates) {
+			if lastErr != nil {
+				return lastErr
+			}
+			return fmt.Errorf("no available instance for %s", serviceKey)
+		}
+		endpoint := candidates[index]
+		attempted[endpoint.instance.Address()] = true
+		c.balancer.onCallStart(endpoint, inv)
+		err := endpoint.client.Call(serviceKey, methodName, args, out)
+		c.balancer.onCallEnd(endpoint, inv)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if attempt == retries || !isRetryable(err) {
+			return err
+		}
+	}
+	return lastErr
 }
 
-// Close 关闭所有连接与订阅。
+func isRetryable(err error) bool {
+	var timeout *TimeoutError
+	if errors.As(err, &timeout) {
+		return true
+	}
+	var rpcErr *RpcError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code == "NETWORK" || rpcErr.Code == "TIMEOUT"
+	}
+	return false
+}
+
+// Close closes all pooled connections. The registry subscription is owned by
+// the caller and is not closed here, matching the existing API contract.
 func (c *ClusterClient) Close() {
 	if c.closed.Swap(true) {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for svc, pool := range c.pools {
-		for _, cli := range pool {
-			_ = cli.Close()
+	for serviceKey, pool := range c.pools {
+		for _, endpoint := range pool {
+			_ = endpoint.client.Close()
 		}
-		delete(c.pools, svc)
+		delete(c.pools, serviceKey)
 	}
 }

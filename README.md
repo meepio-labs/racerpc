@@ -64,7 +64,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | --- | --- | --- |
 | [Java](racerpc-java) | Maven 坐标 `com.meepio.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.meepio.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
 | [Go](racerpc-go) | 模块路径为 `github.com/meepio-labs/racerpc/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译；Provider 可绑定 Registry，启动成功后注册，停机摘流后注销。 |
-| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server` | 按地址直连，支持 unary 和流式调用，可配置断线重连。 |
+| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry` | 支持地址直连、unary 和流式调用、断线重连，以及基于 Static 注册中心的集群调用。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配；Provider 启动成功后注册，停机摘流后注销。 |
 
 Java 模块版本为 `1.0-SNAPSHOT`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
@@ -75,7 +75,7 @@ Java 模块版本为 `1.0-SNAPSHOT`。供其他本地 Maven 项目依赖时，�
 | --- | --- |
 | 直连已知地址 | 直接传入 `host:port` 发起 RPC，可独立启动 Provider 和 Consumer。命令行 Echo 的客户端演示了这条路径。 |
 | 单进程开发或测试 | Java Starter 默认 `rpc.registry.type=static`。每个进程各自保存实例表，跨进程演示需像 Hello 示例一样显式提供 Provider 地址。 |
-| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java 提供按权重随机、一致性哈希和最少活跃数三种负载均衡，可用 `rpc.governance.load-balance` 或 `@RpcReferenced(loadBalance = ...)` 指定。 |
+| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java、Go、Python 和 Node.js 的集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
 | 接收外部配置 | `ConfigCenter` SPI 独立于注册中心。Nacos 适配器支持读、订阅和发布。Apollo 适配器支持读和订阅，发布走 Apollo 自身的入口。应用可通过监听回调应用配置变更。下文的 Starter 治理规则在进程启动时加载。 |
 | 优雅下线 | Java、Go、Python Provider 先进入摘流状态并拒绝新请求，再注销已发布的端点，等待在途请求完成或达到排空时限，最后关闭传输层。 |
 

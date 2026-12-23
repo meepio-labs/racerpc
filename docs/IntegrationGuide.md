@@ -17,7 +17,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 - **Protobuf 序列化 + 跨语言控制面信封**（批次 4–5）：`ProtobufSerializer` 三路由（protobuf 消息走 wire format / 控制面信封走 `WireEnvelopeCodec` / POJO 回退 JSON）；批次 5 新增 `wire.proto`（`RpcRequestWire`/`RpcResponseWire`）+ `TypeRegistry`（proto 全限定名→Java Class）+ `WireEnvelopeCodec`，控制面信封从 Java POJO 改为 protobuf wire，业务参数以字节内嵌、类型自描述，打通跨语言互通前提
 - Hessian2 / JSON 序列化（双路径兼容：HESSIAN2 走原 POJO 信封，PROTOBUF 走 wire 信封）
 - StaticRegistry（进程内）+ Registry SPI（Nacos AP/CP 适配）
-- Failfast / Failover 容错 + 加权随机 / 一致性哈希 / 最少活跃数负载均衡
+- Failfast / Failover 容错 + 加权随机 / 轮询 / 一致性哈希 / 最少活跃数负载均衡，Java、Go、Python 和 Node.js 集群客户端语义对齐
 - **限流（令牌桶）+ 熔断（滑动窗口三态机）接入调用链路**（批次 3）
 - **SkyWalking TraceProvider**（批次 3）：反射接入 toolkit，agent 在场取 SW trace，不在场优雅降级
 - **优雅上下线**（批次 3）：`LifecycleManager` markDraining → unregister → 等 inFlight 归零 → shutdown
@@ -29,7 +29,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 - **协议常量修正**（批次 5 扩展）：`ProtocolConstants.HEADER_LENGTH` 32→34 与实际编码一致（原声明与 DefaultFrameCodec 实写不符，decode 宽松无碍但误导），golden 测试三端双向断言（Java/Go/Python 同一 hex 常量）
 - 可观测 SPI（noop/default 实现，SkyWalking 反射接入）
 
-**后续批次**：配置中心真实实例端到端联调、Node 注册中心接入、gRPC 双栈跨语言。
+**后续批次**：配置中心真实实例端到端联调、gRPC 双栈跨语言。
 
 ---
 
@@ -762,6 +762,35 @@ cd .. && mvn -pl racerpc-example test -Dtest=JavaGoConformanceTest
 - `testGoConsumerCallsJavaProvider`：Java provider（PROTOBUF 模式）+ Go consumer 进程调用，断言 `OK hello-from-java|java-server`。
 - `testJavaConsumerCallsGoProvider`：Go provider 进程 + Java consumer 直连调用，断言返回 `EchoResp{message=hello-from-go, from=go-server}`。
 
+### 11.4 跨语言集群客户端
+
+Go、Python 和 Node.js 的 `ClusterClient` 都从注册中心订阅实例，为每个 native 实例维护一条长连接。默认策略是加权随机，和 Java 一致。可选 `roundrobin`、`leastactive` 和 `consistenthash`，策略名大小写不敏感。
+
+```go
+cluster := client.NewClusterClientWithOptions(reg, client.Config{AutoReconnect: true},
+    client.ClusterOptions{LoadBalance: client.LoadBalanceLeastActive, Retries: 2, Idempotent: true})
+_ = cluster.Subscribe("default/demo.EchoService:1.0.0")
+err := cluster.Call("default/demo.EchoService:1.0.0", "echo", args, &out)
+```
+
+```python
+cluster = ClusterClient(reg, load_balance="leastactive", retries=2, idempotent=True)
+cluster.subscribe("default/demo.EchoService:1.0.0")
+resp = cluster.call("default/demo.EchoService:1.0.0", "echo", args, EchoResp())
+```
+
+```js
+const cluster = new ClusterClient(registry, {
+  loadBalance: 'leastactive', retries: 2, idempotent: true,
+});
+cluster.subscribe('default/demo.EchoService:1.0.0');
+const resp = await cluster.call('default/demo.EchoService:1.0.0', 'echo', args, EchoResp);
+```
+
+failover 只对网络错误和超时生效。非幂等调用即使配置了重试也不会换实例，避免重复写。每次重试优先选择本次逻辑调用中尚未失败的实例；全部实例都失败后才解除排除。
+
+`leastactive` 的计数是单个客户端进程内、按服务键 + 方法 + 实例地址统计的在途调用数，不跨客户端共享。`consistenthash` 为每个实例建立 160 个 MD5 虚拟节点，相同方法参数稳定落到同一实例；实例顺序变化不会改变映射。
+
 ---
 
 ## 12. 后续批次路线
@@ -801,7 +830,7 @@ cd .. && mvn -pl racerpc-example test -Dtest=JavaGoConformanceTest
 - ~~**批次六 ③：生产化加固（背压 + 优雅停机）**~~：✅ 已交付（Go/Python/Node 三端）
   - **盘点**：7 维度 × 4 语言生产化就绪度盘点（连接复用/超时分级/背压/资源回收/优雅停机/错误码/日志），Java 相对完整，Go/Python/Node 在背压、优雅停机、超时分级、日志四项空白。
   - **背压**：Go `Server.SetMaxInflight` + inflight semaphore（`acquireInflight`/`releaseInflight`，溢出回 `LIMIT: server busy`）；Python `set_max_inflight` + `_acquire_inflight`；Node `setMaxInflight` + `_acquireInflight`。三端 draining 时 acquire 一律拒绝。
-  - **优雅停机**：Go `Server.Shutdown(ctx)`（markDraining → unregister → 等 inflight 归零或 ctx 超时 → 关 listener）；Python `shutdown(timeout)` 同序；Node `async shutdown(timeoutMs)`。Go/Python 已与 Java `LifecycleManager.offline()` 的摘流、注销、排空顺序对齐。Node 仍无 Registry 接入，灰度阶段需要先在注册中心调权重置 0，再触发 Shutdown。
+  - **优雅停机**：Go `Server.Shutdown(ctx)`（markDraining → unregister → 等 inflight 归零或 ctx 超时 → 关 listener）；Python `shutdown(timeout)` 同序；Node `async shutdown(timeoutMs)`。Go/Python 已与 Java `LifecycleManager.offline()` 的摘流、注销、排空顺序对齐。Node 目前仅提供 StaticRegistry，尚无 Nacos 接入，灰度阶段需要先在注册中心调权重置 0，再触发 Shutdown。
   - **测试**：Go `server/backpressure_test.go`（4）、Python `tests/test_backpressure.py`（4）、Node `test/backpressure.test.js`（4），全绿。Go 全包回归 ok，Python 25→29 pass，Node 13→17 pass。
   - **已知局限**：Go/Python server 当前 serve 串行 handle，背压端到端不生效（单 conn 内 handler 阻塞卡读循环），本轮以 inflight semaphore 单元级验证；handle 异步化属架构级改动，列入灰度方案下一步推进项。
   - **未覆盖**：Java 背压上限（已有 inflight 计数，缺上限）、超时分级、结构化日志、错误码跨语言对齐、连接重连——列为本批次后续推进项，详见 `docs/灰度上线方案.md` 第 9 节。

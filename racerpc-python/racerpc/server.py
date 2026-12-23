@@ -198,6 +198,7 @@ class Server:
         self._bidi_handlers = {}
         self._lock = threading.Lock()
         self._ln = None
+        self._accept_thread = None
         self._actual_addr = None
         self._rate_limiter = None  # RateLimiter: try_acquire(key, permits) -> bool
         # 结构化日志（批次 6⑩）：默认 NullHandler 静默，set_logger 注入。
@@ -420,18 +421,40 @@ class Server:
             except Exception:
                 pass
             raise
-        t = threading.Thread(target=self._accept_loop, daemon=True)
-        t.start()
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
 
     def actual_addr(self):
         return self._actual_addr
 
     def stop(self):
+        self._stopped = True
         self._unregister_self()
+
+        ln = self._ln
+        if ln is not None:
+            try:
+                ln.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         try:
-            self._ln.close()
+            ln.close()
         except Exception:
             pass
+
+        # 唤醒可能仍阻塞在 accept() 的线程。Linux 上 close() 释放文件描述符后，
+        # 阻塞中的 accept() 仍持有监听 socket 的引用，端口会短暂继续接受连接，
+        # 导致 stop() 返回后还能多服务一个客户端。shutdown 和本地探针连接确保
+        # accept() 立即返回，join 保证 stop() 返回时监听线程已经退出。
+        if ln is not None and self._actual_addr is not None:
+            try:
+                probe = socket.create_connection(self._actual_addr, timeout=0.2)
+                probe.close()
+            except OSError:
+                pass
+        accept_thread = self._accept_thread
+        if accept_thread is not None and accept_thread is not threading.current_thread():
+            accept_thread.join(timeout=0.5)
 
     def disconnect_all(self):
         """强制关闭所有活跃 client 连接（测试/运维用，模拟连接中断）。"""
@@ -448,10 +471,16 @@ class Server:
                 pass
 
     def _accept_loop(self):
-        while True:
+        while not self._stopped:
             try:
                 conn, _ = self._ln.accept()
             except OSError:
+                return
+            if self._stopped:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
                 return
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 

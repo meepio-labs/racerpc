@@ -1,23 +1,32 @@
-"""基于 Registry 的集群客户端：服务发现 + 轮询负载均衡 + 连接池。
-对齐 Go client.ClusterClient。
+"""Registry-backed cluster client: discovery, selection, and failover.
+
+Aligned with the Go ClusterClient. The default strategy is weighted random,
+matching Java. Retries are opt-in and only apply to idempotent calls.
 """
 import threading
-import itertools
 
 from . import client as cli_mod
+from .loadbalance import Endpoint, Invocation, new_load_balancer
 from .registry import SubscribeOptions, AP
 
 
 class ClusterClient:
     def __init__(self, registry, *, heartbeat_interval=cli_mod.DEFAULT_HEARTBEAT_INTERVAL,
-                 heartbeat_timeout=cli_mod.DEFAULT_HEARTBEAT_TIMEOUT):
+                 heartbeat_timeout=cli_mod.DEFAULT_HEARTBEAT_TIMEOUT,
+                 dial_timeout=3.0, tls_config=None, logger=None,
+                 load_balance="random", retries=0, idempotent=False):
         self._registry = registry
         self._heartbeat_interval = heartbeat_interval
         self._heartbeat_timeout = heartbeat_timeout
+        self._dial_timeout = dial_timeout
+        self._tls_config = tls_config
+        self._logger = logger
+        self._balancer = new_load_balancer(load_balance, logger)
+        self._retries = max(0, int(retries))
+        self._idempotent = bool(idempotent)
         self._mu = threading.RLock()
-        self._pools = {}        # service_key -> list[Client]
+        self._pools = {}        # service_key -> list[Endpoint]
         self._instances = {}    # service_key -> list[InstanceInfo]
-        self._rr = {}           # service_key -> itertools.cycle
         self._closed = False
 
     def subscribe(self, service_key):
@@ -30,60 +39,85 @@ class ClusterClient:
             insts = [i for i in insts if not i.transport_type or i.transport_type == "native"]
             old = self._pools.get(service_key, [])
             new_addr_set = {i.address() for i in insts}
-            for cli in old:
-                if self._addr_str(cli.addr) not in new_addr_set:
+            existing = {}
+            for endpoint in old:
+                address = endpoint.instance.address()
+                if address not in new_addr_set:
                     try:
-                        cli.close()
+                        endpoint.client.close()
                     except Exception:
                         pass
-            existing = {self._addr_str(cli.addr): cli for cli in old}
-            new_pool = []
-            for ins in insts:
-                cli = existing.get(ins.address())
-                if cli is not None:
-                    new_pool.append(cli)
                 else:
+                    existing[address] = endpoint.client
+            new_pool = []
+            for instance in insts:
+                client = existing.get(instance.address())
+                if client is None:
                     try:
-                        new_pool.append(cli_mod.Client((ins.host, ins.port), auto_reconnect=True,
-                                                       heartbeat_interval=self._heartbeat_interval,
-                                                       heartbeat_timeout=self._heartbeat_timeout))
+                        client = cli_mod.Client(
+                            (instance.host, instance.port), auto_reconnect=True,
+                            dial_timeout=self._dial_timeout, logger=self._logger,
+                            heartbeat_interval=self._heartbeat_interval,
+                            heartbeat_timeout=self._heartbeat_timeout,
+                            tls_config=self._tls_config)
                     except Exception:
                         continue
+                new_pool.append(Endpoint(instance, client))
             self._pools[service_key] = new_pool
             self._instances[service_key] = list(insts)
-            if new_pool:
-                self._rr[service_key] = itertools.cycle(range(len(new_pool)))
-            else:
-                self._rr.pop(service_key, None)
 
-    @staticmethod
-    def _addr_str(addr):
-        # Python Client.addr 是 (host, port) 元组
-        if isinstance(addr, tuple):
-            return "%s:%d" % addr
-        return str(addr)
-
-    def call(self, service_key, method_name, args, out=None):
+    def call(self, service_key, method_name, args, out=None, retries=None, idempotent=None):
+        """Invoke one logical call. Retries apply only when idempotent=True."""
         if self._closed:
             raise RuntimeError("cluster client closed")
         with self._mu:
-            pool = self._pools.get(service_key, [])
-            rr = self._rr.get(service_key)
-        if not pool or rr is None:
+            pool = list(self._pools.get(service_key, []))
+        if not pool:
             raise RuntimeError("no available instance for %s" % service_key)
-        idx = next(rr)
-        cli = pool[idx]
-        if cli is None:
-            raise RuntimeError("instance at index %d is nil for %s" % (idx, service_key))
-        return cli.call(service_key, method_name, args, out)
+
+        max_retries = self._retries if retries is None else max(0, int(retries))
+        is_idempotent = self._idempotent if idempotent is None else bool(idempotent)
+        if not is_idempotent:
+            max_retries = 0
+        invocation = Invocation(service_key, method_name, args)
+        attempted = set()
+        last_error = None
+        for attempt in range(max_retries + 1):
+            if len(attempted) >= len(pool):
+                attempted.clear()
+            candidates = [endpoint for endpoint in pool
+                          if endpoint.instance.address() not in attempted]
+            index = self._balancer.select_index(candidates, invocation)
+            if index < 0 or index >= len(candidates):
+                if last_error is not None:
+                    raise last_error
+                raise RuntimeError("no available instance for %s" % service_key)
+            endpoint = candidates[index]
+            attempted.add(endpoint.instance.address())
+            self._balancer.on_call_start(endpoint, invocation)
+            try:
+                return endpoint.client.call(service_key, method_name, args, out)
+            except Exception as exc:
+                last_error = exc
+                if attempt == max_retries or not _is_retryable(exc):
+                    raise
+            finally:
+                self._balancer.on_call_end(endpoint, invocation)
+        raise last_error
 
     def close(self):
         self._closed = True
         with self._mu:
             for pool in self._pools.values():
-                for cli in pool:
+                for endpoint in pool:
                     try:
-                        cli.close()
+                        endpoint.client.close()
                     except Exception:
                         pass
             self._pools.clear()
+
+
+def _is_retryable(error):
+    if isinstance(error, TimeoutError):
+        return True
+    return isinstance(error, cli_mod.RpcError) and error.code in ("NETWORK", "TIMEOUT")

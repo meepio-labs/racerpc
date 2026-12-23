@@ -39,7 +39,7 @@ class ClusterClientTest(unittest.TestCase):
             _, p1 = s1.actual_addr()
             _, p2 = s2.actual_addr()
             reg = StaticRegistry()
-            cc = ClusterClient(reg)
+            cc = ClusterClient(reg, load_balance="roundrobin")
             try:
                 cc.subscribe(SERVICE_KEY)
                 reg.register(InstanceInfo(service_key=SERVICE_KEY, host="127.0.0.1", port=p1))
@@ -109,6 +109,49 @@ class ClusterClientTest(unittest.TestCase):
                 reg.close()
         finally:
             s1.stop()
+
+    def test_failover_retries_idempotent_network_error(self):
+        s1, s2, reg, cc = self._start_failover_cluster()
+        try:
+            s1.stop()
+            s1.disconnect_all()
+            resp = cc.call(SERVICE_KEY, "echo", [EchoReq(message="retry")], EchoResp())
+            self.assertEqual("s2", getattr(resp, "from"))
+        finally:
+            cc.close()
+            reg.close()
+            s1.stop()
+            s2.stop()
+
+    def test_failover_does_not_retry_non_idempotent_call(self):
+        s1, s2, reg, cc = self._start_failover_cluster()
+        try:
+            s1.stop()
+            s1.disconnect_all()
+            with self.assertRaises(Exception):
+                cc.call(SERVICE_KEY, "echo", [EchoReq(message="once")], EchoResp(),
+                        idempotent=False)
+        finally:
+            cc.close()
+            reg.close()
+            s1.stop()
+            s2.stop()
+
+    @staticmethod
+    def _start_failover_cluster():
+        s1 = srv_mod.Server(("127.0.0.1", 0))
+        s1.register(SERVICE_KEY, "echo", _make_handler("s1"))
+        s1.start()
+        s2 = srv_mod.Server(("127.0.0.1", 0))
+        s2.register(SERVICE_KEY, "echo", _make_handler("s2"))
+        s2.start()
+        reg = StaticRegistry()
+        cc = ClusterClient(reg, load_balance="roundrobin", retries=2, idempotent=True)
+        cc.subscribe(SERVICE_KEY)
+        for srv in (s1, s2):
+            host, port = srv.actual_addr()
+            reg.register(InstanceInfo(service_key=SERVICE_KEY, host=host, port=port))
+        return s1, s2, reg, cc
 
 
 if __name__ == "__main__":
