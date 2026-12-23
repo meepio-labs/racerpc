@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
+	"github.com/meepio-labs/racerpc/racerpc-go/registry"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -45,18 +47,22 @@ type Server struct {
 	bidiStreams    map[int32]*BidiReceiver
 	rateLimiter    RateLimiter
 	// 背压：inflight 上限保护。maxInflight<=0 表示不限；inflightSem 为带缓冲 channel 作 semaphore。
-	maxInflight   int
-	inflightSem   chan struct{}
-	inflightCnt   int64
+	maxInflight    int
+	inflightSem    chan struct{}
+	inflightCnt    int64
 	handlerTimeout time.Duration
 	// 优雅停机
-	draining   bool
-	drainCond  *sync.Cond
-	drainMu    sync.Mutex
-	closed     bool
-	logger     *slog.Logger
+	draining  bool
+	drainCond *sync.Cond
+	drainMu   sync.Mutex
+	closed    bool
+	logger    *slog.Logger
 	// 活跃连接集合（供 DisconnectAll 测试/运维用：强制断开所有 client）
 	conns map[net.Conn]*connState
+	// 服务注册（可选）：Start 成功后注册，Shutdown 在摘流与排空之间注销。
+	registry  registry.Registry
+	instance  registry.InstanceInfo
+	published bool
 }
 
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
@@ -167,11 +173,13 @@ func (s *Server) releaseInflight() {
 	}
 }
 
-// Shutdown 优雅停机：markDraining 拒新请求 → 等 inFlight 归零或超时 → 关 listener。
+// Shutdown 优雅停机：markDraining 拒新请求 → 注销实例 → 等 inFlight 归零或超时 → 关 listener。
+// 先摘流再注销，能覆盖注册中心通知延迟期间仍在发进来的新请求。
 // drainTimeout<=0 表示不等在途，立即关。返回是否在超时前归零。
 func (s *Server) Shutdown(ctx context.Context) bool {
 	s.markDraining()
 	s.log().Info("rpc shutdown: draining started", "addr", s.addr, "inflight", s.InFlight())
+	s.unregisterSelf()
 	drained := s.waitInflight(ctx)
 	s.mu.Lock()
 	if s.ln != nil && !s.closed {
@@ -233,6 +241,102 @@ func (s *Server) SetRateLimiter(rl RateLimiter) {
 	s.mu.Unlock()
 }
 
+// Publish 绑定注册中心与自身实例：Start 成功后注册，Shutdown 在摘流与排空之间注销。
+// 必须在 Start 前调用。instance.Host 留空时取监听地址，监听通配地址时取本机网卡地址；
+// instance.Port 为 0 时取实际监听端口，便于监听 :0 的容器环境。
+func (s *Server) Publish(reg registry.Registry, instance registry.InstanceInfo) {
+	s.mu.Lock()
+	s.registry = reg
+	s.instance = instance
+	s.mu.Unlock()
+}
+
+// registerSelf 把自身实例写入注册中心。失败返回错误，由 Start 决定是否继续服务。
+func (s *Server) registerSelf() error {
+	s.mu.RLock()
+	reg := s.registry
+	instance := s.instance
+	s.mu.RUnlock()
+	if reg == nil {
+		return nil
+	}
+	instance = s.advertised(instance)
+	if err := reg.Register(instance, registry.DefaultRegisterOptions()); err != nil {
+		s.log().Error("rpc register failed", "service", instance.ServiceKey,
+			"addr", instance.Address(), "err", err)
+		return err
+	}
+	s.mu.Lock()
+	s.instance = instance
+	s.published = true
+	s.mu.Unlock()
+	s.log().Info("rpc registered", "service", instance.ServiceKey, "addr", instance.Address())
+	return nil
+}
+
+// unregisterSelf 注销自身实例。幂等：没有注册过或已注销时直接返回。
+func (s *Server) unregisterSelf() {
+	s.mu.Lock()
+	reg := s.registry
+	instance := s.instance
+	published := s.published
+	s.published = false
+	s.mu.Unlock()
+	if reg == nil || !published {
+		return
+	}
+	if err := reg.Unregister(instance); err != nil {
+		s.log().Warn("rpc unregister failed", "service", instance.ServiceKey,
+			"addr", instance.Address(), "err", err)
+		return
+	}
+	s.log().Info("rpc unregistered", "service", instance.ServiceKey, "addr", instance.Address())
+}
+
+// advertised 补齐注册实例的 host/port/transportType。
+func (s *Server) advertised(instance registry.InstanceInfo) registry.InstanceInfo {
+	host, port := instance.Host, instance.Port
+	if host == "" || port == 0 {
+		if boundHost, boundPort, err := net.SplitHostPort(s.Addr()); err == nil {
+			if host == "" {
+				host = boundHost
+			}
+			if port == 0 {
+				if parsed, convErr := strconv.Atoi(boundPort); convErr == nil {
+					port = parsed
+				}
+			}
+		}
+	}
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = localAdvertiseHost()
+	}
+	if instance.TransportType == "" {
+		instance.TransportType = "native"
+	}
+	instance.Host = host
+	instance.Port = port
+	return instance
+}
+
+// localAdvertiseHost 取本机第一个非回环 IPv4 地址，取不到时回落到 127.0.0.1。
+func localAdvertiseHost() string {
+	addrs, err := net.InterfaceAddrs()
+	if err == nil {
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP.IsLoopback() {
+				continue
+			}
+			if v4 := ipNet.IP.To4(); v4 != nil {
+				return v4.String()
+			}
+		}
+	}
+	return "127.0.0.1"
+}
+
 // Start 开始监听并接受连接。
 func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.addr)
@@ -242,6 +346,14 @@ func (s *Server) Start() error {
 	}
 	s.ln = ln
 	s.log().Info("rpc listening", "addr", s.Addr())
+	// 先注册再接受连接：消费者发现该实例时，端口已经在监听。
+	if err := s.registerSelf(); err != nil {
+		_ = ln.Close()
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		return err
+	}
 	go s.acceptLoop()
 	return nil
 }
@@ -256,6 +368,7 @@ func (s *Server) Addr() string {
 
 // Stop 停止监听。
 func (s *Server) Stop() {
+	s.unregisterSelf()
 	if s.ln != nil {
 		s.ln.Close()
 	}
@@ -483,7 +596,10 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 
 	// 跑 handler，带超时。handlerDone 收正常响应；timer 超时回 TIMEOUT。
 	// inflight 在内层 goroutine 真正结束时释放（含超时后 handler 仍跑完的情况）。
-	type handlerResult struct{ value proto.Message; err error }
+	type handlerResult struct {
+		value proto.Message
+		err   error
+	}
 	done := make(chan handlerResult, 1)
 	handlerStarted = true
 	go func() {

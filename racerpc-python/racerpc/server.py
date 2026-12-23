@@ -4,6 +4,7 @@ import threading
 import time
 
 from racerpc import frame, wire, metrics
+from racerpc.registry import default_register_options
 from google.protobuf import message as _pb_message
 
 
@@ -22,6 +23,18 @@ def _peer_ok(conn):
         return conn.getpeername()
     except Exception:
         return None
+
+
+def _local_advertise_host():
+    """取本机第一个非回环 IPv4 地址，取不到时回落到 127.0.0.1。"""
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
 
 
 class Handler:
@@ -198,6 +211,10 @@ class Server:
         self._conns_lock = threading.Lock()
         # handler 超时
         self._handler_timeout = self.DEFAULT_HANDLER_TIMEOUT
+        # 服务注册（可选）：start 成功后注册，shutdown 在摘流与排空之间注销。
+        self._registry = None
+        self._instance = None
+        self._published = False
         # 异步 unary 执行器（批次 6⑧）：有界线程池 + 有界队列，
         # 队列满 → dispatch 快速失败回 LIMIT（背压自然传导，不阻塞 read loop）。
         self._executor = None
@@ -242,6 +259,65 @@ class Server:
         （Python 无法强杀线程），inflight 在 handler 真正结束时释放。<=0 不限。"""
         self._handler_timeout = float(seconds) if seconds else 0.0
 
+    def publish(self, registry, instance):
+        """绑定注册中心与自身实例：start 成功后注册，shutdown 在摘流与排空之间注销。
+        instance.host 留空时取监听地址，监听通配地址时取本机网卡地址；
+        instance.port 为 0 时取实际监听端口，便于监听端口 0 的容器环境。"""
+        with self._lock:
+            self._registry = registry
+            self._instance = instance
+            self._published = False
+
+    def _register_self(self):
+        """把自身实例写入注册中心。失败向上抛出，由 start 决定是否继续服务。"""
+        with self._lock:
+            registry = self._registry
+            instance = self._instance
+        if registry is None:
+            return
+        instance = self._advertised(instance)
+        registry.register(instance, default_register_options())
+        with self._lock:
+            self._instance = instance
+            self._published = True
+        self._log("info", "rpc registered", service=instance.service_key,
+                  addr=instance.address())
+
+    def _unregister_self(self):
+        """注销自身实例。幂等：没有注册过或已注销时直接返回。"""
+        with self._lock:
+            registry = self._registry
+            instance = self._instance
+            published = self._published
+            self._published = False
+        if registry is None or not published:
+            return
+        try:
+            registry.unregister(instance)
+        except Exception as e:
+            self._log("warn", "rpc unregister failed", service=instance.service_key,
+                      addr=instance.address(), err=str(e))
+            return
+        self._log("info", "rpc unregistered", service=instance.service_key,
+                  addr=instance.address())
+
+    def _advertised(self, instance):
+        """补齐注册实例的 host/port/transport_type。"""
+        host, port = instance.host, instance.port
+        if (not host or port == 0) and self._actual_addr is not None:
+            bound_host, bound_port = self._actual_addr
+            if not host:
+                host = bound_host
+            if port == 0:
+                port = bound_port
+        if host in ("", "0.0.0.0", "::", "[::]"):
+            host = _local_advertise_host()
+        if not instance.transport_type:
+            instance.transport_type = "native"
+        instance.host = host
+        instance.port = port
+        return instance
+
     def _get_executor(self):
         """惰性创建 ThreadPoolExecutor：max_workers = inflight 上限。
         并发上限由 _acquire_inflight 在 dispatch 时把关（inflight semaphore 先挡，
@@ -283,11 +359,13 @@ class Server:
                 self._inflight_cond.notify_all()
 
     def shutdown(self, timeout=10.0):
-        """优雅停机：markDraining 拒新请求 → 等 inflight 归零或超时 → 关 listener。
+        """优雅停机：markDraining 拒新请求 → 注销实例 → 等 inflight 归零或超时 → 关 listener。
+        先摘流再注销，能覆盖注册中心通知延迟期间仍在发进来的新请求。
         返回是否在超时前归零。"""
         self._draining = True
         self._log("info", "rpc shutdown: draining started", addr=self._actual_addr,
                   inflight=self.inflight())
+        self._unregister_self()
         drained = self._wait_inflight(timeout)
         self.stop()
         # 关 executor：等在途 worker 完成（wait=True）。stop 已关 listener，新请求不会再进 executor。
@@ -325,6 +403,15 @@ class Server:
         host, port = self._ln.getsockname()[:2]
         self._actual_addr = (host, port)
         self._log("info", "rpc listening", addr=self._actual_addr)
+        # 先注册再接受连接：消费者发现该实例时，端口已经在监听。
+        try:
+            self._register_self()
+        except Exception:
+            try:
+                self._ln.close()
+            except Exception:
+                pass
+            raise
         t = threading.Thread(target=self._accept_loop, daemon=True)
         t.start()
 
@@ -332,6 +419,7 @@ class Server:
         return self._actual_addr
 
     def stop(self):
+        self._unregister_self()
         try:
             self._ln.close()
         except Exception:
