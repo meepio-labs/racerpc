@@ -95,6 +95,19 @@ public class ProviderProtocolsTest {
         return ClientCalls.blockingUnaryCall(channel, ECHO, CallOptions.DEFAULT.withDeadlineAfter(4, TimeUnit.SECONDS), req);
     }
 
+    /**
+     * 配额槽位在响应写回之后才归还，客户端读完响应立刻发下一个请求时可能撞上瞬时 LIMIT。
+     * 这两条用例用 max-inflight=1 验证正常调用，所以先等服务端把槽位真正还回来。
+     */
+    private void awaitAdmissionReleased(AnnotationConfigApplicationContext ctx) throws InterruptedException {
+        RpcServer server = ctx.getBean(RpcServer.class);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (server.getInFlight() != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        assertEquals("server kept the admission slot after replying", 0, server.getInFlight());
+    }
+
     @Test
     public void bothProtocolsShareBusinessAndQuotaAndUnregister() throws Exception {
         Map<String, Object> ports = new LinkedHashMap<>();
@@ -114,6 +127,7 @@ public class ProviderProtocolsTest {
             try {
                 // An empty protobuf message is a valid gRPC request and response.
                 assertEquals(EchoResp.getDefaultInstance(), call(channel, EchoReq.getDefaultInstance()));
+                awaitAdmissionReleased(ctx);
                 CompletableFuture<EchoResp> pending = CompletableFuture.supplyAsync(() -> ctx.getBean(Consumer.class)
                         .echo.echo(EchoReq.newBuilder().setMessage("hold").build()));
                 assertTrue(provider.entered.await(3, TimeUnit.SECONDS));
@@ -146,10 +160,13 @@ public class ProviderProtocolsTest {
                 TProtocol binary = new TBinaryProtocol(socket);
                 TProtocol compact = new TCompactProtocol(socket);
                 assertEquals("hello", thriftEcho(binary, "echo", 17, "hello"));
+                awaitAdmissionReleased(ctx);
                 assertEquals("", thriftEcho(compact, "EchoService:echo", 18, ""));
+                awaitAdmissionReleased(ctx);
                 TApplicationException unknown = assertThrows(TApplicationException.class,
                         () -> thriftEcho(compact, "missing", 19, ""));
                 assertEquals(TApplicationException.UNKNOWN_METHOD, unknown.getType());
+                awaitAdmissionReleased(ctx);
                 CompletableFuture<EchoResp> pending = CompletableFuture.supplyAsync(() -> ctx.getBean(Consumer.class)
                         .echo.echo(EchoReq.newBuilder().setMessage("hold").build()));
                 assertTrue(provider.entered.await(3, TimeUnit.SECONDS));
