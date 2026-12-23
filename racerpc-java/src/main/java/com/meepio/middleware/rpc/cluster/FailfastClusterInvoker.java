@@ -28,7 +28,7 @@ public class FailfastClusterInvoker implements ClusterInvoker {
                     "no provider for " + invocation.getServiceKey()));
             return f;
         }
-        return action.doInvoke(selected, invocation);
+        return TrackedInvocation.invoke(loadBalance, selected, invocation, action);
     }
 
     @Override

@@ -17,7 +17,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 - **Protobuf 序列化 + 跨语言控制面信封**（批次 4–5）：`ProtobufSerializer` 三路由（protobuf 消息走 wire format / 控制面信封走 `WireEnvelopeCodec` / POJO 回退 JSON）；批次 5 新增 `wire.proto`（`RpcRequestWire`/`RpcResponseWire`）+ `TypeRegistry`（proto 全限定名→Java Class）+ `WireEnvelopeCodec`，控制面信封从 Java POJO 改为 protobuf wire，业务参数以字节内嵌、类型自描述，打通跨语言互通前提
 - Hessian2 / JSON 序列化（双路径兼容：HESSIAN2 走原 POJO 信封，PROTOBUF 走 wire 信封）
 - StaticRegistry（进程内）+ Registry SPI（Nacos AP/CP 适配）
-- Failfast / Failover 容错 + 加权随机负载均衡
+- Failfast / Failover 容错 + 加权随机 / 一致性哈希 / 最少活跃数负载均衡
 - **限流（令牌桶）+ 熔断（滑动窗口三态机）接入调用链路**（批次 3）
 - **SkyWalking TraceProvider**（批次 3）：反射接入 toolkit，agent 在场取 SW trace，不在场优雅降级
 - **优雅上下线**（批次 3）：`LifecycleManager` markDraining → unregister → 等 inFlight 归零 → shutdown
@@ -171,7 +171,7 @@ rpc:
     retry: 0                  # failover 重试次数，默认 0
     timeout-millis: 500       # 全局默认超时
     cluster: failfast         # failfast | failover
-    load-balance: random      # random | consistenthash；leastactive 尚未实现
+    load-balance: random      # random | consistenthash | leastactive
   trace:
     type: noop          # noop | skywalking（后续批次）
   serialize:
@@ -189,7 +189,7 @@ rpc:
 | rpc.governance.timeout-millis | 500 | 方法级可在 `@RpcReferenced` 覆盖 |
 | rpc.governance.cluster | failfast | failfast 立即报错；failover 重试 |
 | rpc.governance.retry | 0 | 配合 failover，建议 ≤2 防重试风暴 |
-| rpc.governance.load-balance | random | random 按权重随机；consistenthash 同参数固定落到同一实例。策略名大小写不敏感，未知策略回落默认实现并打 WARN。 |
+| rpc.governance.load-balance | random | random 按权重随机；consistenthash 同参数固定落到同一实例；leastactive 优先选客户端在途请求最少的实例。策略名大小写不敏感，未知策略回落默认实现并打 WARN。 |
 | rpc.serialize.type | HESSIAN2 | Consumer 的出站序列化格式。跨语言调用使用 PROTOBUF。 |
 | rpc.serialize.allowed-types | [PROTOBUF, HESSIAN2, JSON] | Java Provider 接受的入站序列化格式。可配置为非空子集，重启 Provider 后生效。 |
 
@@ -392,7 +392,7 @@ protoc --plugin=protoc-gen-rpc=protoc-gen-rpc.sh \
 | version | 1.0.0 | 服务版本，需与 Provider 一致 |
 | timeoutMillis | 0(跟随全局) | 单方法超时覆盖 |
 | cluster | ""(跟随全局) | failfast / failover |
-| loadBalance | ""(跟随全局) | random / consistenthash，按类型匹配已注册实现 |
+| loadBalance | ""(跟随全局) | random / consistenthash / leastactive，按类型匹配已注册实现 |
 | retries | -1(跟随全局) | failover 重试次数。仅在 Java 服务接口方法显式标注 `@RpcIdempotent` 且错误码为 `NETWORK` 或 `TIMEOUT` 时生效。标注前需确认重复执行的业务结果一致。 |
 
 > **重要**：group + version + interfaceClass 三者构成 serviceKey，Provider 与 Consumer 必须完全一致才能匹配。
@@ -536,7 +536,7 @@ META-INF/rpc/<SPI接口全名>
 | Serializer | Serializer (通过 SerializerFactory.register) | Hessian2Serializer, JsonSerializer | — |
 | Registry | Registry (通过 RegistryFactory) | StaticRegistry | NacosRegistryFactory (racerpc-registry-nacos) |
 | ConfigCenter | ConfigCenter (通过 ConfigCenterFactory) | 无 | ApolloConfigCenterFactory (racerpc-config-apollo)、NacosConfigCenterFactory (racerpc-config-nacos) |
-| LoadBalance | LoadBalance（按 type() 注册到 LoadBalanceRegistry） | RandomLoadBalance | ConsistentHashLoadBalance |
+| LoadBalance | LoadBalance（按 type() 注册到 LoadBalanceRegistry） | RandomLoadBalance | ConsistentHashLoadBalance、LeastActiveLoadBalance |
 | Cluster | ClusterInvoker | Failfast/Failover | — |
 | RateLimiter | RateLimiter | — | TokenBucketRateLimiter (racerpc-governance) |
 | CircuitBreaker | CircuitBreaker | — | SlidingWindowCircuitBreaker (racerpc-governance) |

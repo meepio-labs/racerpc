@@ -74,7 +74,7 @@ Java 模块版本为 `1.0-SNAPSHOT`。供其他本地 Maven 项目依赖时，�
 | --- | --- |
 | 直连已知地址 | 直接传入 `host:port` 发起 RPC，可独立启动 Provider 和 Consumer。命令行 Echo 的客户端演示了这条路径。 |
 | 单进程开发或测试 | Java Starter 默认 `rpc.registry.type=static`。每个进程各自保存实例表，跨进程演示需像 Hello 示例一样显式提供 Provider 地址。 |
-| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java 提供按权重随机和一致性哈希两种负载均衡，可用 `rpc.governance.load-balance` 或 `@RpcReferenced(loadBalance = ...)` 指定。 |
+| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java 提供按权重随机、一致性哈希和最少活跃数三种负载均衡，可用 `rpc.governance.load-balance` 或 `@RpcReferenced(loadBalance = ...)` 指定。 |
 | 接收外部配置 | `ConfigCenter` SPI 独立于注册中心。Nacos 适配器支持读、订阅和发布。Apollo 适配器支持读和订阅，发布走 Apollo 自身的入口。应用可通过监听回调应用配置变更。下文的 Starter 治理规则在进程启动时加载。 |
 | 优雅下线 | Java Provider 先进入摘流状态并拒绝新请求，再注销已发布的端点，等待在途请求完成或达到排空时限，最后关闭传输层。 |
 
