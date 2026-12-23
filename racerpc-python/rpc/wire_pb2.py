@@ -24,14 +24,14 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0erpc/wire.proto\x12\x03rpc\"k\n\x0eRpcRequestWire\x12\x13\n\x0bservice_key\x18\x01 \x01(\t\x12\x13\n\x0bmethod_name\x18\x02 \x01(\t\x12\x1c\n\x14parameter_type_names\x18\x03 \x03(\t\x12\x11\n\targuments\x18\x04 \x03(\x0c\"w\n\x0fRpcResponseWire\x12\x11\n\thas_error\x18\x01 \x01(\x08\x12\x12\n\nerror_code\x18\x02 \x01(\t\x12\x15\n\rerror_message\x18\x03 \x01(\t\x12\r\n\x05value\x18\x04 \x01(\x0c\x12\x17\n\x0fvalue_type_name\x18\x05 \x01(\tBn\n\'com.meepio.middleware.rpc.protocol.wireB\x0cRpcWireProtoP\x00Z3github.com/jd-middleware/racerpc-go/proto/rpc;rpcpbb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0erpc/wire.proto\x12\x03rpc\"k\n\x0eRpcRequestWire\x12\x13\n\x0bservice_key\x18\x01 \x01(\t\x12\x13\n\x0bmethod_name\x18\x02 \x01(\t\x12\x1c\n\x14parameter_type_names\x18\x03 \x03(\t\x12\x11\n\targuments\x18\x04 \x03(\x0c\"w\n\x0fRpcResponseWire\x12\x11\n\thas_error\x18\x01 \x01(\x08\x12\x12\n\nerror_code\x18\x02 \x01(\t\x12\x15\n\rerror_message\x18\x03 \x01(\t\x12\r\n\x05value\x18\x04 \x01(\x0c\x12\x17\n\x0fvalue_type_name\x18\x05 \x01(\tBt\n\'com.meepio.middleware.rpc.protocol.wireB\x0cRpcWireProtoP\x00Z9github.com/meepio-labs/racerpc/racerpc-go/proto/rpc;rpcpbb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'rpc.wire_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
-  _globals['DESCRIPTOR']._serialized_options = b'\n\'com.meepio.middleware.rpc.protocol.wireB\014RpcWireProtoP\000Z3github.com/jd-middleware/racerpc-go/proto/rpc;rpcpb'
+  _globals['DESCRIPTOR']._serialized_options = b'\n\'com.meepio.middleware.rpc.protocol.wireB\014RpcWireProtoP\000Z9github.com/meepio-labs/racerpc/racerpc-go/proto/rpc;rpcpb'
   _globals['_RPCREQUESTWIRE']._serialized_start=23
   _globals['_RPCREQUESTWIRE']._serialized_end=130
   _globals['_RPCRESPONSEWIRE']._serialized_start=132

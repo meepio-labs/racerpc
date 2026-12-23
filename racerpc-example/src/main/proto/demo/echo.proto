@@ -4,7 +4,7 @@ package demo;
 
 option java_package = "com.meepio.demo.api";
 option java_outer_classname = "EchoProto";
-option go_package = "github.com/jd-middleware/racerpc-go/demo;demopb";
+option go_package = "github.com/meepio-labs/racerpc/racerpc-go/demo;demopb";
 
 message EchoReq {
   string message = 1;

@@ -3,7 +3,7 @@ package wire
 import (
 	"testing"
 
-	"github.com/jd-middleware/racerpc-go/errcode"
+	"github.com/meepio-labs/racerpc/racerpc-go/errcode"
 )
 
 // 未知错误码必须回落 UNKNOWN，防漂移。

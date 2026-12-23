@@ -13,7 +13,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jd-middleware/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 )
 
 func probe(addr string, timeout time.Duration) (time.Duration, error) {

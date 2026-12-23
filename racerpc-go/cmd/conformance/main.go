@@ -19,9 +19,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	pb "github.com/jd-middleware/racerpc-go/demo"
-	"github.com/jd-middleware/racerpc-go/server"
-	"github.com/jd-middleware/racerpc-go/client"
+	pb "github.com/meepio-labs/racerpc/racerpc-go/demo"
+	"github.com/meepio-labs/racerpc/racerpc-go/server"
+	"github.com/meepio-labs/racerpc/racerpc-go/client"
 	"google.golang.org/protobuf/proto"
 )
 

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/jd-middleware/racerpc-go/demo"
-	"github.com/jd-middleware/racerpc-go/server"
+	pb "github.com/meepio-labs/racerpc/racerpc-go/demo"
+	"github.com/meepio-labs/racerpc/racerpc-go/server"
 	"google.golang.org/protobuf/proto"
 )
 

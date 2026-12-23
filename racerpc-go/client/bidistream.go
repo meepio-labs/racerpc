@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jd-middleware/racerpc-go/frame"
-	"github.com/jd-middleware/racerpc-go/wire"
+	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
 

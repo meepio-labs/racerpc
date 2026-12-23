@@ -5,7 +5,7 @@ package rpc;
 option java_package = "com.meepio.middleware.rpc.protocol.wire";
 option java_outer_classname = "RpcWireProto";
 option java_multiple_files = false;
-option go_package = "github.com/jd-middleware/racerpc-go/proto/rpc;rpcpb";
+option go_package = "github.com/meepio-labs/racerpc/racerpc-go/proto/rpc;rpcpb";
 
 // 跨语言控制面请求信封。
 // body 由 frame.serializeType 决定如何编码；跨语言模式下业务参数本身是 protobuf 消息，
