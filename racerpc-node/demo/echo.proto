@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package demo;
 
-option java_package = "com.jd.demo.api";
+option java_package = "com.meepio.demo.api";
 option java_outer_classname = "EchoProto";
 option go_package = "github.com/jd-middleware/racerpc-go/demo;demopb";
 

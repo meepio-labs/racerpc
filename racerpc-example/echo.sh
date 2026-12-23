@@ -17,7 +17,7 @@ case "${1:-}" in
     if [[ -n "${JAVA_HOME:-}" ]]; then java_bin="$JAVA_HOME/bin/java"; fi
     exec "$java_bin" -Drpc.transport.port=18888 -Drpc.registry.type=static -Drpc.serialize.type=PROTOBUF \
       -cp "$example/classes:$(cat "$example/echo-classpath.txt")" \
-      com.jd.middleware.rpc.example.quickstart.EchoDemo "$1"
+      com.meepio.middleware.rpc.example.quickstart.EchoDemo "$1"
     ;;
   *) echo "Usage: bash racerpc-example/echo.sh {build|provider|client}" >&2; exit 2 ;;
 esac

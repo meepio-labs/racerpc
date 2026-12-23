@@ -1,1 +1,0 @@
-nacos=com.jd.middleware.rpc.config.nacos.NacosConfigCenterFactory

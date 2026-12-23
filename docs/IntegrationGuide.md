@@ -68,7 +68,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 <dependencyManagement>
     <dependencies>
         <dependency>
-            <groupId>com.jd.middleware</groupId>
+            <groupId>com.meepio.middleware</groupId>
             <artifactId>racerpc-bom</artifactId>
             <version>1.0-SNAPSHOT</version>
             <type>pom</type>
@@ -79,7 +79,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 
 <dependencies>
     <dependency>
-        <groupId>com.jd.middleware</groupId>
+        <groupId>com.meepio.middleware</groupId>
         <artifactId>racerpc-spring-boot-starter</artifactId>
     </dependency>
 </dependencies>
@@ -251,7 +251,7 @@ UnaryAdmission exportAdmission(ExportMaintenance maintenance) {
 
 ```xml
 <dependency>
-    <groupId>com.jd.middleware</groupId>
+    <groupId>com.meepio.middleware</groupId>
     <artifactId>racerpc-governance-sentinel</artifactId>
 </dependency>
 ```
@@ -304,7 +304,7 @@ rpc:
         fallback-on: [NETWORK, TIMEOUT, CIRCUIT]
 ```
 
-在 Consumer 的配置类中注册 `com.jd.middleware.rpc.governance.consumer.RpcFallback` Bean。示例中的 `OrderCache` 由业务提供，`lastKnown` 返回 `Order`。
+在 Consumer 的配置类中注册 `com.meepio.middleware.rpc.governance.consumer.RpcFallback` Bean。示例中的 `OrderCache` 由业务提供，`lastKnown` 返回 `Order`。
 
 ```java
 @Bean
@@ -332,7 +332,7 @@ RpcFallback cachedOrder(OrderCache cache) {
 
 ```xml
 <plugin>
-  <groupId>com.jd.middleware</groupId>
+  <groupId>com.meepio.middleware</groupId>
   <artifactId>racerpc-codegen-maven-plugin</artifactId>
   <version>1.0-SNAPSHOT</version>
   <executions>
@@ -342,7 +342,7 @@ RpcFallback cachedOrder(OrderCache cache) {
         <protoSourceDir>${project.basedir}/src/main/proto</protoSourceDir>
         <javaOut>${project.build.directory}/generated-sources/rpc</javaOut>
         <!-- 可选：覆盖 proto 内的 java_package -->
-        <javaPackageOverride>com.jd.demo.api</javaPackageOverride>
+        <javaPackageOverride>com.meepio.demo.api</javaPackageOverride>
       </configuration>
     </execution>
   </executions>
@@ -400,7 +400,7 @@ protoc --plugin=protoc-gen-rpc=protoc-gen-rpc.sh \
 
 ## 6. 跨进程运行说明
 
-在 Provider 和 Consumer 应用中同时引入 `com.jd.middleware:racerpc-spring-boot-starter` 和同版本的 `com.jd.middleware:racerpc-registry-nacos`，配置同一个 Nacos 服务地址。使用命名空间时，两端填写同一命名空间 ID。
+在 Provider 和 Consumer 应用中同时引入 `com.meepio.middleware:racerpc-spring-boot-starter` 和同版本的 `com.meepio.middleware:racerpc-registry-nacos`，配置同一个 Nacos 服务地址。使用命名空间时，两端填写同一命名空间 ID。
 
 ```yaml
 rpc:
@@ -431,12 +431,12 @@ rpc:
       grpc-standard: 50051
       thrift: 9090
     services:
-      - service-key: default/com.jd.middleware.rpc.example.api.EchoService:1.0.0
+      - service-key: default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0
         protocols: [native, grpc-standard, thrift]
         contracts:
           grpc-standard:
-            schema: com.jd.demo.api.EchoProto
-      - service-key: default/com.jd.middleware.rpc.example.api.HelloService:1.0.0
+            schema: com.meepio.demo.api.EchoProto
+      - service-key: default/com.meepio.middleware.rpc.example.api.HelloService:1.0.0
         protocols: [native]
 ```
 
@@ -455,7 +455,7 @@ grpcurl -plaintext -import-path racerpc-example/src/main/proto -proto demo/echo.
 
 ### 用标准 Thrift 客户端调用
 
-启用多协议示例后，`rpc.provider.listeners.thrift` 默认监听 `9090`，可通过 `DEMO_THRIFT_PORT` 修改。业务项目引入可选模块 `com.jd.middleware:racerpc-transport-thrift` 后，可独立开启这个入口。客户端以 TCP + `TFramedTransport` 连接，使用 `TBinaryProtocol` 或 `TCompactProtocol` 调用同步请求/响应方法，单条 Thrift 消息上限为 10 MiB。
+启用多协议示例后，`rpc.provider.listeners.thrift` 默认监听 `9090`，可通过 `DEMO_THRIFT_PORT` 修改。业务项目引入可选模块 `com.meepio.middleware:racerpc-transport-thrift` 后，可独立开启这个入口。客户端以 TCP + `TFramedTransport` 连接，使用 `TBinaryProtocol` 或 `TCompactProtocol` 调用同步请求/响应方法，单条 Thrift 消息上限为 10 MiB。
 
 示例 IDL 在 `racerpc-example/src/main/thrift/echo.thrift`。Thrift 方法 `string echo(1: required string message)` 与 gRPC 的 `demo.EchoService/Echo` 调用同一 Java 实现。下面的命令从仓库根目录生成一个独立 Go 客户端并调用已启动的 Provider，示例使用 Apache Thrift 编译器和 Go 库 0.22.0。
 
@@ -474,7 +474,7 @@ go run ./gen/demo/echo_service-remote -h localhost -p 9090 -framed -P binary ech
 
 一个 Thrift 入口只导出一个服务时可直接调用；导出多个服务时，客户端用 `TMultiplexedProtocol` 指定 Java 接口简单名。业务异常和治理拒绝通过 `TApplicationException` 回写，例如 `LIMIT: server busy`。当前入口支持同步请求/响应，尚未映射 IDL 声明的业务异常或 `oneway` 方法。
 
-增加 Dubbo 等业务协议时，实现 `com.jd.middleware.rpc.transport.ProviderProtocol`，为每个 Provider 创建独立的 Listener。通过 export 绑定当前协议支持的服务，在 bind 中把入站调用送入共享处理器，并给每个请求设置回写通道。将 `协议名=工厂实现类` 写入适配器 JAR 的 `META-INF/rpc/com.jd.middleware.rpc.transport.ProviderProtocol`。引入该 JAR 后即可在 listeners 中使用相同协议名。当前仓库提供 native、grpc（帧隧道）、grpc-standard 和 thrift，Dubbo 需要单独的适配器。
+增加 Dubbo 等业务协议时，实现 `com.meepio.middleware.rpc.transport.ProviderProtocol`，为每个 Provider 创建独立的 Listener。通过 export 绑定当前协议支持的服务，在 bind 中把入站调用送入共享处理器，并给每个请求设置回写通道。将 `协议名=工厂实现类` 写入适配器 JAR 的 `META-INF/rpc/com.meepio.middleware.rpc.transport.ProviderProtocol`。引入该 JAR 后即可在 listeners 中使用相同协议名。当前仓库提供 native、grpc（帧隧道）、grpc-standard 和 thrift，Dubbo 需要单独的适配器。
 
 ## 7. 协议规范摘要
 

@@ -70,7 +70,7 @@
 ```
 
 ### 2.2 Maven 模块划分
-groupId：`com.jd.middleware`，artifactId 前缀 `rpc-`。
+groupId：`com.meepio.middleware`，artifactId 前缀 `rpc-`。
 
 | 模块 | 职责 |
 |------|------|
@@ -306,7 +306,7 @@ rpc:
 ---
 
 ## 12. 开放项决策（已确认）
-1. groupId 改通用：`com.jd.middleware`（体现中间件框架定位，非个人命名）。
+1. groupId 改通用：`com.meepio.middleware`（体现中间件框架定位，非个人命名）。
 2. Nacos 拆为 `racerpc-registry-nacos` + `racerpc-config-nacos` 两个模块，各自独立 Nacos client 实例、独立连接，逻辑彻底解耦。
 3. 自研协议 magic 数自定：`0x52414345`（ASCII "RACE"），便于抓包识别。
 4. 序列化：Protobuf 为默认，Hessian2 保留作为 Java 内部调用的高兼容选项。

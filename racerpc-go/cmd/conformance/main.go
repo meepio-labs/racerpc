@@ -50,7 +50,7 @@ func main() {
 
 func runServer(port string) {
 	srv := server.New("127.0.0.1:" + port)
-	srv.Register("default/com.jd.middleware.rpc.example.api.EchoService:1.0.0", "echo",
+	srv.Register("default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "echo",
 		func(paramTypes []string, paramBytes [][]byte) (proto.Message, error) {
 			var req pb.EchoReq
 			if err := proto.Unmarshal(paramBytes[0], &req); err != nil {
@@ -84,7 +84,7 @@ func runClient(addr, message string) {
 	}
 	defer cli.Close()
 	var resp pb.EchoResp
-	if err := cli.Call("default/com.jd.middleware.rpc.example.api.EchoService:1.0.0", "echo",
+	if err := cli.Call("default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "echo",
 		[]proto.Message{&pb.EchoReq{Message: message}}, &resp); err != nil {
 		fmt.Println("ERR call:", err)
 		return
@@ -110,7 +110,7 @@ func runStreamClient(addr, message string) {
 		count++
 		last = m.(*pb.EchoResp).GetMessage()
 	}}
-	if err := cli.InvokeStream("default/com.jd.middleware.rpc.example.api.EchoService:1.0.0",
+	if err := cli.InvokeStream("default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0",
 		"stream", []proto.Message{&pb.EchoReq{Message: message}},
 		func() proto.Message { return &pb.EchoResp{} }, h, 5000); err != nil {
 		fmt.Println("ERR stream:", err)

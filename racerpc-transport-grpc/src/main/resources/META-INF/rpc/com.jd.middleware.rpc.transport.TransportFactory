@@ -1,1 +1,0 @@
-grpc=com.jd.middleware.rpc.transport.grpc.GrpcTransportFactory

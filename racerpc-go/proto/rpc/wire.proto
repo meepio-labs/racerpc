@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package rpc;
 
-option java_package = "com.jd.middleware.rpc.protocol.wire";
+option java_package = "com.meepio.middleware.rpc.protocol.wire";
 option java_outer_classname = "RpcWireProto";
 option java_multiple_files = false;
 option go_package = "github.com/jd-middleware/racerpc-go/proto/rpc;rpcpb";

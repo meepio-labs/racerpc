@@ -6,8 +6,8 @@ RaceRPC 是一个以自研二进制协议 **RACE** 为核心的跨语言 RPC 框
 
 **用 Spring Boot 跑通一次 Hello 调用。** 示例使用 Spring Boot 2.7.18。按 JDK 8 运行时，将 Maven 和 IDE 的项目 JDK 都设为 8，可用 `mvn -version` 和 `java -version` 核对。按 Maven 多模块项目导入根目录的 `pom.xml`，在仓库根目录执行 `mvn -pl racerpc-example -am compile` 生成示例用的 Protobuf 类，然后刷新 Maven 项目。
 
-1. 运行 [ProviderApplication](racerpc-example/src/main/java/com/jd/middleware/rpc/example/provider/ProviderApplication.java)。默认加载 `provider` 配置，在 **18888** 监听 RACE，发布 `HelloService` 和 `EchoService`。
-2. 运行 [ConsumerApplication](racerpc-example/src/main/java/com/jd/middleware/rpc/example/consumer/ConsumerApplication.java)。默认加载 `consumer` 配置，启动时先调用一次 Provider，并在本机 **18889** 提供 HTTP 入口。
+1. 运行 [ProviderApplication](racerpc-example/src/main/java/com/meepio/middleware/rpc/example/provider/ProviderApplication.java)。默认加载 `provider` 配置，在 **18888** 监听 RACE，发布 `HelloService` 和 `EchoService`。
+2. 运行 [ConsumerApplication](racerpc-example/src/main/java/com/meepio/middleware/rpc/example/consumer/ConsumerApplication.java)。默认加载 `consumer` 配置，启动时先调用一次 Provider，并在本机 **18889** 提供 HTTP 入口。
 3. 在终端执行下面的命令。请求先到 Consumer 的 HTTP 接口，再通过 RACE 长连接调用 Provider 的 `HelloService.sayHello`。
 
 ```sh
@@ -31,7 +31,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 1. **选实例、选连接。** Java Consumer 代理根据 `group/接口全名:version` 找到服务，按传输协议筛选端点，再由负载均衡选择实例。也可以直接给 `RpcClient` 传入目标地址。客户端按目标地址复用连接，给每个请求分配 `requestId`，在该连接的待响应表中记录对应的 Future。
 2. **编码、发送。** 序列化器把方法名、参数等调用信息编码到正文。RACE 编码器按固定顺序写入帧头、正文和附件，Java 原生传输由 Netty 写入 TCP 连接。跨语言调用使用 Protobuf 信封，其中包含服务键、方法名、参数类型名和参数字节。[跨语言信封定义](racerpc-protocol/src/main/proto/rpc/wire.proto)
 3. **接收、执行。** Java Provider 的解码器凑齐一帧后，入站 Handler 把当前 Channel 的回写函数绑定到请求。普通请求通过准入检查后进入业务线程池，服务端根据服务键和方法调用已发布的实现。
-4. **沿原连接返回。** 服务端创建独立的响应帧，带上原请求的 `requestId` 和回写函数。客户端从收到响应的连接取出对应的 Future，交付返回值或 RPC 异常。不同客户端可以使用相同的 `requestId`。[入站连接绑定](racerpc-transport-native/src/main/java/com/jd/middleware/rpc/transport/nativec/ServerFrameHandler.java) · [客户端请求匹配](racerpc-java/src/main/java/com/jd/middleware/rpc/core/RpcClient.java)
+4. **沿原连接返回。** 服务端创建独立的响应帧，带上原请求的 `requestId` 和回写函数。客户端从收到响应的连接取出对应的 Future，交付返回值或 RPC 异常。不同客户端可以使用相同的 `requestId`。[入站连接绑定](racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/ServerFrameHandler.java) · [客户端请求匹配](racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java)
 
 ### 帧、序列化和流式调用
 
@@ -42,7 +42,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | 调用形态 | 四端均提供一问一答（unary）。Java 提供 `exportStream` 和 `invokeStream` 支持服务端流。Go、Node.js 和 Python 还提供双向流 API，调用方可以连续发送消息并单独关闭发送方向。RACE 用 `streamId` 关联同一条连接上的流，使用 OPEN、DATA、CLOSE、RST 帧表达流的生命周期。 |
 | 长连接与心跳 | 四端原生客户端默认在读空闲 **30 秒**后发 PING，等待同一连接上匹配的 PONG，默认 **5 秒**超时。服务端在传输层应答。Java 可通过 `rpc.transport.heartbeat-interval-millis` 和 `rpc.transport.heartbeat-timeout-millis`调整。单独测端口的协议往返，可在 `racerpc-go` 中执行 `go run ./cmd/raceping 127.0.0.1:18888`。这个探针覆盖 TCP 和 RACE 心跳处理。 |
 
-[帧编解码器](racerpc-protocol/src/main/java/com/jd/middleware/rpc/protocol/DefaultFrameCodec.java) · [业务 Echo 契约](racerpc-example/src/main/proto/demo/echo.proto) · [raceping](racerpc-go/cmd/raceping)
+[帧编解码器](racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultFrameCodec.java) · [业务 Echo 契约](racerpc-example/src/main/proto/demo/echo.proto) · [raceping](racerpc-go/cmd/raceping)
 
 ## 客户端与协议入口
 
@@ -61,12 +61,12 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 
 | SDK | 入口 | 调用与发现 |
 | --- | --- | --- |
-| [Java](racerpc-java) | Maven 坐标 `com.jd.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.jd.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
+| [Java](racerpc-java) | Maven 坐标 `com.meepio.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.meepio.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
 | [Go](racerpc-go) | 模块路径为 `github.com/jd-middleware/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译。 |
 | [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server` | 按地址直连，支持 unary 和流式调用，可配置断线重连。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配。 |
 
-Java 模块版本为 `1.0-SNAPSHOT`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/jd/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
+Java 模块版本为 `1.0-SNAPSHOT`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
 
 ## 服务发现与配置
 
@@ -104,13 +104,13 @@ rpc:
         max-inflight: 2
 ```
 
-查询和导出仍然共享业务线程与下游资源。仓库提供混合负载测试，在导出打满时同时检查超额拒绝耗时、查询成功率和查询 P99，可按部署环境调整延迟目标。[慢接口验收与指标说明](monitoring/README.md) · [跨协议配额测试](racerpc-example/src/test/java/com/jd/middleware/rpc/example/ProviderProtocolsTest.java)
+查询和导出仍然共享业务线程与下游资源。仓库提供混合负载测试，在导出打满时同时检查超额拒绝耗时、查询成功率和查询 P99，可按部署环境调整延迟目标。[慢接口验收与指标说明](monitoring/README.md) · [跨协议配额测试](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderProtocolsTest.java)
 
 ## 观测、调试与验证
 
 - **看方法耗时。** Java Starter 设置 `rpc.metrics.enabled=true` 后在默认 `9464` 端口提供 `/metrics`。服务端可查看各方法的在途数、排队耗时和过载拒绝。调用方分别统计逻辑调用与单次尝试，还可查看熔断和降级结果。同机启动两个采集端时，分别配置 `rpc.metrics.port`。[Prometheus 示例配置](monitoring/prometheus.yml) · [Grafana 面板](monitoring/racerpc-methods.json)
-- **跟踪一次调用。** Hello 示例已将 `com.jd.middleware.rpc.transport.nativec` 的日志级别设为 `DEBUG`。RACE 附件可透传 `traceId`、`spanId` 等上下文。Java 另提供 `TracingClusterInvoker` 和 SkyWalking 适配器，供需要链路追踪的应用组合使用。[追踪实现](racerpc-governance/src/main/java/com/jd/middleware/rpc/governance/trace/TracingClusterInvoker.java) · [RPC 错误码](docs/error-codes.md)
-- **验证跨语言互通。** 在仓库根目录运行 `bash ci/conformance.sh`。脚本构建 Go 互通测试程序，准备 Node.js 和 Python 依赖，运行各 SDK 单测和 Maven 集成测试。Java 分别与 Go、Node.js、Python 的双向 unary 调用有独立测试。[验证脚本](ci/conformance.sh) · [集成测试目录](racerpc-example/src/test/java/com/jd/middleware/rpc/example)
+- **跟踪一次调用。** Hello 示例已将 `com.meepio.middleware.rpc.transport.nativec` 的日志级别设为 `DEBUG`。RACE 附件可透传 `traceId`、`spanId` 等上下文。Java 另提供 `TracingClusterInvoker` 和 SkyWalking 适配器，供需要链路追踪的应用组合使用。[追踪实现](racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/trace/TracingClusterInvoker.java) · [RPC 错误码](docs/error-codes.md)
+- **验证跨语言互通。** 在仓库根目录运行 `bash ci/conformance.sh`。脚本构建 Go 互通测试程序，准备 Node.js 和 Python 依赖，运行各 SDK 单测和 Maven 集成测试。Java 分别与 Go、Node.js、Python 的双向 unary 调用有独立测试。[验证脚本](ci/conformance.sh) · [集成测试目录](racerpc-example/src/test/java/com/meepio/middleware/rpc/example)
 - **本地浏览接入指南。** 在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，浏览器访问 `http://127.0.0.1:8000/docs/site/`。也可以直接打开 HTML 文件。[网页版接入指南](docs/site/index.html) · [技术手册](docs/IntegrationGuide.md) · [协议与架构设计](docs/TRD.md)
 
 ## 许可证

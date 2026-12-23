@@ -3,7 +3,7 @@
 > 配套 TRD v1.0  日期：2026-11-10
 > 本文是后续 Java SDK 实现的契约基准。所有模块按本文签名实现，命名/参数/返回类型不可擅自变更，如需变更走 RFC。
 
-包名基线：`com.jd.middleware.rpc.*`
+包名基线：`com.meepio.middleware.rpc.*`
 
 ---
 
@@ -11,7 +11,7 @@
 
 ### 1.1 ProtocolConstants
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 
 public final class ProtocolConstants {
     public static final int MAGIC = 0x52414345;   // "RACE"
@@ -24,7 +24,7 @@ public final class ProtocolConstants {
 
 ### 1.2 FrameType
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 
 public enum FrameType {
     REQUEST((byte) 1),
@@ -46,7 +46,7 @@ public enum FrameType {
 
 ### 1.3 SerializeType
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 
 public enum SerializeType {
     PROTOBUF((byte) 1),
@@ -58,7 +58,7 @@ public enum SerializeType {
 
 ### 1.4 CompressType
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 public enum CompressType {
     NONE((byte) 0),
     GZIP((byte) 1),
@@ -68,7 +68,7 @@ public enum CompressType {
 
 ### 1.5 ConsistencyLevel
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 public enum ConsistencyLevel {
     AP((byte) 1),   // 可用性优先
     CP((byte) 2);   // 强一致
@@ -77,7 +77,7 @@ public enum ConsistencyLevel {
 
 ### 1.6 ControlAction（CONTROL 帧的子动作）
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 public enum ControlAction {
     SHUTDOWN_NOTICE((byte) 1),   // 优雅下线摘流量
     PREHEAT((byte) 2);           // 预热放量
@@ -90,7 +90,7 @@ public enum ControlAction {
 
 ### 2.1 Frame
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 
 public class Frame {
     private byte version;
@@ -109,7 +109,7 @@ public class Frame {
 
 ### 2.2 FrameCodec
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 
 import io.netty.buffer.ByteBuf;
 
@@ -124,7 +124,7 @@ public interface FrameCodec {
 
 ### 2.3 AttachmentsCodec
 ```java
-package com.jd.middleware.rpc.protocol;
+package com.meepio.middleware.rpc.protocol;
 public interface AttachmentsCodec {
     byte[] encode(Map<String, String> attachments);
     Map<String, String> decode(byte[] bytes);
@@ -138,7 +138,7 @@ public interface AttachmentsCodec {
 治理元数据在 Runtime 层的统一载体。双栈通过 ContextMapper 双向映射。
 
 ```java
-package com.jd.middleware.rpc.core;
+package com.meepio.middleware.rpc.core;
 
 public class InvocationContext {
     private String traceId;
@@ -159,7 +159,7 @@ public class InvocationContext {
 
 ### ContextMapper（双栈映射）
 ```java
-package com.jd.middleware.rpc.core;
+package com.meepio.middleware.rpc.core;
 public interface ContextMapper {
     /** 自研栈：InvocationContext <-> Frame.attachments */
     Map<String, String> toAttachments(InvocationContext ctx);
@@ -176,7 +176,7 @@ public interface ContextMapper {
 ## 4. Transport SPI（racerpc-java，协议无关）
 
 ```java
-package com.jd.middleware.rpc.transport;
+package com.meepio.middleware.rpc.transport;
 
 public interface Transport {
     /** 发送一帧（unary 或流式分片） */
@@ -212,7 +212,7 @@ public interface TransportFactory {
 ## 5. Serializer SPI（racerpc-java）
 
 ```java
-package com.jd.middleware.rpc.serialize;
+package com.meepio.middleware.rpc.serialize;
 
 public interface Serializer {
     byte[] serialize(Object obj) throws RpcException;
@@ -232,7 +232,7 @@ public interface SerializerFactory {
 
 ### 6.1 数据模型
 ```java
-package com.jd.middleware.rpc.registry;
+package com.meepio.middleware.rpc.registry;
 
 public class InstanceInfo {
     private String serviceKey;       // group/interface:version
@@ -256,7 +256,7 @@ public class SubscribeOptions {
 
 ### 6.2 Registry 接口
 ```java
-package com.jd.middleware.rpc.registry;
+package com.meepio.middleware.rpc.registry;
 
 public interface Registry {
     void register(InstanceInfo instance, RegisterOptions opts) throws RpcException;
@@ -274,7 +274,7 @@ public interface NotifyListener {
 
 ### 6.3 RegistryFactory
 ```java
-package com.jd.middleware.rpc.registry;
+package com.meepio.middleware.rpc.registry;
 public interface RegistryFactory {
     Registry create(RegistryConfig config);
     String type();   // nacos | zk | etcd | consul
@@ -283,7 +283,7 @@ public interface RegistryFactory {
 
 ### 6.4 数据类别默认级别（Registry 内置约定）
 ```java
-package com.jd.middleware.rpc.registry;
+package com.meepio.middleware.rpc.registry;
 public final class DataCategory {
     public static final String INSTANCE = "instance";     // AP
     public static final String ROUTE = "route";           // CP（走 ConfigCenter）
@@ -297,7 +297,7 @@ public final class DataCategory {
 ## 7. ConfigCenter SPI（racerpc-config-api，与 Registry 解耦）
 
 ```java
-package com.jd.middleware.rpc.config;
+package com.meepio.middleware.rpc.config;
 
 public interface ConfigCenter {
     String getConfig(String dataId, String group);
@@ -324,7 +324,7 @@ public interface ConfigCenterFactory {
 
 ### 8.1 ClusterInvoker（容错）
 ```java
-package com.jd.middleware.rpc.cluster;
+package com.meepio.middleware.rpc.cluster;
 
 public interface ClusterInvoker {
     /**
@@ -346,7 +346,7 @@ public interface InvocationAction {
 
 ### 8.2 LoadBalance
 ```java
-package com.jd.middleware.rpc.cluster;
+package com.meepio.middleware.rpc.cluster;
 public interface LoadBalance {
     InstanceInfo select(List<InstanceInfo> invokers, Invocation invocation);
     String type();   // random | consistenthash | leastactive
@@ -355,7 +355,7 @@ public interface LoadBalance {
 
 ### 8.3 Router（路由链）
 ```java
-package com.jd.middleware.rpc.cluster;
+package com.meepio.middleware.rpc.cluster;
 public interface Router {
     List<InstanceInfo> route(List<InstanceInfo> invokers, Invocation invocation);
     int order();   // 越小越先执行
@@ -364,7 +364,7 @@ public interface Router {
 
 ### 8.4 Invocation
 ```java
-package com.jd.middleware.rpc.cluster;
+package com.meepio.middleware.rpc.cluster;
 public class Invocation {
     private String serviceKey;
     private String methodName;
@@ -381,7 +381,7 @@ public class Invocation {
 ## 9. 流式管理（racerpc-java）
 
 ```java
-package com.jd.middleware.rpc.stream;
+package com.meepio.middleware.rpc.stream;
 
 public interface StreamManager {
     /** Provider/Consumer 共用：注册一个流 */
@@ -411,7 +411,7 @@ public interface StreamHandler {
 
 ### 10.1 限流 RateLimiter
 ```java
-package com.jd.middleware.rpc.governance;
+package com.meepio.middleware.rpc.governance;
 public interface RateLimiter {
     boolean tryAcquire(String key, int permits);
     String type();   // tokenbucket
@@ -420,7 +420,7 @@ public interface RateLimiter {
 
 ### 10.2 熔断 CircuitBreaker
 ```java
-package com.jd.middleware.rpc.governance;
+package com.meepio.middleware.rpc.governance;
 public interface CircuitBreaker {
     boolean allowRequest(String key);
     void onSuccess(String key, long costMs);
@@ -433,7 +433,7 @@ public enum CircuitState { CLOSED, OPEN, HALF_OPEN; }
 
 ### 10.3 优雅上下线 LifecycleManager
 ```java
-package com.jd.middleware.rpc.governance;
+package com.meepio.middleware.rpc.governance;
 public interface LifecycleManager {
     /** Provider 下线流程：摘流量 → 拒新请求 → 等存量 → 注销 */
     void gracefulShutdown(TransportServer server, Registry registry, InstanceInfo self);
@@ -448,7 +448,7 @@ public interface LifecycleManager {
 
 ### 11.1 Trace
 ```java
-package com.jd.middleware.rpc.observation;
+package com.meepio.middleware.rpc.observation;
 public interface TraceProvider {
     TraceSpan startSpan(String name);
     void inject(TraceSpan span, InvocationContext ctx);   // 注入 traceId/spanId
@@ -464,7 +464,7 @@ public interface TraceSpan extends AutoCloseable {
 
 ### 11.2 Metrics
 ```java
-package com.jd.middleware.rpc.observation;
+package com.meepio.middleware.rpc.observation;
 public interface MetricsProvider {
     void incrementCounter(String name, Map<String,String> tags);
     void recordHistogram(String name, long value, Map<String,String> tags);
@@ -475,7 +475,7 @@ public interface MetricsProvider {
 
 ### 11.3 Logging
 ```java
-package com.jd.middleware.rpc.observation;
+package com.meepio.middleware.rpc.observation;
 public interface LoggingProvider {
     void setupMDC(InvocationContext ctx);
     void clearMDC();
@@ -488,7 +488,7 @@ public interface LoggingProvider {
 ## 12. Spring Boot Starter 注解（racerpc-spring-boot-starter）
 
 ```java
-package com.jd.middleware.rpc.spring;
+package com.meepio.middleware.rpc.spring;
 
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
@@ -521,7 +521,7 @@ public @interface RpcReferenced {
 
 ### 配置属性绑定
 ```java
-package com.jd.middleware.rpc.spring;
+package com.meepio.middleware.rpc.spring;
 @ConfigurationProperties(prefix = "rpc")
 public class RpcProperties {
     private AppProps application;
@@ -541,8 +541,8 @@ public class RpcProperties {
 ### 13.1 治理注解 options.proto（racerpc-codegen）
 ```proto
 syntax = "proto3";
-package rpc.middleware.jd.com;
-option java_package = "com.jd.middleware.rpc.codegen";
+package rpc.middleware.meepio.com;
+option java_package = "com.meepio.middleware.rpc.codegen";
 option java_multiple_files = true;
 
 import "google/protobuf/descriptor.proto";
@@ -564,21 +564,21 @@ message MethodRule {
 ### 13.2 业务 IDL 示例
 ```proto
 syntax = "proto3";
-package fulfillment.middleware.jd.com;
-option java_package = "com.jd.middleware.rpc.example";
+package fulfillment.middleware.meepio.com;
+option java_package = "com.meepio.middleware.rpc.example";
 option java_multiple_files = true;
 import "rpc/options.proto";
 
 service FulfillmentService {
   rpc CreateOrder(OrderReq) returns (OrderResp) {
-    option (rpc.middleware.jd.com.method_rule) = {
+    option (rpc.middleware.meepio.com.method_rule) = {
       timeout: "500ms"
       retries: 2
       cluster: "FAILOVER"
     };
   }
   rpc TrackOrder(TrackReq) returns (stream TrackEvent) {
-    option (rpc.middleware.jd.com.method_rule) = {
+    option (rpc.middleware.meepio.com.method_rule) = {
       timeout: "30s"
       streaming: true
     };
@@ -600,7 +600,7 @@ message TrackEvent { string status = 1; int64 ts = 2; }
 
 ## 14. 异常体系
 ```java
-package com.jd.middleware.rpc;
+package com.meepio.middleware.rpc;
 public class RpcException extends RuntimeException {
     private final RpcErrorCode code;
     // RpcErrorCode: TIMEOUT / NO_PROVIDER / SERIALIZE / NETWORK / LIMIT / CIRCUIT / BAD_REQUEST / UNKNOWN
@@ -611,7 +611,7 @@ public class RpcException extends RuntimeException {
 
 ## 15. SPI 加载机制
 ```java
-package com.jd.middleware.rpc.extension;
+package com.meepio.middleware.rpc.extension;
 public interface ExtensionFactory {
     <T> T getExtension(Class<T> spiType, String name);
     <T> List<T> getExtensions(Class<T> spiType);

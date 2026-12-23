@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
-    <parent><groupId>com.jd.middleware</groupId><artifactId>racerpc-parent</artifactId><version>1.0-SNAPSHOT</version></parent>
+    <parent><groupId>com.meepio.middleware</groupId><artifactId>racerpc-parent</artifactId><version>1.0-SNAPSHOT</version></parent>
     <artifactId>racerpc-config-apollo</artifactId>
     <name>RaceRPC Config Apollo</name>
     <dependencies>
-        <dependency><groupId>com.jd.middleware</groupId><artifactId>racerpc-config-api</artifactId></dependency>
+        <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-config-api</artifactId></dependency>
         <dependency><groupId>com.ctrip.framework.apollo</groupId><artifactId>apollo-client</artifactId></dependency>
     </dependencies>
 </project>

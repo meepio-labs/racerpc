@@ -1,2 +1,2 @@
 org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
-  com.jd.middleware.rpc.spring.RpcAutoConfiguration
+  com.meepio.middleware.rpc.spring.RpcAutoConfiguration

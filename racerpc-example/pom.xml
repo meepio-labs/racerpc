@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
-    <parent><groupId>com.jd.middleware</groupId><artifactId>racerpc-parent</artifactId><version>1.0-SNAPSHOT</version></parent>
+    <parent><groupId>com.meepio.middleware</groupId><artifactId>racerpc-parent</artifactId><version>1.0-SNAPSHOT</version></parent>
     <artifactId>racerpc-example</artifactId>
     <name>RaceRPC Example</name>
     <dependencies>
-        <dependency><groupId>com.jd.middleware</groupId><artifactId>racerpc-spring-boot-starter</artifactId></dependency>
+        <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-spring-boot-starter</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
         <!-- Provider 的可选协议适配器 -->
-        <dependency><groupId>com.jd.middleware</groupId><artifactId>racerpc-transport-thrift</artifactId></dependency>
-        <dependency><groupId>com.jd.middleware</groupId><artifactId>racerpc-transport-grpc</artifactId></dependency>
-        <dependency><groupId>com.jd.middleware</groupId><artifactId>racerpc-governance-sentinel</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-transport-thrift</artifactId></dependency>
+        <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-transport-grpc</artifactId></dependency>
+        <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-governance-sentinel</artifactId><scope>test</scope></dependency>
     </dependencies>
 
     <profiles>
@@ -18,7 +18,7 @@
             <id>nacos-discovery-it</id>
             <dependencies>
                 <dependency>
-                    <groupId>com.jd.middleware</groupId><artifactId>racerpc-registry-nacos</artifactId>
+                    <groupId>com.meepio.middleware</groupId><artifactId>racerpc-registry-nacos</artifactId>
                     <scope>test</scope>
                 </dependency>
             </dependencies>

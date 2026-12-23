@@ -4,7 +4,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.jd.middleware</groupId>
+    <groupId>com.meepio.middleware</groupId>
     <artifactId>racerpc-bom</artifactId>
     <version>1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
@@ -32,84 +32,84 @@
         <dependencies>
             <!-- 内部模块 -->
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-protocol</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-java</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-transport-native</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-transport-grpc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-registry-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-registry-nacos</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-config-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-config-nacos</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-config-apollo</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-governance</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-codegen</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-codegen-maven-plugin</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-transport-thrift</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
             <dependency>
-                <groupId>com.jd.middleware</groupId>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-governance-sentinel</artifactId>
                 <version>${project.version}</version>
             </dependency>

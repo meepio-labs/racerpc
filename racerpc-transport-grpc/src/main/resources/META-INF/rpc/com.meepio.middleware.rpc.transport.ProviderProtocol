@@ -1,0 +1,1 @@
+grpc-standard=com.meepio.middleware.rpc.transport.grpc.StandardGrpcProtocol

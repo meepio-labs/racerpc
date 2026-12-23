@@ -30,7 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const serviceKey = "default/com.jd.middleware.rpc.example.api.EchoService:1.0.0"
+const serviceKey = "default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0"
 
 func main() {
 	duration := flag.Duration("duration", 5*time.Second, "压测时长；与 -requests 互斥，非 0 时按时长跑")

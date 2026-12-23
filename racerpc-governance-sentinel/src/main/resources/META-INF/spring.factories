@@ -1,1 +1,1 @@
-org.springframework.boot.autoconfigure.EnableAutoConfiguration=com.jd.middleware.rpc.governance.sentinel.SentinelProviderAutoConfiguration
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=com.meepio.middleware.rpc.governance.sentinel.SentinelProviderAutoConfiguration

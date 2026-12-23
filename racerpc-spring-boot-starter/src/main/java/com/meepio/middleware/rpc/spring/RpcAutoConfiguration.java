@@ -1,0 +1,224 @@
+package com.meepio.middleware.rpc.spring;
+
+import com.meepio.middleware.rpc.cluster.ClusterInvoker;
+import com.meepio.middleware.rpc.cluster.FailfastClusterInvoker;
+import com.meepio.middleware.rpc.cluster.FailoverClusterInvoker;
+import com.meepio.middleware.rpc.cluster.LoadBalance;
+import com.meepio.middleware.rpc.cluster.RandomLoadBalance;
+import com.meepio.middleware.rpc.core.ContextMapper;
+import com.meepio.middleware.rpc.core.DefaultContextMapper;
+import com.meepio.middleware.rpc.core.ReferFactory;
+import com.meepio.middleware.rpc.core.RegistryDiscovery;
+import com.meepio.middleware.rpc.core.RpcClient;
+import com.meepio.middleware.rpc.core.RpcServer;
+import com.meepio.middleware.rpc.core.UnaryAdmission;
+import com.meepio.middleware.rpc.core.UnaryCallPolicy;
+import com.meepio.middleware.rpc.governance.consumer.ConsumerGovernance;
+import com.meepio.middleware.rpc.governance.consumer.RpcFallback;
+import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ListableBeanFactory;
+import com.meepio.middleware.rpc.core.UnaryInterceptor;
+import java.util.stream.Collectors;
+import com.meepio.middleware.rpc.protocol.SerializeType;
+import com.meepio.middleware.rpc.extension.ExtensionLoader;
+import com.meepio.middleware.rpc.registry.Registry;
+import com.meepio.middleware.rpc.registry.RegistryFactory;
+import com.meepio.middleware.rpc.registry.RegistryConfig;
+import com.meepio.middleware.rpc.registry.StaticRegistry;
+import com.meepio.middleware.rpc.serialize.SerializerFactory;
+import com.meepio.middleware.rpc.transport.TransportFactory;
+import com.meepio.middleware.rpc.transport.TransportServer;
+import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
+import com.meepio.middleware.rpc.observation.MetricsProvider;
+import com.meepio.middleware.rpc.observation.PrometheusMetricsProvider;
+import io.prometheus.client.CollectorRegistry;
+import io.prometheus.client.exporter.HTTPServer;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import javax.annotation.PreDestroy;
+
+/**
+ * RPC 自动装配。装配核心 Bean 并启动服务端。
+ */
+@Configuration
+@EnableConfigurationProperties(RpcProperties.class)
+public class RpcAutoConfiguration {
+
+    private static final Logger log = LoggerFactory.getLogger(RpcAutoConfiguration.class);
+
+    @Autowired
+    private RpcProperties props;
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SerializerFactory serializerFactory() {
+        SerializerFactory sf = new SerializerFactory();
+        SerializeType t = parseSerializeType(props.getSerialize().getType());
+        if (t != null) {
+            sf.setDefaultType(t);
+        }
+        return sf;
+    }
+
+    private SerializeType parseSerializeType(String s) {
+        if (s == null || s.isEmpty()) return null;
+        try {
+            return SerializeType.valueOf(s.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            log.warn("unknown rpc.serialize.type={}, fallback to HESSIAN2", s);
+            return null;
+        }
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ContextMapper contextMapper() {
+        return new DefaultContextMapper();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public TransportFactory transportFactory() {
+        String type = props.getTransport().getType();
+        if ("native".equalsIgnoreCase(type) || type == null || type.isEmpty()) {
+            return new NativeTransportFactory(props.getTransport().getHeartbeatIntervalMillis(),
+                    props.getTransport().getHeartbeatTimeoutMillis());
+        }
+        TransportFactory factory = ExtensionLoader.get(TransportFactory.class).getExtension(type);
+        if (factory == null) throw new IllegalArgumentException("No transport adapter for rpc.transport.type=" + type);
+        return factory;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public Registry registry() {
+        RpcProperties.RegistryProps settings = props.getRegistry();
+        String type = settings.getType() == null ? "" : settings.getType().trim().toLowerCase(java.util.Locale.ROOT);
+        if (type.isEmpty() || "static".equals(type)) {
+            return new StaticRegistry();
+        }
+        RegistryFactory factory = ExtensionLoader.get(RegistryFactory.class).getExtension(type);
+        if (factory == null) {
+            throw new IllegalStateException("No RegistryFactory for rpc.registry.type=" + type
+                    + ". Add the matching registry adapter (for Nacos: racerpc-registry-nacos).");
+        }
+        String address = settings.getAddress();
+        if ("nacos".equals(type) && (address == null || address.trim().isEmpty())) {
+            throw new IllegalArgumentException("rpc.registry.address is required for Nacos");
+        }
+        RegistryConfig config = new RegistryConfig().setType(type).setAddress(address == null ? null : address.trim())
+                .setNamespace(settings.getNamespace()).setUsername(settings.getUsername())
+                .setPassword(settings.getPassword()).setExtra(settings.getExtra());
+        return factory.create(config);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LoadBalance loadBalance() {
+        return new RandomLoadBalance();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public RegistryDiscovery registryDiscovery(Registry registry) {
+        return new RegistryDiscovery(registry);
+    }
+
+    @Configuration
+    @ConditionalOnProperty(prefix = "rpc.metrics", name = "enabled", havingValue = "true")
+    public static class PrometheusConfiguration {
+        @Bean
+        @ConditionalOnMissingBean(MetricsProvider.class)
+        public PrometheusMetricsProvider rpcMetricsProvider() {
+            return new PrometheusMetricsProvider(new CollectorRegistry());
+        }
+
+        @Bean(destroyMethod = "close")
+        @org.springframework.boot.autoconfigure.condition.ConditionalOnBean(PrometheusMetricsProvider.class)
+        public HTTPServer rpcMetricsHttpServer(PrometheusMetricsProvider provider,
+                                               @Value("${rpc.metrics.port:9464}") int port) {
+            return provider.startHttpServer(port);
+        }
+    }
+
+    @Bean
+    public RpcClient rpcClient(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
+                               ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryInterceptor> interceptors) {
+        RpcClient client = new RpcClient(transportFactory, sf, cm, sf.getDefaultType());
+        client.setConnectionLimits(props.getGovernance().getClientMaxConnections(),
+                props.getGovernance().getClientMaxPendingPerConnection());
+        client.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
+        metrics.ifAvailable(client::setMetricsProvider);
+        return client;
+    }
+
+    @Bean
+    public RpcServer rpcServer(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
+                               ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryAdmission> admissions,
+                               ObjectProvider<UnaryInterceptor> interceptors) {
+        TransportServer server = props.getProvider().getListeners().isEmpty()
+                ? transportFactory.createServer(props.getTransport().getPort())
+                : new ProtocolListeners(props.getProvider().getListeners(), transportFactory);
+        RpcProperties.GovernanceProps governance = props.getGovernance();
+        RpcServer rpcServer = new RpcServer(server, sf, cm, props.getSerialize().getAllowedTypes(), governance.getQueueCapacity());
+        rpcServer.setMaxConnectionInflight(governance.getMaxConnectionInflight());
+        rpcServer.setMaxInflight(governance.getMaxInflight());
+        rpcServer.setHandlerTimeout(governance.getHandlerTimeoutMillis());
+        for (RpcProperties.ServiceLimit limit : governance.getServiceLimits()) limit.apply(rpcServer, null);
+        for (RpcProperties.MethodLimit limit : governance.getMethodLimits()) {
+            if (limit.getMethod() == null) throw new IllegalArgumentException("method-limits requires a method");
+            limit.apply(rpcServer, limit.getMethod());
+        }
+        rpcServer.setAdmissions(admissions.orderedStream().collect(Collectors.toList()));
+        rpcServer.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
+        metrics.ifAvailable(rpcServer::setMetricsProvider);
+        return rpcServer;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(UnaryCallPolicy.class)
+    public UnaryCallPolicy consumerCallPolicy(BeanFactory beans, ObjectProvider<MetricsProvider> metrics) {
+        return new ConsumerGovernance(props.getGovernance().getConsumerRules(), name -> {
+            if (!beans.containsBean(name) || !beans.isTypeMatch(name, RpcFallback.class)) {
+                throw new IllegalArgumentException("fallback-bean must name an RpcFallback bean: " + name);
+            }
+            return (method, args, cause) -> beans.getBean(name, RpcFallback.class).recover(method, args, cause);
+        }, metrics.getIfAvailable(MetricsRegistry::get));
+    }
+
+    @Bean
+    public ReferFactory referFactory(RegistryDiscovery discovery, RpcClient rpcClient, UnaryCallPolicy policy) {
+        return new ReferFactory(discovery, rpcClient, policy);
+    }
+
+    @Bean
+    public RpcServicePublisher rpcServicePublisher(RpcServer server, Registry registry, RpcProperties props, TransportFactory factory,
+                                                   ListableBeanFactory beans) {
+        return new RpcServicePublisher(server, registry, props, factory.type(), beans);
+    }
+
+    @Bean
+    public RpcServiceBeanPostProcessor rpcServiceBeanPostProcessor() {
+        return new RpcServiceBeanPostProcessor();
+    }
+
+    @Bean
+    public RpcReferencedBeanPostProcessor rpcReferencedBeanPostProcessor() {
+        return new RpcReferencedBeanPostProcessor();
+    }
+
+    @PreDestroy
+    public void destroy() {
+        log.info("rpc shutting down");
+    }
+}

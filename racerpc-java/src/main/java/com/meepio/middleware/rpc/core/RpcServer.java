@@ -1,0 +1,639 @@
+package com.meepio.middleware.rpc.core;
+
+import com.meepio.middleware.rpc.RpcErrorCode;
+import com.meepio.middleware.rpc.RpcException;
+import com.meepio.middleware.rpc.protocol.Frame;
+import com.meepio.middleware.rpc.protocol.FrameType;
+import com.meepio.middleware.rpc.protocol.ProtocolConstants;
+import com.meepio.middleware.rpc.protocol.InvocationContext;
+import com.meepio.middleware.rpc.serialize.Serializer;
+import com.meepio.middleware.rpc.serialize.SerializerFactory;
+import com.meepio.middleware.rpc.protocol.SerializeType;
+import com.meepio.middleware.rpc.transport.TransportServer;
+import com.meepio.middleware.rpc.observation.MetricsProvider;
+import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.lang.reflect.Method;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * RPC 服务端：接收 Frame → 反序列化 → 反射调用业务实现 → 回写响应。
+ * 协议无关：依赖 TransportServer 抽象。
+ */
+public class RpcServer {
+
+    private static final Logger log = LoggerFactory.getLogger(RpcServer.class);
+
+    private final TransportServer transportServer;
+    private final SerializerFactory serializerFactory;
+    private final ContextMapper contextMapper;
+    private final Set<SerializeType> allowedSerializeTypes;
+
+    private volatile MetricsProvider metrics = new SafeMetrics(MetricsRegistry.get());
+
+    /** 注入指标 Provider（默认走全局 MetricsRegistry）。 */
+    public void setMetricsProvider(MetricsProvider metrics) {
+        this.metrics = new SafeMetrics(metrics == null ? MetricsRegistry.get() : metrics);
+    }
+
+    /** serviceKey -> (methodName#paramDesc -> InvokerEntry) */
+    private final Map<String, Map<String, ServiceInvoker>> serviceMap = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final Map<String, Set<String>> serviceProtocols = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Restrict a service to the named inbound listeners, including direct-address calls. */
+    public void setServiceProtocols(String serviceKey, Set<String> protocols) {
+        if (protocols.isEmpty()) throw new IllegalArgumentException("No protocols for " + serviceKey);
+        serviceProtocols.put(serviceKey, Collections.unmodifiableSet(new java.util.HashSet<>(protocols)));
+    }
+
+    private boolean acceptsProtocol(String serviceKey, Frame frame) {
+        if (serviceKey == null) return false;
+        Set<String> allowed = serviceProtocols.get(serviceKey);
+        return allowed == null || allowed.contains(frame.getInboundProtocol());
+    }
+
+    // Only exported methods receive their own metric series.
+    private final Map<String, Integer> methodLimits = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Integer> serviceLimits = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> serviceTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> methodTimeouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Integer> serviceInflight = new HashMap<>(); // guarded by RpcServer
+    public static final int DEFAULT_CONNECTION_INFLIGHT = 1024;
+    private int maxConnectionInflight = DEFAULT_CONNECTION_INFLIGHT;
+    private final Map<Object, Integer> peerInflight = new java.util.IdentityHashMap<>();
+    private final Map<String, Integer> connections = new HashMap<>();
+
+    public void setMaxConnectionInflight(int max) {
+        if (max <= 0) throw new IllegalArgumentException("max-connection-inflight must be positive");
+        maxConnectionInflight = max;
+    }
+
+    private synchronized void connectionChange(String protocol, int delta) {
+        int current = connections.getOrDefault(protocol, 0) + delta;
+        connections.put(protocol, current);
+        metrics.setGauge("rpc_server_connections", current, Collections.singletonMap("protocol", protocol));
+    }
+
+    private final UnaryHooks hooks = new UnaryHooks();
+    private volatile List<UnaryAdmission> admissions = Collections.emptyList();
+
+    public void setAdmissions(List<UnaryAdmission> values) {
+        admissions = Collections.unmodifiableList(new java.util.ArrayList<>(values));
+    }
+
+    public void setInterceptors(List<UnaryInterceptor> values) { hooks.set(values); }
+
+    private boolean requiresRoute() {
+        return !methodLimits.isEmpty() || !serviceLimits.isEmpty() || !admissions.isEmpty()
+                || !methodTimeouts.isEmpty() || !serviceTimeouts.isEmpty();
+    }
+    private volatile Map<String, Map<String, MethodLoad>> exportedLoad = java.util.Collections.emptyMap();
+    private final MethodLoad unknownLoad = new MethodLoad("unknown", "unknown");
+    private static class MethodLoad {
+        final String service;
+        final String method;
+        final String key;
+        final Map<String, String> labels;
+        int admitted; // guarded by RpcServer
+        MethodLoad(String service, String method) {
+            this.service = service;
+            this.method = method;
+            key = service + "#" + method;
+            labels = java.util.Collections.unmodifiableMap(tags("service", service, "method", method));
+        }
+    }
+
+    /** serviceKey -> StreamService（流式服务） */
+    private final Map<String, StreamService<?, ?>> streamServiceMap = new HashMap<String, StreamService<?, ?>>();
+
+    public RpcServer(TransportServer transportServer, SerializerFactory serializerFactory,
+                     ContextMapper contextMapper) {
+        this(transportServer, serializerFactory, contextMapper, EnumSet.allOf(SerializeType.class));
+    }
+
+    public RpcServer(TransportServer transportServer, SerializerFactory serializerFactory,
+                     ContextMapper contextMapper, Set<SerializeType> allowedSerializeTypes) {
+        this(transportServer, serializerFactory, contextMapper, allowedSerializeTypes, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    public RpcServer(TransportServer transportServer, SerializerFactory serializerFactory,
+                     ContextMapper contextMapper, Set<SerializeType> allowedSerializeTypes, int queueCapacity) {
+        if (queueCapacity <= 0) throw new IllegalArgumentException("queueCapacity must be positive");
+        int workers = Math.max(4, Runtime.getRuntime().availableProcessors() * 2);
+        java.util.concurrent.atomic.AtomicInteger index = new java.util.concurrent.atomic.AtomicInteger();
+        businessExecutor = new java.util.concurrent.ThreadPoolExecutor(workers, workers, 0, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(queueCapacity), task -> {
+                    Thread thread = new Thread(task, "rpc-server-handle-" + index.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        if (allowedSerializeTypes == null || allowedSerializeTypes.isEmpty()) {
+            throw new IllegalArgumentException("rpc.serialize.allowed-types must contain at least one serialization type");
+        }
+        this.allowedSerializeTypes = EnumSet.copyOf(allowedSerializeTypes);
+        this.transportServer = transportServer;
+        transportServer.onConnectionChange(this::connectionChange);
+        this.serializerFactory = serializerFactory;
+        this.contextMapper = contextMapper;
+    }
+
+    /** 暴露服务 */
+    public synchronized void export(String serviceKey, Class<?> interfaceClass, Object implementation) {
+        Map<String, ServiceInvoker> methods = new HashMap<>(serviceMap.getOrDefault(serviceKey,
+                java.util.Collections.emptyMap()));
+        Map<String, MethodLoad> loads = new HashMap<>(exportedLoad.getOrDefault(serviceKey, java.util.Collections.emptyMap()));
+        for (Method m : interfaceClass.getMethods()) {
+            loads.computeIfAbsent(m.getName(), name -> new MethodLoad(serviceKey, name));
+            String key = m.getName() + "(" + joinTypes(m.getParameterTypes()) + ")";
+            methods.put(key, new ServiceInvoker(implementation, m));
+        }
+        serviceMap.put(serviceKey, methods);
+        Map<String, Map<String, MethodLoad>> routes = new HashMap<>(exportedLoad);
+        routes.put(serviceKey, loads);
+        exportedLoad = routes;
+        log.info("exported service: {}", serviceKey);
+    }
+
+    /** 暴露 server-streaming 服务 */
+    public synchronized void exportStream(String serviceKey, StreamService<?, ?> service) {
+        streamServiceMap.put(serviceKey, service);
+        log.info("exported stream service: {}", serviceKey);
+    }
+
+    /** 入站帧处理器：提交业务线程池执行 handleFrame。供过滤器放行时回调。 */
+    public Consumer<Frame> getFrameProcessor() {
+        return withAllowedSerializers(this::submit);
+    }
+
+    public void start(int port) {
+        start(port, null);
+    }
+
+    /**
+     * 启动服务端，可选注入入站帧过滤器（如限流）。
+     * filter 非 null 时，入站帧先经 filter 处理；filter 内部决定是否放行到业务线程池。
+     * filter 可通过 sendBackHook 回写拒绝响应。
+     */
+    public void start(int port, final Consumer<Frame> frameFilter) {
+        transportServer.bind(port, withAllowedSerializers(frameFilter == null ? this::submit : frameFilter));
+        log.info("rpc server started on port {}", transportServer.boundPort());
+    }
+
+    private Consumer<Frame> withAllowedSerializers(Consumer<Frame> next) {
+        return frame -> {
+            FrameType type = frame.getFrameType();
+            if ((type == FrameType.REQUEST || type == FrameType.STREAM_OPEN) && !allowedSerializeTypes.contains(frame.getSerializeType())) {
+                // Reply in the caller's format without decoding any of its request body.
+                reject(frame, type == FrameType.REQUEST ? methodLoad(frame.getAttachment(ProtocolConstants.ATTACH_SERVICE_KEY),
+                        frame.getAttachment(ProtocolConstants.ATTACH_METHOD_NAME)) : null, RpcErrorCode.SERIALIZE,
+                        System.nanoTime(), "provider does not accept " + frame.getSerializeType());
+                return;
+            }
+            next.accept(frame);
+        };
+    }
+
+    public static final int DEFAULT_QUEUE_CAPACITY = 1024;
+    private final java.util.concurrent.ThreadPoolExecutor businessExecutor;
+
+    private synchronized void observeQueue() {
+        metrics.setGauge("rpc_server_queue_depth", businessExecutor.getQueue().size(), null);
+    }
+
+    public com.meepio.middleware.rpc.transport.TransportServer getTransportServer() {
+        return transportServer;
+    }
+
+    private void submit(Frame frame) {
+        if (frame.getFrameType() != FrameType.REQUEST && frame.getFrameType() != FrameType.STREAM_OPEN) {
+            return;
+        }
+        long arrived = System.nanoTime();
+        MethodLoad method = null;
+        RpcRequest decoded = null;
+        if (frame.getFrameType() == FrameType.REQUEST) {
+            String service = frame.getAttachment(ProtocolConstants.ATTACH_SERVICE_KEY);
+            String name = frame.getAttachment(ProtocolConstants.ATTACH_METHOD_NAME);
+            method = methodLoad(service, name);
+            if (requiresRoute() && (service == null || name == null)) {
+                // Legacy frames only carry the route in the envelope. Decode once, before queueing.
+                RpcErrorCode rejection = globalRejection();
+                if (rejection != null) {
+                    reject(frame, method, rejection, arrived);
+                    return;
+                }
+                try {
+                    decoded = serializerFactory.get(frame.getSerializeType()).deserialize(frame.getBody(), RpcRequest.class);
+                    if (decoded == null) throw new IllegalArgumentException("empty request");
+                    method = methodLoad(decoded.getServiceKey(), decoded.getMethodName());
+                } catch (RuntimeException e) {
+                    reject(frame, method, RpcErrorCode.BAD_REQUEST, arrived, "invalid request envelope");
+                    return;
+                }
+            }
+        }
+        if (method != null && !admissions.isEmpty()) {
+            RpcErrorCode global = globalRejection();
+            if (global != null) {
+                reject(frame, method, global, arrived);
+                return;
+            }
+            if (method == unknownLoad) {
+                reject(frame, method, RpcErrorCode.BAD_REQUEST, arrived, "unknown admission route");
+                return;
+            }
+            try {
+                for (UnaryAdmission admission : admissions) {
+                    admission.check(method.service, method.method, frame.getInboundProtocol(),
+                            Collections.unmodifiableMap(frame.getAttachments()));
+                }
+            } catch (RpcException rejected) {
+                reject(frame, method, rejected.getCode(), arrived, rejected.getMessage());
+                return;
+            } catch (RuntimeException failed) {
+                log.warn("Unary admission failed", failed);
+                reject(frame, method, RpcErrorCode.UNKNOWN, arrived, "admission failed");
+                return;
+            }
+        }
+        dispatch(frame, method, decoded, arrived);
+    }
+
+    private void dispatch(Frame frame, MethodLoad method, RpcRequest decoded, long arrived) {
+        RpcErrorCode rejection = reserveSlot(method, frame.getInboundConnection());
+        if (rejection != null) {
+            reject(frame, method, rejection, arrived);
+            return;
+        }
+        long enqueued = System.nanoTime();
+        try {
+            businessExecutor.execute(() -> {
+                try {
+                    observeQueue();
+                    if (frame.getFrameType() == FrameType.STREAM_OPEN) {
+                        handleStreamOpen(frame);
+                    } else {
+                        metrics.recordHistogram("rpc_server_queue_wait_seconds", System.nanoTime() - enqueued,
+                                method.labels);
+                        handleUnaryWithTimeout(frame, method, decoded);
+                    }
+                } finally {
+                    releaseSlot(method, frame.getInboundConnection());
+                }
+            });
+            observeQueue();
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            releaseSlot(method, frame.getInboundConnection());
+            reject(frame, method, RpcErrorCode.LIMIT, arrived);
+        }
+    }
+
+    private void reject(Frame frame, MethodLoad method, RpcErrorCode code, long arrived) {
+        reject(frame, method, code, arrived, code == RpcErrorCode.LIMIT ? "server busy" : "provider draining");
+    }
+
+    private void reject(Frame frame, MethodLoad method, RpcErrorCode code, long arrived, String message) {
+        if (code == RpcErrorCode.LIMIT && method != null) {
+            metrics.incrementCounter("rpc_server_overload_rejections_total", method.labels);
+        }
+        sendError(frame, method, code, message);
+        if (method != null) {
+            metrics.incrementCounter("rpc_server_admission_rejections_total", tags("service", method.service,
+                    "method", method.method, "reason", code.name()));
+            metrics.recordHistogram("rpc_server_rejection_seconds", System.nanoTime() - arrived, method.labels);
+        }
+    }
+
+    private MethodLoad methodLoad(String service, String method) {
+        Map<String, MethodLoad> methods = exportedLoad.get(service);
+        return methods == null ? unknownLoad : methods.getOrDefault(method, unknownLoad);
+    }
+
+    private RpcErrorCode globalRejection() {
+        if (draining) return RpcErrorCode.NETWORK;
+        if (maxInflight > 0 && inFlight.get() >= maxInflight) return RpcErrorCode.LIMIT;
+        return null;
+    }
+
+    private synchronized RpcErrorCode reserveSlot(MethodLoad method, Object peer) {
+        RpcErrorCode rejection = globalRejection();
+        if (rejection != null) return rejection;
+        int peerCount = peerInflight.getOrDefault(peer, 0);
+        if (peer != null && peerCount >= maxConnectionInflight) return RpcErrorCode.LIMIT;
+        if (method != null && method != unknownLoad) {
+            int current = serviceInflight.getOrDefault(method.service, 0);
+            Integer serviceLimit = serviceLimits.get(method.service);
+            if (serviceLimit != null && current >= serviceLimit) return RpcErrorCode.LIMIT;
+            Integer limit = methodLimits.get(method.key);
+            if (limit != null && method.admitted >= limit) return RpcErrorCode.LIMIT;
+            updateServiceInflight(method, current + 1);
+        }
+        if (peer != null) peerInflight.put(peer, peerCount + 1);
+        metrics.setGauge("rpc_server_inflight", inFlight.incrementAndGet(), null);
+        if (method != null) metrics.setGauge("rpc_server_method_inflight", ++method.admitted, method.labels);
+        return null;
+    }
+
+    private void updateServiceInflight(MethodLoad method, int count) {
+        serviceInflight.put(method.service, count);
+        metrics.setGauge("rpc_server_service_inflight", count, Collections.singletonMap("service", method.service));
+    }
+
+    private synchronized void releaseSlot(MethodLoad method, Object peer) {
+        if (peer != null) {
+            int remaining = peerInflight.get(peer) - 1;
+            if (remaining == 0) peerInflight.remove(peer);
+            else peerInflight.put(peer, remaining);
+        }
+        if (method != null && method != unknownLoad) {
+            updateServiceInflight(method, serviceInflight.get(method.service) - 1);
+        }
+        metrics.setGauge("rpc_server_inflight", inFlight.decrementAndGet(), null);
+        if (method != null) metrics.setGauge("rpc_server_method_inflight", --method.admitted, method.labels);
+    }
+
+    private void handleUnaryWithTimeout(Frame frame, MethodLoad admitted, RpcRequest decoded) {
+        CompletableFuture<Object> outcome = new CompletableFuture<>();
+        long timeout = methodTimeouts.getOrDefault(admitted.key,
+                serviceTimeouts.getOrDefault(admitted.service, handlerTimeoutMs));
+        FutureTask<Void> handler = new FutureTask<>(() -> {
+            handleUnary(frame, outcome, admitted, decoded);
+            return null;
+        });
+        ScheduledFuture<?> timer = timeout > 0 ? RpcTimers.SERVER.schedule(() -> {
+            if (outcome.completeExceptionally(new RpcException(RpcErrorCode.TIMEOUT, "handler timeout"))) {
+                handler.cancel(true);
+                sendError(frame, admitted, RpcErrorCode.TIMEOUT, "handler timeout after " + timeout + "ms");
+            }
+        }, timeout, TimeUnit.MILLISECONDS) : null;
+        try {
+            handler.run();
+        } finally {
+            if (timer != null) timer.cancel(false);
+        }
+    }
+
+    private void handleUnary(Frame frame, CompletableFuture<Object> outcome, MethodLoad admitted, RpcRequest decoded) {
+        long start = System.nanoTime();
+        MethodLoad route = unknownLoad;
+        String result = "success";
+        try {
+            requestsReceived.incrementAndGet();
+            InvocationContext.current(contextMapper.fromAttachments(frame.getAttachments()));
+            Serializer serializer = serializerFactory.get(frame.getSerializeType());
+            RpcRequest request = decoded != null ? decoded : serializer.deserialize(frame.getBody(), RpcRequest.class);
+            route = methodLoad(request.getServiceKey(), request.getMethodName());
+            if (requiresRoute() && route != admitted) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST, "request route differs from admission route");
+            }
+            if (!acceptsProtocol(request.getServiceKey(), frame)) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST, "service is not exposed on " + frame.getInboundProtocol());
+            }
+            ServiceInvoker invoker = lookup(request);
+            if (invoker == null) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST, "no method " + request.getMethodName() + " on " + request.getServiceKey());
+            }
+            if (hooks.enabled()) {
+                hooks.begin(UnaryInterceptor.Stage.PROVIDER, route.service, route.method, frame.getInboundProtocol(),
+                        frame.getAttachments(), request.getArguments(), outcome);
+            }
+            if (outcome.isDone()) { result = "error"; return; }
+            Object value = invoker.invoke(request.getArguments());
+            byte[] body = serializer.serialize(RpcResponse.success(value));
+            ProtocolConstants.checkBodyLength(body.length);
+            if (outcome.complete(value)) {
+                recordServerOutcome(route, "success");
+                write(frame.response(FrameType.RESPONSE).setBody(body));
+            } else {
+                result = "error";
+            }
+        } catch (Throwable t) {
+            result = "error";
+            log.error("handle request failed, reqId={}", frame.getRequestId(), t);
+            if (outcome.completeExceptionally(t)) {
+                sendError(frame, route, RpcErrorCode.fromWire(UnaryHooks.outcome(t)), t.getMessage());
+            }
+        } finally {
+            InvocationContext.clear();
+            metrics.incrementCounter("rpc_server_requests_total",
+                    tags("service", route.labels.get("service"), "method", route.labels.get("method"), "result", result));
+            metrics.recordHistogram("rpc_server_duration_seconds", System.nanoTime() - start, route.labels);
+        }
+    }
+
+    private void recordServerOutcome(MethodLoad method, String outcome) {
+        metrics.incrementCounter("rpc_server_outcomes_total",
+                tags("service", method.service, "method", method.method, "outcome", outcome));
+    }
+
+    private void sendError(Frame frame, MethodLoad route, RpcErrorCode code, String message) {
+        if (frame.getFrameType() == FrameType.STREAM_OPEN) {
+            write(StreamSender.resetFrame(frame, code, message));
+            return;
+        }
+        Serializer serializer = serializerFactory.get(frame.getSerializeType());
+        if (message != null && message.length() > ProtocolConstants.MAX_BODY_LENGTH) {
+            message = "error message exceeds RACE body limit";
+        }
+        recordServerOutcome(route, code.name());
+        byte[] body = serializer.serialize(RpcResponse.error(code.name(), message));
+        if (body.length > ProtocolConstants.MAX_BODY_LENGTH) {
+            body = serializer.serialize(RpcResponse.error(code.name(), "error message exceeds RACE body limit"));
+        }
+        write(frame.response(FrameType.RESPONSE).setBody(body));
+    }
+
+    private static Map<String, String> tags(String... kv) {
+        Map<String, String> m = new LinkedHashMap<String, String>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void handleStreamOpen(Frame frame) {
+        requestsReceived.incrementAndGet();
+        int streamId = frame.getStreamId();
+        try {
+            InvocationContext ctx = contextMapper.fromAttachments(frame.getAttachments());
+            InvocationContext.current(ctx);
+            SerializeType st = frame.getSerializeType();
+            com.meepio.middleware.rpc.serialize.Serializer serializer = serializerFactory.get(st);
+            RpcRequest req = serializer.deserialize(frame.getBody(), RpcRequest.class);
+
+            if (!acceptsProtocol(req.getServiceKey(), frame)) {
+                sendError(frame, null, RpcErrorCode.BAD_REQUEST, "service is not exposed on " + frame.getInboundProtocol());
+                return;
+            }
+            StreamService service = streamServiceMap.get(req.getServiceKey());
+            if (service == null) {
+                StreamSender sender = new StreamSender(frame, this::write, serializer);
+                sender.error(new RpcException(RpcErrorCode.BAD_REQUEST,
+                        "no stream service " + req.getServiceKey()));
+                return;
+            }
+            StreamSender sender = new StreamSender(frame, this::write, serializer);
+            Object arg = (req.getArguments() != null && req.getArguments().length > 0)
+                    ? req.getArguments()[0] : null;
+            try {
+                service.handle(arg, sender);
+            } catch (Exception e) {
+                sender.error(e);
+            }
+        } catch (Throwable t) {
+            log.error("handle stream open failed, streamId={}", streamId, t);
+        } finally {
+            InvocationContext.clear();
+        }
+    }
+
+    private void write(Frame resp) {
+        responsesSent.incrementAndGet();
+        // 服务端回写通过 transportServer 的回送通道（由实现层注入）
+        Consumer<Frame> writer = sendBackHook != null ? sendBackHook : resp.getReplyWriter();
+        if (writer != null) {
+            try {
+                writer.accept(resp);
+            } catch (Exception e) {
+                responsesSendFailed.incrementAndGet();
+                log.warn("sendBack failed for reqId={}", resp.getRequestId(), e);
+            }
+        }
+    }
+
+    // 诊断计数
+    private final java.util.concurrent.atomic.AtomicInteger requestsReceived = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger responsesSent = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger responsesSendFailed = new java.util.concurrent.atomic.AtomicInteger();
+    /** 在途请求计数：优雅下线时等待其归零 */
+    private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    /** 是否已进入优雅下线（摘流）状态：摘流后拒绝新请求 */
+    private volatile boolean draining = false;
+    /** 背压：inflight 并发上限（批次 6⑨，对齐 Go/Python 默认 1024）。<=0 表示不限。
+     *  溢出时新请求回写 "LIMIT: server busy"。 */
+    public static final int DEFAULT_MAX_INFLIGHT = 1024;
+    private volatile int maxInflight = DEFAULT_MAX_INFLIGHT;
+    /** server 侧 handler 超时（毫秒，批次 6⑨，对齐 Go/Python 默认 10s）。
+     *  超时回写 "TIMEOUT: handler timeout after Xms"，handler 线程仍跑完（无法强杀），
+     *  inflight 在 handler 真正结束时释放（孤儿线程对背压可见）。<=0 不限。 */
+    public static final long DEFAULT_HANDLER_TIMEOUT_MS = 10_000L;
+    private volatile long handlerTimeoutMs = DEFAULT_HANDLER_TIMEOUT_MS;
+
+    public int getRequestsReceived() { return requestsReceived.get(); }
+    public int getResponsesSent() { return responsesSent.get(); }
+    public int getResponsesSendFailed() { return responsesSendFailed.get(); }
+    public int getInFlight() { return inFlight.get(); }
+    public boolean isDraining() { return draining; }
+    public int getMaxInflight() { return maxInflight; }
+
+    /** Stop accepting traffic and let already queued business tasks finish. */
+    public void shutdownGracefully() {
+        markDraining();
+        try { transportServer.shutdownGracefully(); }
+        finally { businessExecutor.shutdown(); }
+    }
+
+    /** 设置 Provider 端 inflight 并发上限（<=0 不限）。溢出回 LIMIT: server busy。须在 start 前调用。 */
+    public void setMaxInflight(int n) { this.maxInflight = n; }
+
+    /** 启动前设置单实例 unary 方法的并发上限。相同服务下的同名重载共享配额。 */
+    public void setMethodMaxInflight(String serviceKey, String methodName, int max) {
+        if (serviceKey == null || serviceKey.trim().isEmpty() || methodName == null
+                || methodName.trim().isEmpty() || methodName.contains("#") || max <= 0) {
+            throw new IllegalArgumentException("method limit requires a service key, method name and positive max-inflight");
+        }
+        methodLimits.put(serviceKey + "#" + methodName, max);
+    }
+
+    public void setServiceMaxInflight(String service, int max) {
+        if (service == null || service.trim().isEmpty() || max <= 0) {
+            throw new IllegalArgumentException("service limit requires a service key and positive max-inflight");
+        }
+        serviceLimits.put(service, max);
+    }
+
+    /** Null method sets the service default. Zero explicitly disables that handler timeout. */
+    public void setHandlerTimeout(String service, String method, long millis) {
+        if (service == null || service.trim().isEmpty() || millis < 0 ||
+                (method != null && (method.trim().isEmpty() || method.contains("#")))) {
+            throw new IllegalArgumentException("invalid handler timeout rule");
+        }
+        if (method == null) serviceTimeouts.put(service, millis);
+        else methodTimeouts.put(service + "#" + method, millis);
+    }
+
+    /** 设置 server 侧 handler 超时（毫秒，<=0 不限）。须在 start 前调用。 */
+    public void setHandlerTimeout(long ms) { this.handlerTimeoutMs = ms; }
+    /** 标记进入摘流状态，在入队前拒绝新请求 */
+    public synchronized void markDraining() { this.draining = true; }
+
+    private volatile Consumer<Frame> sendBackHook;
+
+    /** 由 TransportServer 实现注入回送通道 */
+    public void setSendBackHook(Consumer<Frame> hook) {
+        this.sendBackHook = hook;
+    }
+
+    private ServiceInvoker lookup(RpcRequest request) {
+        Map<String, ServiceInvoker> methods = serviceMap.get(request.getServiceKey());
+        if (methods == null) {
+            return null;
+        }
+        // 简化：按方法名匹配第一个（生产应按参数类型精确匹配）
+        for (Map.Entry<String, ServiceInvoker> e : methods.entrySet()) {
+            if (e.getKey().startsWith(request.getMethodName() + "(")) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static String joinTypes(Class<?>[] types) {
+        if (types == null || types.length == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(types[i].getName());
+        }
+        return sb.toString();
+    }
+
+    private static class ServiceInvoker {
+        final Object target;
+        final Method method;
+
+        ServiceInvoker(Object target, Method method) {
+            this.target = target;
+            this.method = method;
+        }
+
+        Object invoke(Object[] args) throws Exception {
+            try {
+                return method.invoke(target, args);
+            } catch (java.lang.reflect.InvocationTargetException ite) {
+                Throwable cause = ite.getCause();
+                if (cause instanceof Exception) {
+                    throw (Exception) cause;
+                }
+                throw ite;
+            }
+        }
+    }
+}

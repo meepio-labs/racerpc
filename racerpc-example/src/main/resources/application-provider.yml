@@ -18,4 +18,4 @@ spring:
 
 logging:
   level:
-    com.jd.middleware.rpc.transport.nativec: DEBUG
+    com.meepio.middleware.rpc.transport.nativec: DEBUG
