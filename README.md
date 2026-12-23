@@ -64,7 +64,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | --- | --- | --- |
 | [Java](racerpc-java) | Maven 坐标 `com.meepio.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.meepio.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
 | [Go](racerpc-go) | 模块路径为 `github.com/meepio-labs/racerpc/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译；Provider 可绑定 Registry，启动成功后注册，停机摘流后注销。 |
-| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry` | 支持地址直连、unary 和流式调用、断线重连，以及基于 Static 注册中心的集群调用。 |
+| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry`、`callWithGovernance`、`TokenBucketRateLimiter` | 支持地址直连、unary 和流式调用、断线重连，以及基于 Static 注册中心的集群调用。`callTimeoutMs` 控制单次调用的等待上限。`callWithGovernance` 提供超时、重试和滑动窗口熔断，令牌桶可接到 `Server.setRateLimiter`。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配；Provider 启动成功后注册，停机摘流后注销。 |
 
 Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
@@ -93,6 +93,8 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 | Consumer 超时与重试 | Java 客户端限制连接总数（默认 256）和每条连接的待响应数（默认 1024）。Java 代理默认 `failfast`，重试次数为 0。启用 `failover` 并配置重试次数后，仅标记 `@RpcIdempotent` 的方法会在 `NETWORK` 或 `TIMEOUT` 时重试。 |
 | Consumer 熔断与降级 | Java 同步代理可通过 `rpc.governance.consumer-rules` 为接口或方法配置滑动窗口熔断。达到错误率门槛后在本地短路，冷却后放行一次探测。可用 `fallback-bean` 绑定业务实现的 `RpcFallback`，例如查询超时时返回缓存。熔断统计使用重试结束后的远端结果。 |
 | 自定义策略 | `UnaryAdmission` 在服务端入队前检查请求。`UnaryInterceptor` 可观察业务执行、客户端逻辑调用及单次尝试的结果与耗时。`UnaryCallPolicy` 可定制代理调用策略。Spring 项目可直接提供相应类型的 Bean。 |
+
+Node.js SDK 的 `callWithGovernance` 在 `Client.call` 外提供 `timeoutMs`、`retries`、`retryIntervalMs` 和 `circuitBreaker`。熔断和令牌桶状态按进程维护，业务可用服务键或接口与方法组合作为隔离键。重试由调用方显式开启，非幂等接口应保持 `retries` 为 0。
 
 例如，查询和导出共用一个 Provider 时，可以给导出方法设两个名额。已接纳的导出在排队和执行期间都占用配额，第三个并发导出可立即收到 `LIMIT`，查询仍可申请剩余的实例名额。
 

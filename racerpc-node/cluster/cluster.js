@@ -16,6 +16,7 @@ class ClusterClient {
       reconnectMaxMs: options.reconnectMaxMs,
       heartbeatIntervalMs: options.heartbeatIntervalMs,
       heartbeatTimeoutMs: options.heartbeatTimeoutMs,
+      callTimeoutMs: options.callTimeoutMs,
       tls: options.tls,
       logger: options.logger,
     };

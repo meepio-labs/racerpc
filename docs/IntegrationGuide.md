@@ -326,6 +326,48 @@ RpcFallback cachedOrder(OrderCache cache) {
 
 例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。
 
+### Node.js Consumer 超时、重试与熔断
+
+Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，用作失败后的重试截止时间，`retries` 默认 0，`retryIntervalMs` 默认 0，熔断器通过 `circuitBreaker` 传入。
+
+```javascript
+const {
+  Client,
+  CallOptions,
+  SlidingWindowCircuitBreaker,
+  TokenBucketRateLimiter,
+  callWithGovernance,
+} = require('racerpc-node');
+
+const serviceKey = 'default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0';
+const client = new Client(['127.0.0.1', 18889], { callTimeoutMs: 3000 });
+const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 5, 20);
+
+const response = await callWithGovernance(
+  client,
+  serviceKey,
+  serviceKey,
+  'echo',
+  [EchoReq.create({ message: 'hello' })],
+  EchoResp,
+  new CallOptions({
+    timeoutMs: 3000,
+    retries: 2,
+    retryIntervalMs: 50,
+    circuitBreaker: breaker,
+  }),
+);
+```
+
+`SlidingWindowCircuitBreaker(errorRateThreshold, windowSize, cooldown, minRequests)` 的窗口和冷却时间单位是秒。冷却后只放行一个探测请求，探测成功恢复 `CLOSED`，失败重新进入 `OPEN`。熔断状态键和重试计数都由调用方划分，建议把服务键、接口或方法编码进同一个键。治理包装会重试 `call` 返回的所有失败，非幂等接口应保持 `retries` 为 0。
+
+Provider 端可以用令牌桶控制服务键的进入速率。`Server.setRateLimiter(fn)` 在业务处理前调用，函数返回 `false` 时 RACE 调用收到 `LIMIT`。
+
+```javascript
+const limiter = new TokenBucketRateLimiter(1000, 500);
+server.setRateLimiter((serviceKey) => limiter.tryAcquire(serviceKey));
+```
+
 ## 4.1 从 .proto 生成框架接入代码（批次 4）
 
 业务侧用 protobuf-maven-plugin 或 protoc 编译 `.proto` 出消息类，再用本框架插件出框架 Stub/Skeleton。两段解耦，互不冲突。
