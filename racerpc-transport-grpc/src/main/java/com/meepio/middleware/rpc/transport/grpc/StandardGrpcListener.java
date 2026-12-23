@@ -14,6 +14,7 @@ import io.grpc.protobuf.ProtoUtils;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.stub.ServerCalls;
 import io.grpc.stub.StreamObserver;
 import io.grpc.util.MutableHandlerRegistry;
@@ -33,7 +34,16 @@ final class StandardGrpcListener implements ProviderProtocol.Listener {
     private final Set<String> names = new HashSet<>();
     private final AtomicLong ids = new AtomicLong();
     private volatile Consumer<Frame> processor;
+    private final SslContext sslContext;
     private Server server;
+
+    StandardGrpcListener() {
+        this(null);
+    }
+
+    StandardGrpcListener(SslContext sslContext) {
+        this.sslContext = sslContext;
+    }
 
     @Override
     public synchronized boolean export(String key, Class<?> api, Object implementation) {
@@ -170,8 +180,13 @@ final class StandardGrpcListener implements ProviderProtocol.Listener {
     public void bind(int port, Consumer<Frame> processor) {
         this.processor = processor;
         try {
-            server = NettyServerBuilder.forPort(port).addTransportFilter(connections).intercept(connections).fallbackHandlerRegistry(handlers)
-                    .maxInboundMessageSize(ProtocolConstants.MAX_BODY_LENGTH).build().start();
+            NettyServerBuilder builder = NettyServerBuilder.forPort(port).addTransportFilter(connections)
+                    .intercept(connections).fallbackHandlerRegistry(handlers)
+                    .maxInboundMessageSize(ProtocolConstants.MAX_BODY_LENGTH);
+            if (sslContext != null) {
+                builder.sslContext(sslContext);
+            }
+            server = builder.build().start();
         } catch (IOException e) {
             throw new IllegalStateException("Cannot bind standard gRPC on port " + port, e);
         }

@@ -17,6 +17,7 @@ import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NegotiationType;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,13 +51,20 @@ public class GrpcTransport implements Transport {
             new GrpcFrameService.ByteArrayMarshaller();
 
     public GrpcTransport(InstanceInfo instance) {
+        this(instance, null);
+    }
+
+    public GrpcTransport(InstanceInfo instance, SslContext sslContext) {
         this.instance = instance;
         this.adapter = new GrpcFrameAdapter();
-        this.channel = NettyChannelBuilder.forAddress(instance.getHost(), instance.getPort())
-                .negotiationType(NegotiationType.PLAINTEXT)
-                .maxInboundMessageSize(64 * 1024 * 1024)
-                .usePlaintext()
-                .build();
+        NettyChannelBuilder builder = NettyChannelBuilder.forAddress(instance.getHost(), instance.getPort())
+                .maxInboundMessageSize(64 * 1024 * 1024);
+        if (sslContext != null) {
+            builder.negotiationType(NegotiationType.TLS).sslContext(sslContext);
+        } else {
+            builder.negotiationType(NegotiationType.PLAINTEXT).usePlaintext();
+        }
+        this.channel = builder.build();
     }
 
     public ManagedChannel getChannel() {

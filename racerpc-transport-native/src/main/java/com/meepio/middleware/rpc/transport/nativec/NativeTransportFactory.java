@@ -4,6 +4,7 @@ import com.meepio.middleware.rpc.registry.InstanceInfo;
 import com.meepio.middleware.rpc.transport.Transport;
 import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.transport.TransportServer;
+import com.meepio.middleware.rpc.transport.TlsSettings;
 import io.netty.handler.ssl.SslContext;
 
 import javax.net.ssl.SSLException;
@@ -22,11 +23,15 @@ public class NativeTransportFactory implements TransportFactory {
     private final SslContext clientSsl;
 
     public NativeTransportFactory() {
-        this(DEFAULT_HEARTBEAT_INTERVAL_MILLIS, DEFAULT_HEARTBEAT_TIMEOUT_MILLIS, null);
+        this(DEFAULT_HEARTBEAT_INTERVAL_MILLIS, DEFAULT_HEARTBEAT_TIMEOUT_MILLIS, (NativeTlsConfig) null);
     }
 
     public NativeTransportFactory(long intervalMillis, long timeoutMillis) {
-        this(intervalMillis, timeoutMillis, null);
+        this(intervalMillis, timeoutMillis, (NativeTlsConfig) null);
+    }
+
+    public NativeTransportFactory(long intervalMillis, long timeoutMillis, TlsSettings tls) {
+        this(intervalMillis, timeoutMillis, NativeTlsConfig.from(tls));
     }
 
     public NativeTransportFactory(long intervalMillis, long timeoutMillis, NativeTlsConfig tls) {
@@ -70,6 +75,14 @@ public class NativeTransportFactory implements TransportFactory {
             throw new IllegalStateException("RACE TLS is enabled but rpc.transport.tls.cert-chain/private-key are missing");
         }
         return new NativeTransportServer(serverSsl);
+    }
+
+    @Override
+    public TransportFactory withTls(TlsSettings tls) {
+        if (tls == null || !tls.isEnabled()) {
+            return this;
+        }
+        return new NativeTransportFactory(intervalMillis, timeoutMillis, NativeTlsConfig.from(tls));
     }
 
     @Override

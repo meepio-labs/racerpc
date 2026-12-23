@@ -41,7 +41,8 @@ final class GrpcConnections extends ServerTransportFilter implements ServerInter
 
     @Override
     public void transportTerminated(Attributes attributes) {
-        if (attributes.get(PEER) != null) {
+        // TLS 握手失败时 transportReady 尚未执行，attributes 可能为 null 或不含 PEER，此时没有占用配额。
+        if (attributes != null && attributes.get(PEER) != null) {
             active.decrementAndGet();
             observer.accept(protocol, -1);
         }

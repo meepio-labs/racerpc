@@ -14,4 +14,14 @@ public interface TransportFactory {
     TransportServer createServer(int port);
 
     String type();   // native | grpc
+
+    /**
+     * 返回应用了 TLS 配置的同等工厂。适配器不支持 TLS 时直接拒绝启动，避免静默降级成明文。
+     */
+    default TransportFactory withTls(TlsSettings tls) {
+        if (tls != null && tls.isEnabled()) {
+            throw new IllegalArgumentException(type() + " transport does not support TLS");
+        }
+        return this;
+    }
 }

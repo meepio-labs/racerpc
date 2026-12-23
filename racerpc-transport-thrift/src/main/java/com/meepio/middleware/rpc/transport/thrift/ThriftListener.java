@@ -14,6 +14,7 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
+import io.netty.handler.ssl.SslContext;
 import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,6 +29,15 @@ final class ThriftListener implements ProviderProtocol.Listener {
     private Channel listener;
     private volatile int maxConnections = DEFAULT_MAX_CONNECTIONS;
     private final AtomicInteger activeConnections = new AtomicInteger();
+    private final SslContext sslContext;
+
+    ThriftListener() {
+        this(null);
+    }
+
+    ThriftListener(SslContext sslContext) {
+        this.sslContext = sslContext;
+    }
 
     @Override
     public boolean export(String key, Class<?> api, Object implementation) {
@@ -65,6 +75,9 @@ final class ThriftListener implements ProviderProtocol.Listener {
                                 activeConnections.decrementAndGet();
                                 connections.accept("thrift", -1);
                             });
+                            if (sslContext != null) {
+                                channel.pipeline().addLast(sslContext.newHandler(channel.alloc()));
+                            }
                             channel.pipeline().addLast(new LengthFieldBasedFrameDecoder(
                                     ProtocolConstants.MAX_BODY_LENGTH + 4, 0, 4, 0, 4));
                             channel.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {
