@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -36,6 +37,13 @@ type BidiReceiver struct {
 	recvCh   chan proto.Message
 	closed   chan struct{}
 	once     sync.Once
+	// sender 用于入站队列溢出时回 STREAM_RST。由 runBidiStream 在投递任何
+	// STREAM_DATA 之前赋值，读循环只读取，不需要额外同步。
+	sender *StreamSender
+	// failure 记录队列溢出等框架侧终止原因，Recv 在排空已缓存消息后返回它，
+	// 业务据此停止读取而不是把溢出当成正常 CloseSend。
+	failMu  sync.Mutex
+	failure error
 }
 
 // Recv 取一条 client 推送。client CloseSend（STREAM_CLOSE）后返回 nil, io.EOF。
@@ -49,9 +57,29 @@ func (r *BidiReceiver) Recv() (proto.Message, error) {
 		case msg := <-r.recvCh:
 			return msg, nil
 		default:
+			if err := r.failureError(); err != nil {
+				return nil, err
+			}
 			return nil, io.EOF
 		}
 	}
+}
+
+// failureError 返回框架侧终止原因（如入站队列溢出）。nil 表示正常结束。
+func (r *BidiReceiver) failureError() error {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	return r.failure
+}
+
+// fail 记录终止原因并关闭接收侧，让阻塞中的 Recv 尽快返回。
+func (r *BidiReceiver) fail(err error) {
+	r.failMu.Lock()
+	if r.failure == nil {
+		r.failure = err
+	}
+	r.failMu.Unlock()
+	r.once.Do(func() { close(r.closed) })
 }
 
 // RegisterBidiStream 注册 bidi/client-streaming 服务。
@@ -65,11 +93,14 @@ func (s *Server) RegisterBidiStream(serviceKey, methodName string, h BidiStreamH
 // 这样紧随 STREAM_OPEN 到达的 STREAM_DATA 不会因为会话尚未建立而丢失。
 func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	parsed *wire.ParsedRequest, h BidiStreamHandler, principal string, releaseStream func()) {
+	s.mu.RLock()
+	queueSize := s.bidiRecvQueue
+	s.mu.RUnlock()
 	recv := &BidiReceiver{
 		conn:     conn,
 		streamID: f.StreamID,
 		newMsg:   h.NewClientMessage,
-		recvCh:   make(chan proto.Message, 16),
+		recvCh:   make(chan proto.Message, queueSize),
 		closed:   make(chan struct{}),
 	}
 	// 注册 stream ctx 供后续 STREAM_DATA 投递
@@ -81,11 +112,19 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	s.mu.Unlock()
 
 	sender := s.newStreamSender(conn, cs, f)
+	recv.sender = sender
+	// 与 server-streaming 一致登记会话：客户端 STREAM_RST 能取消 ctx 并让 sender
+	// 停止推送，避免业务 handler 在 Recv 或推送循环里长期占用 inflight。
+	handlerCtx, cancel := context.WithCancel(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal))
+	session := &streamSession{cancel: cancel}
+	sender.session = session
+	cs.registerStream(f.StreamID, session)
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
 	// 清理在 goroutine 结束时执行，保证 Handle 期间 bidiStreams 可用
-	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)
 	go func() {
 		defer func() {
+			cs.unregisterStream(f.StreamID, session)
+			cancel()
 			s.mu.Lock()
 			delete(s.bidiStreams, f.StreamID)
 			s.mu.Unlock()
@@ -122,8 +161,19 @@ func (s *Server) deliverBidiData(conn net.Conn, f *frame.Frame) {
 		return
 	}
 	select {
-	case recv.recvCh <- msg:
 	case <-recv.closed:
+		return
+	default:
+	}
+	select {
+	case recv.recvCh <- msg:
+	default:
+		// 业务迟迟不 Recv 时不能阻塞读循环，否则同连接上的 unary、心跳和其他流
+		// 都会被这一个慢流拖住。队列满即回 LIMIT 并终止该流。
+		err := errors.New("LIMIT: bidi receive queue full")
+		recv.fail(err)
+		// 写 RST 放后台：读循环不能等连接写锁，也不必等待写超时。
+		go func() { _ = recv.sender.Error(err) }()
 	}
 }
 
@@ -136,4 +186,16 @@ func (s *Server) closeBidiRecv(f *frame.Frame) {
 		return
 	}
 	recv.once.Do(func() { close(recv.closed) })
+}
+
+// cancelBidiRecv 处理 client STREAM_RST：让阻塞中的 Recv 立即返回取消原因，
+// 业务 handler 不必等到下一次推送失败才退出。
+func (s *Server) cancelBidiRecv(f *frame.Frame) {
+	s.mu.RLock()
+	recv, ok := s.bidiStreams[f.StreamID]
+	s.mu.RUnlock()
+	if !ok {
+		return
+	}
+	recv.fail(ErrStreamCancelled)
 }

@@ -57,6 +57,9 @@ var defaultHandlerTimeout = 10 * time.Second
 // 避免一条慢流永久占住连接写锁和其他请求的回写。
 const defaultWriteTimeout = 10 * time.Second
 
+// defaultBidiRecvQueueSize 单个双向流入站队列默认上限，与 Java BidiStream 的 64 条对齐。
+const defaultBidiRecvQueueSize = 64
+
 // Server 监听 TCP，按 serviceKey#methodName 路由到注册的 Handler。
 type Server struct {
 	addr           string
@@ -67,8 +70,11 @@ type Server struct {
 	streamHandlers map[string]StreamHandler
 	bidiHandlers   map[string]BidiStreamHandler
 	bidiStreams    map[int32]*BidiReceiver
-	rateLimiter    RateLimiter
-	rateLimitKey   RateLimitKeyResolver
+	// bidiRecvQueue 单个双向流入站队列上限（条）。业务不 Recv 时队列满即回 LIMIT，
+	// 避免阻塞连接读循环或无限占用内存。
+	bidiRecvQueue int
+	rateLimiter   RateLimiter
+	rateLimitKey  RateLimitKeyResolver
 	// 背压：inflight 上限保护。maxInflight<=0 表示不限；inflightSem 为带缓冲 channel 作 semaphore。
 	maxInflight int
 	inflightSem chan struct{}
@@ -128,6 +134,7 @@ func New(addr string) *Server {
 		bidiStreams:    map[int32]*BidiReceiver{},
 		handlerTimeout: defaultHandlerTimeout,
 		writeTimeout:   defaultWriteTimeout,
+		bidiRecvQueue:  defaultBidiRecvQueueSize,
 		maxConnections: defaultMaxConnections,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
@@ -210,6 +217,18 @@ func (s *Server) SetMaxInflight(n int) {
 	if n > 0 {
 		s.inflightSem = make(chan struct{}, n)
 	}
+}
+
+// SetBidiRecvQueueSize 设置单个双向流入站队列的消息条数上限，必须在 Start 前调用。
+// 业务不 Recv 导致队列满时，该流以 "LIMIT: bidi receive queue full" 重置，
+// 同连接上的 unary、心跳和其他流不受影响。默认 64，传 n<=0 会 panic。
+func (s *Server) SetBidiRecvQueueSize(n int) {
+	if n <= 0 {
+		panic("bidi recv queue size requires a positive value")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bidiRecvQueue = n
 }
 
 // SetServiceMaxInflight 设置服务级 unary 并发上限，与全局 SetMaxInflight 同时生效。
@@ -685,6 +704,7 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 					// 客户端取消/超时：取消会话 ctx 并让 sender 后续推送静默丢弃。
 					// 业务 handler 返回后照常归还 inflight 与配额，不在这里释放，避免重复归还。
 					if cs.cancelStream(f.StreamID) {
+						s.cancelBidiRecv(f)
 						s.log().Info("rpc server stream cancelled by client", "streamId", f.StreamID,
 							"reason", f.Attachments["error"])
 					}

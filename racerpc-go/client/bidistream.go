@@ -16,11 +16,11 @@ import (
 // BidiStream 双向流句柄。Send 发送业务消息，Recv 接收对端推送。
 // 适用于 client-streaming（只 Send 不 Recv，或 Recv 单个 close）与 bidi-streaming。
 type BidiStream struct {
-	client           *Client
-	conn             net.Conn
-	state            *streamState
-	streamID         int32
-	requestID        int64
+	client    *Client
+	conn      net.Conn
+	state     *streamState
+	streamID  int32
+	requestID int64
 
 	sendClosed atomic.Bool
 }
@@ -44,13 +44,20 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 	if err != nil {
 		return nil, err
 	}
+	c.connMu.RLock()
+	conn := c.conn
+	c.connMu.RUnlock()
+	if conn == nil {
+		return nil, fmt.Errorf("connection unavailable: reconnecting")
+	}
 	id := int64(atomic.AddUint64(&c.nextID, 1))
 	streamID := int32(id)
 	sh := &streamState{
 		newMsg: newMsg,
 		done:   make(chan struct{}),
 		bidi:   true,
-		recvCh: make(chan proto.Message, 16),
+		recvCh: make(chan proto.Message, c.streamRecvQueue),
+		conn:   conn,
 	}
 	c.pendingMu.Lock()
 	if !c.hasCapacityLocked() {
@@ -70,15 +77,6 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 		RequestID:        id,
 		Body:             body,
 		Attachments:      c.attachments(ctx, serviceKey, methodName),
-	}
-	c.connMu.RLock()
-	conn := c.conn
-	c.connMu.RUnlock()
-	if conn == nil {
-		c.streamMu.Lock()
-		delete(c.streams, streamID)
-		c.streamMu.Unlock()
-		return nil, fmt.Errorf("connection unavailable: reconnecting")
 	}
 	err = c.writeFrameBounded(conn, req, c.writeTimeout())
 	if err != nil {
@@ -102,7 +100,11 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 			defer timer.Stop()
 			select {
 			case <-timer.C:
-				sh.finish(context.DeadlineExceeded)
+				// 超时后主动 RST：Provider 据此停止推送并尽快归还 inflight。
+				if sh.finish(context.DeadlineExceeded) {
+					c.sendStreamReset(conn, streamID, id, "TIMEOUT",
+						fmt.Sprintf("client cancelled: stream timeout after %dms", timeoutMillis))
+				}
 			case <-sh.done:
 			}
 		}()
