@@ -27,9 +27,12 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Standard gRPC on the wire. Only the in-process dispatch uses a RaceRPC envelope. */
 final class StandardGrpcListener implements ProviderProtocol.Listener {
+    private static final Logger LOG = Logger.getLogger(StandardGrpcListener.class.getName());
     private final MutableHandlerRegistry handlers = new MutableHandlerRegistry();
     private final Set<String> names = new HashSet<>();
     private final AtomicLong ids = new AtomicLong();
@@ -134,7 +137,19 @@ final class StandardGrpcListener implements ProviderProtocol.Listener {
                 .addAttachment(ProtocolConstants.ATTACH_SERVICE_KEY, key)
                 .addAttachment(ProtocolConstants.ATTACH_METHOD_NAME, method);
         frame.setReplyWriter(reply -> respond(reply, rpc.getOutputType().getFullName(), observer));
-        processor.accept(frame.setInboundConnection(GrpcConnections.CURRENT.get()).setInboundProtocol("grpc-standard"));
+        try {
+            processor.accept(frame.setInboundConnection(GrpcConnections.CURRENT.get()).setInboundProtocol("grpc-standard"));
+        } catch (RuntimeException failure) {
+            // 处理链路未回写就抛异常时，gRPC 默认只返回无描述的 INTERNAL，调用方无法定位。
+            LOG.log(Level.WARNING, "grpc-standard dispatch failed for " + key + "#" + method, failure);
+            try {
+                observer.onError(Status.INTERNAL
+                        .withDescription("RPC dispatch failed: " + failure.getClass().getSimpleName())
+                        .withCause(failure).asRuntimeException());
+            } catch (RuntimeException alreadyClosed) {
+                // 处理链路已经回写过响应，调用已关闭，无需再次通知。
+            }
+        }
     }
 
     private static void respond(Frame frame, String outputType, StreamObserver<byte[]> observer) {
