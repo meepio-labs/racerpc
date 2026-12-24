@@ -1,0 +1,40 @@
+README.md
+  h_3407f4a8b1f0e2 102
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 550,568,580-587,595,626-630,637,656-658,665-672
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ConsumerGovernanceTest.java
+  h_3407f4a8b1f0e2 115-116
+racerpc-go/governance/governance_test.go
+  h_3407f4a8b1f0e2 5,10,12,284-439
+racerpc-go/governance/retry.go
+  h_3407f4a8b1f0e2 41-46,64-78,80,89-98,136,151-170,174-178,192,221,226-228
+racerpc-go/metrics/metrics.go
+  h_3407f4a8b1f0e2 12,61-65,74,124-128
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/ConsumerGovernance.java
+  h_3407f4a8b1f0e2 160-165
+racerpc-node/governance/retry.js
+  h_3407f4a8b1f0e2 8-10,13,15,17,34,47-48,75-92,103-104,109-112,146-147
+racerpc-node/metrics/metrics.js
+  h_3407f4a8b1f0e2 11,23,57-60,104-108,132
+racerpc-node/test/governance.test.js
+  h_3407f4a8b1f0e2 270-390
+racerpc-observability/src/main/java/com/meepio/middleware/rpc/observation/PrometheusMetricsProvider.java
+  h_3407f4a8b1f0e2 55,116-117,145-146
+racerpc-python/racerpc/governance/retry.py
+  h_3407f4a8b1f0e2 7,16-17,20,23,47,53-54,63-64,73-74,108-124,139-141,149-153,188-190
+racerpc-python/racerpc/metrics.py
+  h_3407f4a8b1f0e2 11,53-55,80-83,99
+racerpc-python/tests/test_governance.py
+  h_3407f4a8b1f0e2 220-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1f96646335246ab51f980edada5c1b909817f73b",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
