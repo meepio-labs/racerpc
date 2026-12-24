@@ -247,6 +247,15 @@ class Client {
     return {
       traceId,
       spanId,
+      // 语义标签是可选的：tracer 返回的 span 不提供 tag 时静默忽略。
+      tag: (key, value) => {
+        if (!span || typeof span.tag !== 'function') return;
+        try {
+          span.tag(key, value);
+        } catch (e) {
+          this._log('warn', 'tracer span tag failed', { err: String(e && e.message || e) });
+        }
+      },
       end: (err) => {
         if (!span || ended) return;
         ended = true;
@@ -257,6 +266,26 @@ class Client {
         }
       },
     };
+  }
+
+  /**
+   * 为一条流开启 Span。流式调用按"一条流一个 Span"采集：STREAM_DATA 只累加计数，
+   * 流终止时一次性写入标签并关闭，避免每帧都触发追踪后端上报。
+   */
+  _startStreamTrace(serviceKey, methodName, extra) {
+    const trace = this._startTrace(serviceKey, methodName, extra);
+    trace.tag('serviceKey', serviceKey);
+    trace.tag('method', methodName);
+    trace.tag('streamRole', 'consumer');
+    return trace;
+  }
+
+  /** 结束流式 Span；重复调用只生效一次。 */
+  _endStreamTrace(st, err) {
+    if (!st || !st.trace) return;
+    st.trace.tag('stream', 'true');
+    st.trace.tag('streamDataFrames', String(st.dataFrames || 0));
+    st.trace.end(err || null);
   }
 
   _encode(frame) {
@@ -368,18 +397,25 @@ class Client {
     const body = wire.buildRequest(serviceKey, methodName, args);
     const reqId = this._nextId++;
     const streamId = Number(reqId & 0xFFFFFFFFn);
+    const extra = _callMetadata(opts);
+    const trace = this._startStreamTrace(serviceKey, methodName, extra);
+    // traceId/spanId 随 STREAM_OPEN 透传，缺失时用本端生成的值，保证整条链路一致。
+    extra[callCtx.TRACE_ID] = trace.traceId;
+    extra[callCtx.SPAN_ID] = trace.spanId;
     const st = {
       newMsg, queue: [], waiters: [], ended: false,
       queueLimit: this._streamRecvQueue,
       queueBytes: 0, bufferLimit: this._streamRecvBufferBytes,
+      trace, dataFrames: 0,
     };
     this._streams.set(streamId, st);
     const openFrame = new Frame({
       frameType: FRAME_STREAM_OPEN, streamId, requestId: reqId, body,
-      attachments: this._attachments(serviceKey, methodName, _callMetadata(opts)),
+      attachments: this._attachments(serviceKey, methodName, extra),
     });
     if (!this._sock || this._sock.destroyed) {
       this._streams.delete(streamId);
+      trace.end(new Error('connection unavailable: reconnecting'));
       return Promise.reject(new Error('connection unavailable: reconnecting'));
     }
     try {
@@ -387,6 +423,7 @@ class Client {
     } catch (e) {
       // 编码失败时摘掉流注册，避免流名额泄漏。
       this._streams.delete(streamId);
+      trace.end(e);
       return Promise.reject(e);
     }
     const bs = new BidiStream(this, streamId, reqId, st);
@@ -437,10 +474,12 @@ class Client {
     if (!st) return;
     if (f.frameType === FRAME_STREAM_DATA) {
       if (st.ended) return;
+      st.dataFrames += 1;
       let msg;
       try { msg = st.newMsg().$type.decode(f.body); } catch (e) {
         st.ended = true;
         st.error = new Error('unmarshal stream data: ' + String(e && e.message || e));
+        this._endStreamTrace(st, st.error);
         _settleDrains(st, st.error);
         while (st.waiters.length) st.waiters.shift()(null, st.error);
         return;
@@ -459,11 +498,13 @@ class Client {
       }
     } else if (f.frameType === FRAME_STREAM_CLOSE) {
       st.ended = true;
+      this._endStreamTrace(st, null);
       _settleDrains(st, new Error('stream closed while draining'));
       while (st.waiters.length) st.waiters.shift()(null, null);
     } else if (f.frameType === FRAME_STREAM_RST) {
       const err = new Error((f.attachments && f.attachments.error) || 'stream reset');
       st.ended = true;
+      this._endStreamTrace(st, err);
       _settleDrains(st, err);
       // RST 可能先于 recv() 到达：保留错误，后续 recv() 直接拒绝而不是当成正常 EOF。
       st.error = err;
@@ -483,6 +524,7 @@ class Client {
     const err = new Error('LIMIT: ' + reason);
     st.ended = true;
     st.error = err;
+    this._endStreamTrace(st, err);
     _settleDrains(st, err);
     try {
       const reset = new Frame({
@@ -512,6 +554,7 @@ class Client {
       if (st.ended) continue;
       st.error = new Error(reason);
       st.ended = true;
+      this._endStreamTrace(st, st.error);
       _settleDrains(st, st.error);
       while (st.waiters.length) st.waiters.shift()(null, st.error);
     }
@@ -652,6 +695,10 @@ class BidiStream {
 
   close() {
     this._sendClosed = true;
+    // 单测会用最小 client 桩构造 BidiStream，这里按能力探测避免耦合。
+    if (typeof this._client._endStreamTrace === 'function') {
+      this._client._endStreamTrace(this._st, new Error('client cancelled: stream closed'));
+    }
     _settleDrains(this._st, new Error('stream closed'));
     this._client._streams.delete(this._streamId);
     const sock = this._sock;

@@ -5,6 +5,10 @@
 
 traceId/spanId 经 RACE attachments 的 traceId/spanId 键透传，与 Java、Go、Node
 三个 SDK 完全一致，因此任意语言之间的调用链可以互相串联。
+
+流式调用按"一条流一个 Span"采集，结束时框架会写 stream、streamRole、
+streamDataFrames 三个语义标签。Span 实现可选的 ``tag(key, value)`` 方法即可接收，
+不实现则标签静默丢弃，既有 Tracer 无需改动。
 """
 
 import secrets
@@ -44,3 +48,14 @@ def new_trace_id():
 def new_span_id():
     """生成 16 位十六进制 spanId。"""
     return secrets.token_hex(8)
+
+
+def tag_span(span, key, value):
+    """向 span 写入语义标签；实现方没有 tag() 或 tag() 抛错时静默忽略。"""
+    tag = getattr(span, "tag", None)
+    if not callable(tag):
+        return
+    try:
+        tag(key, value)
+    except Exception:
+        pass

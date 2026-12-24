@@ -52,6 +52,7 @@ public final class BidiStream<T> implements AutoCloseable {
     private final AtomicInteger sequence = new AtomicInteger();
     private final AtomicBoolean sendClosed = new AtomicBoolean();
     private final AtomicBoolean terminal = new AtomicBoolean();
+    private final StreamTrace trace;
 
     private volatile RpcException failure;
     private volatile boolean drainInboundBeforeFailure;
@@ -60,7 +61,8 @@ public final class BidiStream<T> implements AutoCloseable {
     BidiStream(Transport transport, Serializer serializer, Class<T> responseType,
                int streamId, long requestId, SerializeType serializeType,
                ConsistencyLevel consistencyLevel, long writeTimeoutMillis,
-               int inboundQueueSize, long inboundBufferBytes, Consumer<BidiStream<?>> cleanup) {
+               int inboundQueueSize, long inboundBufferBytes, Consumer<BidiStream<?>> cleanup,
+               StreamTrace trace) {
         if (transport == null || serializer == null || responseType == null || cleanup == null) {
             throw new IllegalArgumentException("bidi stream requires transport, serializer, response type and cleanup");
         }
@@ -81,6 +83,7 @@ public final class BidiStream<T> implements AutoCloseable {
         this.inbound = new LinkedBlockingQueue<Frame>(inboundQueueSize);
         this.inboundByteLimit = inboundBufferBytes;
         this.cleanup = cleanup;
+        this.trace = trace == null ? new StreamTrace(null) : trace;
     }
 
     /**
@@ -198,9 +201,11 @@ public final class BidiStream<T> implements AutoCloseable {
             return;
         }
         if (type == FrameType.STREAM_CLOSE) {
-            terminate();
+            terminate(null);
         } else if (type == FrameType.STREAM_RST) {
-            terminate();
+            terminate(resetError(frame));
+        } else {
+            trace.onDataFrame();
         }
         if (!inbound.offer(frame)) {
             releaseInbound(inboundSize);
@@ -312,15 +317,17 @@ public final class BidiStream<T> implements AutoCloseable {
             inboundBytes.set(0L);
         }
         cancelTimeout();
+        trace.end(error);
         cleanup.accept(this);
         if (resetProvider) {
             sendReset(error);
         }
     }
 
-    private void terminate() {
+    private void terminate(Throwable error) {
         if (terminal.compareAndSet(false, true)) {
             cancelTimeout();
+            trace.end(error);
             cleanup.accept(this);
         }
     }

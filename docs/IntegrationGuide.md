@@ -489,6 +489,8 @@ server.setTracer(myTracer);
 
 Provider 沿用请求里的 `spanId`（缺失时才生成）写进 handler 上下文（Go `rpccontext.Context.SpanID`、Python `CallContext.span_id`、Node `CallContext.spanId`），handler 内的下游调用沿用该值，链路保持连续。准入拒绝和 handler 超时分别以 `RejectedError`、`HandlerTimeoutError` 收尾。钩子实现抛错会被隔离，不影响调用结果。完整语义与失败矩阵见[链路追踪钩子](链路追踪.md)。
 
+流式调用按“一条流一个 Span”采集。Span 结束时框架写入 `stream=true`、`streamRole=consumer|provider`、`streamDataFrames=<帧数>`、`serviceKey`、`method` 标签。Span 对象实现可选的 `tag(key, value)` 即可接收（Go 为 `racetrace.Tagger` 的 `Tag(span, key, value)`），未实现时标签丢弃，既有 Tracer 无需改动。Java 的流式追踪通过 `RpcClient.setTraceProvider` 注入，覆盖 `invokeStream` 与 `invokeBidiStream`。
+
 ### Java Provider 接入 Sentinel QPS 限流
 
 在 Provider 项目已有的 Spring Boot Starter 旁引入适配器。使用 RaceRPC BOM 时可直接复制下方依赖，独立声明时指定与 Starter 相同的版本。

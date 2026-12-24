@@ -219,6 +219,11 @@ class StreamSender:
     def is_cancelled(self):
         return self._cancelled.is_set()
 
+    @property
+    def data_frames(self):
+        """已推送的 STREAM_DATA 帧数，供链路追踪在流结束时写标签。"""
+        return self._sequence
+
 
 class StreamClosedError(Exception):
     pass
@@ -601,6 +606,51 @@ class Server:
             span.end(error)
         except Exception as e:
             self._log("warn", "tracer span end failed", error=str(e))
+
+    def _start_stream_span(self, f, service, method):
+        """开启 Provider 侧流式 Span，返回 (span, trace_id, span_id)。
+
+        traceId/spanId 沿用 STREAM_OPEN attachments 里的上游值，缺失时本端生成，
+        写进 handler 上下文后由 handler 发起的下游调用继续沿用。
+        """
+        inbound = f.attachments or {}
+        trace_id = inbound.get(tracing.TRACE_ID_HEADER) or tracing.new_trace_id()
+        span_id = inbound.get(tracing.SPAN_ID_HEADER) or tracing.new_span_id()
+        span = None
+        if service and method:
+            span = self._start_span(service + "#" + method, trace_id, span_id)
+        tracing.tag_span(span, "serviceKey", service)
+        tracing.tag_span(span, "method", method)
+        tracing.tag_span(span, "streamRole", "provider")
+        return span, trace_id, span_id
+
+    def _end_stream_span(self, span, sender, error):
+        """结束流式 Provider Span：先写 stream 标签与已发送数据帧数量，再关闭。
+
+        一条流一个 Span，STREAM_DATA 只计数，不逐帧上报。
+        """
+        if span is None:
+            return
+        sent = 0
+        if sender is not None:
+            sent = getattr(sender, "data_frames", 0) or 0
+        tracing.tag_span(span, "stream", "true")
+        tracing.tag_span(span, "streamDataFrames", str(sent))
+        self._end_span(span, error)
+
+    def _trace_stream_rejected(self, f, service, method, code, message):
+        """准入拒绝发生在 handler 之前：回写 RST 前留一个以拒绝原因结束的短 Span。
+
+        service/method 未知时回退到 STREAM_OPEN attachments。
+        """
+        inbound = f.attachments or {}
+        svc = service or inbound.get("serviceKey")
+        mth = method or inbound.get("methodName")
+        if not svc or not mth:
+            return
+        span, _, _ = self._start_stream_span(f, svc, mth)
+        self._end_stream_span(span, None,
+                              tracing.RejectedError(code + ": " + message))
 
     def _log(self, level, msg, **fields):
         try:
@@ -1293,6 +1343,9 @@ class Server:
             self._log("warn", "rpc reject: unsupported serializeType",
                       requestId=f.request_id, streamId=f.stream_id,
                       serializeType=f.serialize_type)
+            self._trace_stream_rejected(
+                f, None, None, "SERIALIZE",
+                "provider does not accept " + _serialize_type_name(f.serialize_type))
             sender = self._make_sender(conn, f, conn_lock)
             sender.error("SERIALIZE: provider does not accept " +
                          _serialize_type_name(f.serialize_type))
@@ -1300,12 +1353,14 @@ class Server:
         if self._draining:
             self._log("warn", "rpc reject: draining", requestId=f.request_id,
                       streamId=f.stream_id)
+            self._trace_stream_rejected(f, None, None, "NETWORK", "server draining")
             sender = self._make_sender(conn, f, conn_lock)
             sender.error("NETWORK: server draining")
             return
         if not self._acquire_inflight():
             self._log("warn", "rpc reject: inflight full", requestId=f.request_id,
                       streamId=f.stream_id, inflight=self.inflight())
+            self._trace_stream_rejected(f, None, None, "LIMIT", "server busy")
             sender = self._make_sender(conn, f, conn_lock)
             sender.error("LIMIT: server busy")
             return
@@ -1327,6 +1382,8 @@ class Server:
             try:
                 parsed = wire.parse_request(f.body)
             except Exception as e:
+                self._trace_stream_rejected(f, None, None, "BAD_REQUEST",
+                                            "parse request: " + str(e))
                 sender = self._make_sender(conn, f, conn_lock)
                 sender.error("BAD_REQUEST: parse request: " + str(e))
                 return
@@ -1335,6 +1392,8 @@ class Server:
             if code:
                 self._log("warn", "rpc auth rejected", service=parsed.service_key,
                           method=parsed.method_name, requestId=f.request_id, code=code)
+                self._trace_stream_rejected(f, parsed.service_key, parsed.method_name,
+                                            code, message)
                 sender = self._make_sender(conn, f, conn_lock)
                 sender.error(code + ": " + message)
                 return
@@ -1344,11 +1403,16 @@ class Server:
                 self._log("warn", "rpc reject: inflight limit full",
                           service=parsed.service_key, method=parsed.method_name,
                           scope=scope, requestId=f.request_id)
+                self._trace_stream_rejected(f, parsed.service_key, parsed.method_name,
+                                            "LIMIT", "server busy")
                 sender = self._make_sender(conn, f, conn_lock)
                 sender.error("LIMIT: server busy")
                 return
             limit_release[0] = release
             if not self._admit_rate_limit(parsed):
+                self._trace_stream_rejected(f, parsed.service_key, parsed.method_name,
+                                            "LIMIT",
+                                            "rate limited for " + parsed.service_key)
                 sender = self._make_sender(conn, f, conn_lock)
                 sender.error("LIMIT: rate limited for " + parsed.service_key)
                 return
@@ -1362,17 +1426,26 @@ class Server:
                 return
             if stream_h is not None:
                 sender = self._make_sender(conn, f, conn_lock)
+                span, trace_id, span_id = self._start_stream_span(
+                    f, parsed.service_key, parsed.method_name)
                 try:
                     ex = self._get_executor()
                     # 先登记再提交：紧随 STREAM_OPEN 到达的 STREAM_RST 一定能命中。
                     stream_senders.register(f.stream_id, sender)
                     ex.submit(self._run_server_stream, conn, f, conn_lock, parsed,
-                              stream_h, principal, _release_stream, sender, stream_senders)
+                              stream_h, principal, _release_stream, sender, stream_senders,
+                              span, trace_id, span_id)
                     transferred[0] = True
                 except RuntimeError:
                     stream_senders.unregister(f.stream_id, sender)
+                    self._end_stream_span(span, sender,
+                                          StreamClosedError("server shutting down"))
                     sender.error("NETWORK: server shutting down")
                 return
+            self._trace_stream_rejected(f, parsed.service_key, parsed.method_name,
+                                        "BAD_REQUEST",
+                                        "no method " + parsed.method_name +
+                                        " on " + parsed.service_key)
             sender = self._make_sender(conn, f, conn_lock)
             sender.error("BAD_REQUEST: no method " + parsed.method_name +
                          " on " + parsed.service_key)
@@ -1397,9 +1470,15 @@ class Server:
         return ctx
 
     def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h, principal="",
-                           release=None, sender=None, stream_senders=None):
+                           release=None, sender=None, stream_senders=None,
+                           span=None, trace_id="", span_id=""):
         sender = sender or self._make_sender(conn, f, conn_lock)
         ctx = self._call_context(f, parsed, principal)
+        if trace_id:
+            ctx.trace_id = trace_id
+        if span_id:
+            ctx.span_id = span_id
+        failure = None
         start = time.time()
         metrics.server_request_start()
         result = "success"
@@ -1411,10 +1490,15 @@ class Server:
                         handler_with_context(ctx, parsed.param_types, parsed.param_bytes, sender)
                     else:
                         stream_h.handle(parsed.param_types, parsed.param_bytes, sender)
-            except StreamClosedError:
+            except StreamClosedError as e:
                 result = "error"
+                failure = e
             except Exception as e:
                 result = "error"
+                failure = e
+                self._log("warn", "rpc stream handler failed",
+                          service=parsed.service_key, method=parsed.method_name,
+                          error=str(e))
                 sender.error(e)
             else:
                 sender.close()
@@ -1424,6 +1508,10 @@ class Server:
             metrics.server_request_done(parsed.service_key, parsed.method_name,
                                          result, start)
             metrics.server_request_end()
+            # 客户端取消/断连时 sender 已置 cancelled，Span 用取消原因收尾。
+            cancel_err = (StreamClosedError("client cancelled stream")
+                          if sender.is_cancelled() else None)
+            self._end_stream_span(span, sender, failure or cancel_err)
             if release is not None:
                 release()
 
@@ -1436,9 +1524,15 @@ class Server:
         with bidi_lock:
             bidi_streams[f.stream_id] = recv
         ctx = self._call_context(f, parsed, principal)
+        # 一条流一个 Span：STREAM_OPEN 时开启，CLOSE/RST/取消/断连时结束。
+        span, trace_id, span_id = self._start_stream_span(
+            f, parsed.service_key, parsed.method_name)
+        ctx.trace_id = trace_id
+        ctx.span_id = span_id
         start = time.time()
         metrics.server_request_start()
         result_box = ["success"]
+        failure_box = [None]
 
         def _worker():
             try:
@@ -1448,17 +1542,20 @@ class Server:
                         handler_with_context(ctx, recv, sender)
                     else:
                         bidi_h.handle(recv, sender)
-            except StreamClosedError:
+            except StreamClosedError as e:
                 result_box[0] = "error"
+                failure_box[0] = e
             except Exception as e:
                 result_box[0] = "error"
+                failure_box[0] = e
                 try:
                     sender.error(e)
                 except Exception:
                     pass
             else:
-                if not recv._closed:
-                    sender.close()
+                # 正常返回或 client CloseSend 后都要回 STREAM_CLOSE，客户端才能立即
+                # 结束流；被 RST 取消时 sender 已标记 cancelled，close 自身是空操作。
+                sender.close()
             finally:
                 with bidi_lock:
                     bidi_streams.pop(f.stream_id, None)
@@ -1466,6 +1563,9 @@ class Server:
                 metrics.server_request_done(parsed.service_key,
                                              parsed.method_name, result_box[0], start)
                 metrics.server_request_end()
+                cancel_err = (StreamClosedError("client cancelled stream")
+                              if sender.is_cancelled() else None)
+                self._end_stream_span(span, sender, failure_box[0] or cancel_err)
                 if release is not None:
                     release()
 

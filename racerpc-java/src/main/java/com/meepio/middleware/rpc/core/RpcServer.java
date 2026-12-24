@@ -469,15 +469,16 @@ public class RpcServer {
         long arrived = System.nanoTime();
         MethodLoad method = methodLoad(serviceKey, methodName);
         if (frame.getInboundConnection() == null || !"native".equals(frame.getInboundProtocol())) {
-            sendError(frame, method, RpcErrorCode.BAD_REQUEST,
-                    "bidi streaming requires the native RACE transport");
+            String message = "bidi streaming requires the native RACE transport";
+            traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.BAD_REQUEST, message);
+            sendError(frame, method, RpcErrorCode.BAD_REQUEST, message);
             return;
         }
         if (authenticator != null) {
             try {
                 authorize(frame, serviceKey, methodName);
             } catch (RpcException rejected) {
-                sendError(frame, method, rejected.getCode(), rejected.getMessage());
+                reject(frame, method, rejected.getCode(), arrived, rejected.getMessage());
                 return;
             }
         }
@@ -523,7 +524,9 @@ public class RpcServer {
             BidiSession session = new BidiSession(key, frame.getInboundConnection(), method,
                     serializer, receiver, sender);
             if (bidiSessions.putIfAbsent(key, session) != null) {
-                sendError(frame, method, RpcErrorCode.BAD_REQUEST, "duplicate bidi stream id");
+                String message = "duplicate bidi stream id";
+                traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.BAD_REQUEST, message);
+                sendError(frame, method, RpcErrorCode.BAD_REQUEST, message);
                 return;
             }
             try {
@@ -531,11 +534,15 @@ public class RpcServer {
                 handedOff = true;
             } catch (java.util.concurrent.RejectedExecutionException saturated) {
                 bidiSessions.remove(key, session);
-                sendError(frame, method, RpcErrorCode.LIMIT, "provider bidi stream capacity reached");
+                String message = "provider bidi stream capacity reached";
+                traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.LIMIT, message);
+                sendError(frame, method, RpcErrorCode.LIMIT, message);
             }
         } catch (RuntimeException failed) {
             log.warn("cannot open bidi stream {}#{}", serviceKey, methodName, failed);
-            sendError(frame, method, RpcErrorCode.BAD_REQUEST, "cannot open bidi stream");
+            String message = "cannot open bidi stream";
+            traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.BAD_REQUEST, message);
+            sendError(frame, method, RpcErrorCode.BAD_REQUEST, message);
         } finally {
             if (!handedOff) {
                 releaseSlot(method, frame.getInboundConnection());
@@ -545,10 +552,15 @@ public class RpcServer {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private void runBidiSession(BidiSession session, BidiStreamService service, Frame openFrame) {
+        TraceSpan span = null;
+        Throwable handlerFailure = null;
         try {
             // RST 可能先于本任务执行。已接受的会话仍需进入 handler，让业务从 receiver 观察到取消，
             // 不能因为 finished 已置位而跳过调用。
-            InvocationContext.current(contextMapper.fromAttachments(openFrame.getAttachments()));
+            InvocationContext ctx = contextMapper.fromAttachments(openFrame.getAttachments());
+            ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+            ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
+            InvocationContext.current(ctx);
             RpcRequest request = session.serializer.deserialize(openFrame.getBody(), RpcRequest.class);
             if (request == null) {
                 throw new RpcException(RpcErrorCode.BAD_REQUEST, "empty bidi request envelope");
@@ -562,11 +574,13 @@ public class RpcServer {
                 throw new RpcException(RpcErrorCode.BAD_REQUEST,
                         "service is not exposed on " + openFrame.getInboundProtocol());
             }
+            span = startStreamProviderSpan(session.method.service, session.method.method);
             service.handle(session.receiver, session.sender);
             if (!session.sender.isClosed()) {
                 session.sender.close();
             }
         } catch (Throwable failure) {
+            handlerFailure = failure;
             if (!session.sender.isClosed()) {
                 session.sender.error(failure);
             }
@@ -579,6 +593,8 @@ public class RpcServer {
         } finally {
             InvocationContext.clear();
             finishBidiSession(session);
+            endStreamProviderSpan(span, session.sender,
+                    handlerFailure != null ? handlerFailure : session.terminalError);
         }
     }
 
@@ -591,7 +607,7 @@ public class RpcServer {
         if (session == null) {
             StreamSender cancelled = serverStreams.remove(new BidiStreamKey(connection, frame.getStreamId()));
             if (cancelled != null) {
-                cancelled.cancel();
+                cancelled.cancel(cancelReason(frame));
                 log.debug("server stream cancelled by client, streamId={}", frame.getStreamId());
             }
             return;
@@ -634,6 +650,14 @@ public class RpcServer {
                         ? "client reset bidi stream" : frame.getAttachment("error"));
     }
 
+    /** 客户端取消 server-stream 的原因，保留对端附带的 errorCode/error。 */
+    private static RpcException cancelReason(Frame frame) {
+        String message = frame.getAttachment("error");
+        RpcErrorCode code = frame.getAttachment("errorCode") == null
+                ? RpcErrorCode.NETWORK : RpcErrorCode.fromWire(frame.getAttachment("errorCode"));
+        return new RpcException(code, message == null || message.isEmpty() ? "client cancelled stream" : message);
+    }
+
     private void terminateBidiSession(BidiSession session, RpcException error, boolean notifyClient) {
         session.receiver.fail(error);
         completeBidiTermination(session, error, notifyClient);
@@ -645,6 +669,9 @@ public class RpcServer {
     }
 
     private void completeBidiTermination(BidiSession session, RpcException error, boolean notifyClient) {
+        if (session.terminalError == null) {
+            session.terminalError = error;
+        }
         if (notifyClient) {
             if (!session.sender.isClosed()) {
                 session.sender.error(error);
@@ -678,7 +705,7 @@ public class RpcServer {
         for (Map.Entry<BidiStreamKey, StreamSender> entry : serverStreams.entrySet()) {
             if (entry.getKey().connection == connection
                     && serverStreams.remove(entry.getKey(), entry.getValue())) {
-                entry.getValue().cancel();
+                entry.getValue().cancel(new RpcException(RpcErrorCode.NETWORK, "provider connection closed"));
             }
         }
     }
@@ -879,15 +906,35 @@ public class RpcServer {
 
     /** 开启 Provider Span；追踪实现抛错时降级为不采集。 */
     private TraceSpan startProviderSpan(MethodLoad method) {
+        if (method == null || method == unknownLoad) {
+            return null;
+        }
+        return startProviderSpan(method.service, method.method, null);
+    }
+
+    /** 按服务名/方法名开启 Span，用于路由尚未命中的场景。 */
+    private TraceSpan startProviderSpan(String service, String method) {
+        return startProviderSpan(service, method, null);
+    }
+
+    /** 流式 Span 额外标记 streamRole=provider。 */
+    private TraceSpan startStreamProviderSpan(String service, String method) {
+        return startProviderSpan(service, method, "provider");
+    }
+
+    private TraceSpan startProviderSpan(String service, String method, String streamRole) {
         TraceProvider provider = traceProvider;
-        if (provider == null || method == null || method == unknownLoad) {
+        if (provider == null || service == null || method == null) {
             return null;
         }
         try {
-            TraceSpan span = provider.startSpan(method.service + "#" + method.method);
+            TraceSpan span = provider.startSpan(service + "#" + method);
             if (span != null) {
-                span.tag("serviceKey", method.service);
-                span.tag("method", method.method);
+                span.tag("serviceKey", service);
+                span.tag("method", method);
+                if (streamRole != null) {
+                    span.tag("streamRole", streamRole);
+                }
             }
             return span;
         } catch (RuntimeException failed) {
@@ -912,11 +959,48 @@ public class RpcServer {
     }
 
     /**
+     * 结束流式 Provider Span：写 stream 标签与已发送数据帧数量，再按通用逻辑记录异常并关闭。
+     * 流式 Span 覆盖 STREAM_OPEN 到 CLOSE/RST/取消/断连，数据帧只计数不逐帧上报。
+     */
+    private void endStreamProviderSpan(TraceSpan span, StreamSender sender, Throwable failure) {
+        if (span == null) {
+            return;
+        }
+        try {
+            span.tag("stream", "true");
+            span.tag("streamDataFrames", Integer.toString(sender == null ? 0 : sender.getDataFrames()));
+        } catch (RuntimeException failed) {
+            log.warn("trace provider tag stream span failed", failed);
+        }
+        endProviderSpan(span, failure);
+    }
+
+    /** 客户端取消时以 RST 原因收尾 Span；其余情况保留 handler 异常或对端断连原因。 */
+    private static Throwable streamSpanFailure(Throwable handlerFailure, StreamSender sender) {
+        if (sender != null && sender.isCancelled()) {
+            RpcException cancelReason = sender.getCloseReason();
+            if (cancelReason != null) {
+                return cancelReason;
+            }
+        }
+        if (handlerFailure != null) {
+            return handlerFailure;
+        }
+        return sender == null ? null : sender.getCloseReason();
+    }
+
+    /**
      * 准入拒绝发生在 handler 之前，单独记一个以拒绝原因收尾的 Span。
      * Span 先于拒绝响应写回关闭，调用方收到 UNAUTHORIZED/LIMIT 时 Span 已结束。
      */
     private void traceRejection(Frame frame, MethodLoad method, RpcErrorCode code, String message) {
-        if (traceProvider == null || method == null || method == unknownLoad) {
+        if (traceProvider == null) {
+            return;
+        }
+        boolean admittedRoute = method != null && method != unknownLoad;
+        String service = admittedRoute ? method.service : frame.getAttachment(ProtocolConstants.ATTACH_SERVICE_KEY);
+        String name = admittedRoute ? method.method : frame.getAttachment(ProtocolConstants.ATTACH_METHOD_NAME);
+        if (service == null || name == null) {
             return;
         }
         InvocationContext ctx = contextMapper.fromAttachments(frame.getAttachments());
@@ -924,9 +1008,20 @@ public class RpcServer {
         ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
         InvocationContext.current(ctx);
         try {
-            endProviderSpan(startProviderSpan(method), new RpcException(code, message));
+            traceRejectionSpan(service, name, frame.getFrameType() == FrameType.STREAM_OPEN, code, message);
         } finally {
             InvocationContext.clear();
+        }
+    }
+
+    /** 回写拒绝响应前，用一个以拒绝原因收尾的短 Span 记录本次准入失败。 */
+    private void traceRejectionSpan(String service, String method, boolean stream,
+                                    RpcErrorCode code, String message) {
+        RpcException rejection = new RpcException(code, message);
+        if (stream) {
+            endStreamProviderSpan(startStreamProviderSpan(service, method), null, rejection);
+        } else {
+            endProviderSpan(startProviderSpan(service, method), rejection);
         }
     }
 
@@ -959,35 +1054,47 @@ public class RpcServer {
     private void handleStreamOpen(Frame frame) {
         requestsReceived.incrementAndGet();
         int streamId = frame.getStreamId();
+        TraceSpan span = null;
+        StreamSender sender = null;
+        Throwable handlerFailure = null;
         try {
             InvocationContext ctx = contextMapper.fromAttachments(frame.getAttachments());
+            ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+            ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
             InvocationContext.current(ctx);
             SerializeType st = frame.getSerializeType();
             com.meepio.middleware.rpc.serialize.Serializer serializer = serializerFactory.get(st);
             RpcRequest req = serializer.deserialize(frame.getBody(), RpcRequest.class);
+            String serviceKey = req.getServiceKey();
+            String methodName = req.getMethodName();
 
             if (authenticator != null) {
                 try {
-                    authorize(frame, req.getServiceKey(), req.getMethodName());
+                    authorize(frame, serviceKey, methodName);
                 } catch (RpcException rejected) {
+                    traceRejectionSpan(serviceKey, methodName, true, rejected.getCode(), rejected.getMessage());
                     sendError(frame, null, rejected.getCode(), rejected.getMessage());
                     return;
                 }
                 InvocationContext.current(contextMapper.fromAttachments(frame.getAttachments()));
             }
-            if (!acceptsProtocol(req.getServiceKey(), frame)) {
-                sendError(frame, null, RpcErrorCode.BAD_REQUEST, "service is not exposed on " + frame.getInboundProtocol());
+            if (!acceptsProtocol(serviceKey, frame)) {
+                String message = "service is not exposed on " + frame.getInboundProtocol();
+                traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.BAD_REQUEST, message);
+                sendError(frame, null, RpcErrorCode.BAD_REQUEST, message);
                 return;
             }
-            StreamService service = streamServiceMap.get(req.getServiceKey());
+            StreamService service = streamServiceMap.get(serviceKey);
             if (service == null) {
-                StreamSender sender = new StreamSender(frame, this::write, serializer,
+                String message = "no stream service " + serviceKey;
+                traceRejectionSpan(serviceKey, methodName, true, RpcErrorCode.BAD_REQUEST, message);
+                sender = new StreamSender(frame, this::write, serializer,
                         streamWriteTimeoutMillis, maxStreamPendingBytes);
-                sender.error(new RpcException(RpcErrorCode.BAD_REQUEST,
-                        "no stream service " + req.getServiceKey()));
+                sender.error(new RpcException(RpcErrorCode.BAD_REQUEST, message));
                 return;
             }
-            StreamSender sender = new StreamSender(frame, this::write, serializer,
+            span = startStreamProviderSpan(serviceKey, methodName);
+            sender = new StreamSender(frame, this::write, serializer,
                     streamWriteTimeoutMillis, maxStreamPendingBytes);
             Object arg = (req.getArguments() != null && req.getArguments().length > 0)
                     ? req.getArguments()[0] : null;
@@ -1002,6 +1109,7 @@ public class RpcServer {
                     sender.close();
                 }
             } catch (Exception e) {
+                handlerFailure = e;
                 sender.error(e);
             } finally {
                 if (key != null) {
@@ -1009,8 +1117,10 @@ public class RpcServer {
                 }
             }
         } catch (Throwable t) {
+            handlerFailure = t;
             log.error("handle stream open failed, streamId={}", streamId, t);
         } finally {
+            endStreamProviderSpan(span, sender, streamSpanFailure(handlerFailure, sender));
             InvocationContext.clear();
         }
     }
@@ -1270,6 +1380,8 @@ public class RpcServer {
         final StreamSender sender;
         final AtomicBoolean finished = new AtomicBoolean();
         final AtomicBoolean released = new AtomicBoolean();
+        /** 会话被 RST/断连/取消终止的原因，handler 正常返回时用它在 Span 上收尾。 */
+        volatile RpcException terminalError;
 
         BidiSession(BidiStreamKey key, Object connection, MethodLoad method,
                     com.meepio.middleware.rpc.serialize.Serializer serializer,

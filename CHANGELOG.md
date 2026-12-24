@@ -2,6 +2,20 @@
 
 本文件记录 RaceRPC 的对外版本变更。版本号遵循语义化版本，Java、Go、Node.js、Python 四套 SDK 使用同一版本号。
 
+## [Unreleased]
+
+### 可观测性
+
+- 流式调用接入链路追踪：server-streaming 与 bidi/client-streaming 按“一条流一个 Span”采集，`STREAM_OPEN` 开启，`STREAM_CLOSE`、`STREAM_RST`、超时、取消或断连结束。
+- 流式 Span 结束时写入 `stream`、`streamRole`、`streamDataFrames`、`serviceKey`、`method` 标签；数据帧只计数，不逐帧上报。
+- 四端 Span 新增可选的 `tag(key, value)` 能力（Go 为 `racetrace.Tagger`），未实现时标签静默丢弃，既有 Tracer 无需改动。
+- Provider 流式准入拒绝（认证、限流、在途配额、未知方法、执行器饱和等）在回写 `STREAM_RST` 前生成短 Span，并以拒绝异常结束。
+
+### 修复
+
+- Python Provider 在客户端 `STREAM_CLOSE` 半关闭后未回 `STREAM_CLOSE`，导致客户端只能等本端超时才结束流；现在正常关闭后立即回 CLOSE。
+- Go Provider 的流式 handler panic 不再导致进程退出，转为 `UNKNOWN: stream handler panic` 并通过 `STREAM_RST` 回传。
+
 ## [1.0.0] - 2026-12-23
 
 首个对外发布版本。Java、Go、Node.js、Python 通过同一套 RACE 线协议互通，任意语言都可以作为 Provider 或 Consumer。

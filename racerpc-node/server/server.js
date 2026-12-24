@@ -427,6 +427,58 @@ class Server {
     }
   }
 
+  /** 写 span 语义标签；实现方不提供 tag() 时静默忽略。 */
+  _tagSpan(span, key, value) {
+    if (!span || typeof span.tag !== 'function') return;
+    try {
+      span.tag(key, value);
+    } catch (e) {
+      this._log('warn', 'tracer span tag failed', { err: String(e && e.message || e) });
+    }
+  }
+
+  /**
+   * 开启 Provider 侧流式 Span，返回本次调用使用的 traceId/spanId。
+   * traceId/spanId 沿用 STREAM_OPEN attachments 里的上游值，缺失时本端生成，
+   * 写进 handler 上下文后由 handler 发起的下游调用继续沿用。
+   */
+  _startStreamSpan(f, service, method) {
+    const inbound = f.attachments || {};
+    const traceId = inbound[callCtx.TRACE_ID] || tracing.newTraceId();
+    const spanId = inbound[callCtx.SPAN_ID] || tracing.newSpanId();
+    const span = service && method ? this._startSpan(service + '#' + method, traceId, spanId) : null;
+    this._tagSpan(span, 'serviceKey', service);
+    this._tagSpan(span, 'method', method);
+    this._tagSpan(span, 'streamRole', 'provider');
+    return { span, traceId, spanId };
+  }
+
+  /**
+   * 结束流式 Provider Span：先写 stream 标签与已发送数据帧数量，再按通用语义关闭。
+   * 一条流一个 Span，STREAM_DATA 只计数，不逐帧上报。
+   */
+  _endStreamSpan(span, sender, err) {
+    if (!span) return;
+    let sent = 0;
+    if (sender && typeof sender.dataFrames === 'function') sent = sender.dataFrames();
+    this._tagSpan(span, 'stream', 'true');
+    this._tagSpan(span, 'streamDataFrames', String(sent));
+    this._endSpan(span, err || null);
+  }
+
+  /**
+   * 准入拒绝发生在 handler 之前，单独记一个以拒绝原因收尾的短 Span。
+   * service/method 未知时回退到 STREAM_OPEN attachments。
+   */
+  _traceStreamRejected(f, service, method, code, message) {
+    const inbound = f.attachments || {};
+    const svc = service || inbound.serviceKey;
+    const mth = method || inbound.methodName;
+    if (!svc || !mth) return;
+    const { span } = this._startStreamSpan(f, svc, mth);
+    this._endStreamSpan(span, null, new tracing.RejectedError(code + ': ' + message));
+  }
+
   inflight() { return this._inflight; }
 
   isDraining() { return this._draining; }
@@ -892,6 +944,8 @@ class Server {
     if (f.serializeType !== SERIALIZE_PROTOBUF) {
       this._log('warn', 'rpc reject: unsupported serializeType',
         { requestId: String(f.requestId), streamId: f.streamId, serializeType: f.serializeType });
+      this._traceStreamRejected(f, null, null, 'SERIALIZE',
+        'provider does not accept ' + _serializeTypeName(f.serializeType));
       this._sendRst(sock, f, 'SERIALIZE',
         'provider does not accept ' + _serializeTypeName(f.serializeType));
       return;
@@ -899,6 +953,7 @@ class Server {
     if (this._draining) {
       this._log('warn', 'rpc reject: draining',
         { requestId: String(f.requestId), streamId: String(f.streamId) });
+      this._traceStreamRejected(f, null, null, 'NETWORK', 'server draining');
       this._sendRst(sock, f, 'NETWORK', 'server draining');
       return;
     }
@@ -906,6 +961,7 @@ class Server {
       this._log('warn', 'rpc reject: inflight full', {
         requestId: String(f.requestId), streamId: String(f.streamId), inflight: this._inflight,
       });
+      this._traceStreamRejected(f, null, null, 'LIMIT', 'server busy');
       this._sendRst(sock, f, 'LIMIT', 'server busy');
       return;
     }
@@ -928,6 +984,7 @@ class Server {
       let parsed;
       try { parsed = wire.parseRequest(f.body); }
       catch (e) {
+        this._traceStreamRejected(f, null, null, 'BAD_REQUEST', 'parse request: ' + e.message);
         this._sendRst(sock, f, 'BAD_REQUEST', 'parse request: ' + e.message);
         return;
       }
@@ -938,6 +995,7 @@ class Server {
           requestId: String(f.requestId), service: parsed.serviceKey,
           method: parsed.methodName, code: auth.code,
         });
+        this._traceStreamRejected(f, parsed.serviceKey, parsed.methodName, auth.code, auth.message);
         this._sendRst(sock, f, auth.code, auth.message);
         return;
       }
@@ -947,11 +1005,13 @@ class Server {
           requestId: String(f.requestId), service: parsed.serviceKey,
           method: parsed.methodName, scope: slot.scope,
         });
+        this._traceStreamRejected(f, parsed.serviceKey, parsed.methodName, 'LIMIT', 'server busy');
         this._sendRst(sock, f, 'LIMIT', 'server busy');
         return;
       }
       releaseLimit = slot.release || null;
       if (!this._admitRateLimit(parsed)) {
+        this._traceStreamRejected(f, parsed.serviceKey, parsed.methodName, 'LIMIT', 'rate limited');
         this._sendRst(sock, f, 'LIMIT', 'rate limited'); return;
       }
       const bidiOpts = this._bidiHandlers.get(key);
@@ -965,15 +1025,22 @@ class Server {
         const sender = this._makeSender(sock, f);
         streamSenders.set(Number(f.streamId), sender);
         const ctx = this._callContext(f, parsed, auth.principal);
+        const { span, traceId, spanId } = this._startStreamSpan(f, parsed.serviceKey, parsed.methodName);
+        ctx.traceId = traceId;
+        ctx.spanId = spanId;
         transferred = true;
+        let handlerErr = null;
         Promise.resolve()
           .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
-          .then(() => sender.close(), (e) => sender.error(e))
+          .then(() => sender.close(), (e) => { handlerErr = e; sender.error(e); })
           .finally(() => {
             bidiStreams.delete(Number(f.streamId));
             streamSenders.delete(Number(f.streamId));
             recv.closed = true;
             while (recv.waiters.length) recv.waiters.shift()(null);
+            // 客户端取消/断连时 sender 已置 cancelled，Span 用取消原因收尾。
+            this._endStreamSpan(span, sender, handlerErr
+              || (sender.isCancelled() ? new Error('client cancelled stream') : null));
             releaseStream();
           });
         return;
@@ -983,17 +1050,25 @@ class Server {
         const sender = this._makeSender(sock, f);
         streamSenders.set(Number(f.streamId), sender);
         const ctx = this._callContext(f, parsed, auth.principal);
+        const { span, traceId, spanId } = this._startStreamSpan(f, parsed.serviceKey, parsed.methodName);
+        ctx.traceId = traceId;
+        ctx.spanId = spanId;
         transferred = true;
+        let handlerErr = null;
         Promise.resolve()
           .then(() => callCtx.runWith(ctx,
             () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
-          .then(() => sender.close(), (e) => sender.error(e))
+          .then(() => sender.close(), (e) => { handlerErr = e; sender.error(e); })
           .finally(() => {
             streamSenders.delete(Number(f.streamId));
+            this._endStreamSpan(span, sender, handlerErr
+              || (sender.isCancelled() ? new Error('client cancelled stream') : null));
             releaseStream();
           });
         return;
       }
+      this._traceStreamRejected(f, parsed.serviceKey, parsed.methodName, 'BAD_REQUEST',
+        'no method ' + parsed.methodName);
       this._sendRst(sock, f, 'BAD_REQUEST', 'no method ' + parsed.methodName);
     } finally {
       if (!transferred) releaseStream();
@@ -1107,6 +1182,8 @@ class Server {
       },
       isCancelled() { return cancelled; },
       isClosed() { return terminal; },
+      /** 已推送的 STREAM_DATA 帧数，供链路追踪在流结束时写标签。 */
+      dataFrames() { return seq; },
       /**
        * 推一条 STREAM_DATA。返回 false 表示 socket 缓冲已满，生产者应
        * await sender.drain() 或改用 await sender.sendAsync(msg)。

@@ -21,6 +21,45 @@ type Span interface {
 	End(err error)
 }
 
+// Tagger 是可选的 Span 扩展。希望接收框架语义标签（stream、streamRole、
+// streamDataFrames 等）的实现方同时实现 Tag 即可。框架用类型断言探测，
+// 未实现时标签静默丢弃，因此既有 Tracer 实现无需改动。
+type Tagger interface {
+	Tag(key, value string)
+}
+
+// Tag 向 span 写入一个语义标签。span 为 nil、实现方未实现 Tagger、
+// 或 Tag 自身 panic 时一律忽略：追踪实现的问题不能影响 RPC。
+func Tag(span Span, key, value string) {
+	tagger, ok := span.(Tagger)
+	if !ok {
+		return
+	}
+	defer func() { _ = recover() }()
+	tagger.Tag(key, value)
+}
+
+// End 结束 span，并吞掉实现方在 End 里抛出的 panic，避免把已完成的调用
+// 变成连接级故障。
+func End(span Span, err error) {
+	if span == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	span.End(err)
+}
+
+// RejectedError 表示请求在进入业务处理器之前被框架拒绝：认证失败、限流、
+// 协议错误、方法不存在等。Tracer 实现可以据此把 span 标记成拒绝而不是业务失败。
+type RejectedError struct {
+	Code    string
+	Message string
+}
+
+func (e *RejectedError) Error() string {
+	return "rpc request rejected: " + e.Code + ": " + e.Message
+}
+
 // Tracer 创建 Span。StartSpan 在调用线程同步执行，实现里不要做阻塞 IO，
 // 否则会直接进入 RPC 的关键路径。
 //
