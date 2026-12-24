@@ -400,6 +400,8 @@ test('zookeeper session expiry rebuilds the client and re-registers instances', 
   const first = clients[0];
   const oldNodes = childrenOf(first, path);
   first.expire();
+  // 重连定时器必须持有事件循环，否则 Node 20 下 await ready() 会因循环耗尽而挂起。
+  assert.strictEqual(registry._reconnectTimer.hasRef(), true);
   await registry.ready();
 
   assert.strictEqual(clients.length, 2);

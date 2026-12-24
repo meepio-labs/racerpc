@@ -285,7 +285,9 @@ class ZooKeeperRegistry extends Registry {
       this._reconnectTimer = null;
       this._reconnect();
     }, delay);
-    if (this._reconnectTimer.unref) this._reconnectTimer.unref();
+    // 重连期间必须保持事件循环存活：调用方可能正 await ready()，
+    // 若定时器被 unref，Node 20 会在 Promise 挂起时直接结束进程。
+    // 生命周期仍由 close() 控制，关闭时会清理该定时器。
   }
 
   _clearReconnectTimer() {
