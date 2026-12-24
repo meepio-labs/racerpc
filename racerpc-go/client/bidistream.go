@@ -16,10 +16,12 @@ import (
 // BidiStream 双向流句柄。Send 发送业务消息，Recv 接收对端推送。
 // 适用于 client-streaming（只 Send 不 Recv，或 Recv 单个 close）与 bidi-streaming。
 type BidiStream struct {
-	conn      net.Conn
-	state     *streamState
-	streamID  int32
-	requestID int64
+	conn             net.Conn
+	state            *streamState
+	streamID         int32
+	requestID        int64
+	compress         frame.CompressType
+	compressMinBytes int
 
 	sendClosed atomic.Bool
 }
@@ -75,7 +77,7 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 		c.streamMu.Unlock()
 		return nil, fmt.Errorf("connection unavailable: reconnecting")
 	}
-	err = writeFrame(conn, req)
+	err = c.writeFrameTo(conn, req)
 	c.mu.Unlock()
 	if err != nil {
 		c.streamMu.Lock()
@@ -85,10 +87,12 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 	}
 
 	bs := &BidiStream{
-		conn:      conn,
-		state:     sh,
-		streamID:  streamID,
-		requestID: id,
+		conn:             conn,
+		state:            sh,
+		streamID:         streamID,
+		requestID:        id,
+		compress:         c.compress,
+		compressMinBytes: c.compressMinBytes,
 	}
 
 	if timeoutMillis > 0 {
@@ -131,7 +135,7 @@ func (b *BidiStream) Send(msg proto.Message) error {
 		RequestID:        b.requestID,
 		Body:             body,
 	}
-	return writeFrame(b.conn, f)
+	return writeFrameWith(b.conn, f, b.compress, b.compressMinBytes)
 }
 
 // CloseSend 告知对端 client 侧发送完毕（STREAM_CLOSE）。
@@ -147,7 +151,7 @@ func (b *BidiStream) CloseSend() error {
 		StreamID:         b.streamID,
 		RequestID:        b.requestID,
 	}
-	return writeFrame(b.conn, f)
+	return writeFrameWith(b.conn, f, b.compress, b.compressMinBytes)
 }
 
 // Recv 接收对端一条推送。流正常结束时返回 nil, io.EOF。
@@ -176,6 +180,6 @@ func (b *BidiStream) Close() error {
 		StreamID:         b.streamID,
 		RequestID:        b.requestID,
 	}
-	_ = writeFrame(b.conn, f)
+	_ = writeFrameWith(b.conn, f, b.compress, b.compressMinBytes)
 	return nil
 }

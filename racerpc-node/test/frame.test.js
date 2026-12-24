@@ -7,7 +7,7 @@ const {
   Frame, encode, decode, HEADER_LENGTH, GOLDEN_HEX,
   FRAME_REQUEST, FRAME_RESPONSE, CONSISTENCY_AP,
   MAX_BODY_LENGTH, MAX_ATTACH_LENGTH,
-  VERSION, COMPRESS_NONE,
+  VERSION, COMPRESS_NONE, COMPRESS_GZIP, COMPRESS_SNAPPY,
   ShortReadError, MagicMismatchError, FrameTooLargeError, UnsupportedHeaderError,
 } = require('../frame/frame.js');
 
@@ -119,11 +119,18 @@ test('decode rejects unsupported version', () => {
     (e) => e instanceof UnsupportedHeaderError && e.field === 'version');
 });
 
-test('decode rejects compression because v1 has no codec', () => {
+test('decode rejects reserved SNAPPY compression', () => {
   const buf = Buffer.from(encode(new Frame({ body: Buffer.from('hello') })));
-  buf[7] = 1; // GZIP 占位枚举，四端都没有解压实现
+  buf[7] = COMPRESS_SNAPPY;
   assert.throws(() => decode(buf),
     (e) => e instanceof UnsupportedHeaderError && e.field === 'compressType');
+});
+
+test('decode accepts GZIP compression', () => {
+  const body = Buffer.from('gzip-frame-'.repeat(300));
+  const buf = encode(new Frame({ body }), COMPRESS_GZIP, 1);
+  assert.strictEqual(buf[7], COMPRESS_GZIP);
+  assert.deepStrictEqual(decode(buf).frame.body, body);
 });
 
 test('decode accepts compress NONE', () => {

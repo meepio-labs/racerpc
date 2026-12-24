@@ -1,4 +1,4 @@
-"""帧头校验测试：v1 只接受版本 1 与压缩 NONE，服务端只接受 PROTOBUF 正文。"""
+"""帧头校验测试：v1 接受 NONE/GZIP，SNAPPY 保留但必须拒绝；服务端只接受 PROTOBUF 正文。"""
 import os
 import socket
 import sys
@@ -35,12 +35,21 @@ class FrameHeaderTest(unittest.TestCase):
             frame.decode(bytes(enc))
         self.assertIn("version", str(ctx.exception))
 
-    def test_rejects_compression(self):
+    def test_rejects_snappy_compression(self):
         enc = bytearray(frame.encode(frame.Frame(body=b"hello")))
-        enc[7] = 1  # GZIP 占位枚举，四端都没有解压实现
+        enc[7] = frame.COMPRESS_SNAPPY
         with self.assertRaises(frame.UnsupportedHeaderError) as ctx:
             frame.decode(bytes(enc))
-        self.assertIn("compressType", str(ctx.exception))
+        self.assertIn("SNAPPY", str(ctx.exception))
+
+    def test_accepts_gzip_compression(self):
+        body = b"gzip-frame-" * 300
+        enc = frame.encode(frame.Frame(body=body), frame.COMPRESS_GZIP)
+        self.assertEqual(frame.COMPRESS_GZIP, enc[7])
+        decoded, consumed = frame.decode(enc)
+        self.assertEqual(len(enc), consumed)
+        self.assertEqual(body, decoded.body)
+        self.assertEqual(frame.COMPRESS_GZIP, decoded.compress_type)
 
     def test_accepts_none_compression(self):
         enc = frame.encode(frame.Frame(body=b"hello", compress_type=frame.COMPRESS_NONE))

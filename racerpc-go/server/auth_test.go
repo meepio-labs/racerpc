@@ -145,7 +145,11 @@ func TestAuthRejectsStreamOpen(t *testing.T) {
 		RequestID:        22,
 		Body:             []byte{},
 	}
-	if _, err := conn.Write(frame.Encode(req)); err != nil {
+	encoded, err := frame.Encode(req)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, err := conn.Write(encoded); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

@@ -1,5 +1,7 @@
 'use strict';
 
+const zlib = require('node:zlib');
+
 // Frame codec：与 Java DefaultFrameCodec / Go frame / Python frame 逐字节一致。
 //
 // 布局（大端，34B 头）：
@@ -34,9 +36,11 @@ const SERIALIZE_PROTOBUF = 1;
 const SERIALIZE_HESSIAN2 = 2;
 const SERIALIZE_JSON = 3;
 
-// 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，四端都没有实现
-// 压缩与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把压缩字节当明文反序列化。
+// 压缩算法。GZIP 作用于 body，attachments 始终明文；SNAPPY 保留但未实现。
 const COMPRESS_NONE = 0;
+const COMPRESS_GZIP = 1;
+const COMPRESS_SNAPPY = 2;
+const DEFAULT_COMPRESS_MIN_BYTES = 1024;
 
 const CONSISTENCY_AP = 1;
 
@@ -60,16 +64,35 @@ class Frame {
   }
 }
 
-function encode(frame) {
-  const body = Buffer.isBuffer(frame.body) ? frame.body : Buffer.from(frame.body);
+function encode(frame, compressType = COMPRESS_NONE, minBytes = DEFAULT_COMPRESS_MIN_BYTES) {
+  let body = Buffer.isBuffer(frame.body) ? frame.body : Buffer.from(frame.body);
+  const version = frame.version || VERSION;
+  if (version !== VERSION) throw new UnsupportedHeaderError('version', version);
+  if (body.length > MAX_BODY_LENGTH) {
+    throw new FrameTooLargeError('bodyLength', body.length, MAX_BODY_LENGTH);
+  }
+  let wireCompressType = negotiateCompression(
+    frame.compressType || COMPRESS_NONE, compressType, body.length, minBytes);
+  if (wireCompressType === COMPRESS_GZIP) {
+    const compressed = zlib.gzipSync(body);
+    if (compressed.length < body.length && compressed.length <= MAX_BODY_LENGTH) {
+      body = compressed;
+    } else {
+      // 压缩无收益或压缩后越界，头部必须与实际 body 保持一致。
+      wireCompressType = COMPRESS_NONE;
+    }
+  }
   const attachBytes = encodeAttachments(frame.attachments);
+  if (attachBytes.length > MAX_ATTACH_LENGTH) {
+    throw new FrameTooLargeError('attachLength', attachBytes.length, MAX_ATTACH_LENGTH);
+  }
   const header = Buffer.alloc(HEADER_LENGTH);
   let off = 0;
   header.writeUInt32BE(MAGIC, off); off += 4;
-  header.writeUInt8(frame.version || VERSION, off); off += 1;
+  header.writeUInt8(version, off); off += 1;
   header.writeUInt8(frame.frameType, off); off += 1;
   header.writeUInt8(frame.serializeType, off); off += 1;
-  header.writeUInt8(frame.compressType || 0, off); off += 1;
+  header.writeUInt8(wireCompressType, off); off += 1;
   header.writeUInt8(frame.consistencyLevel, off); off += 1;
   header.writeUInt8(0, off); off += 1; // reserved
   header.writeUInt32BE(frame.streamId & 0xFFFFFFFF, off); off += 4;
@@ -81,6 +104,24 @@ function encode(frame) {
   header.writeUInt32BE(body.length, off); off += 4;
   header.writeUInt32BE(attachBytes.length, off); off += 4;
   return Buffer.concat([header, body, attachBytes]);
+}
+
+function negotiateCompression(frameType, configuredType, bodyLen, minBytes) {
+  if (frameType === COMPRESS_SNAPPY || configuredType === COMPRESS_SNAPPY) {
+    throw new UnsupportedHeaderError('compressType', COMPRESS_SNAPPY);
+  }
+  if (frameType !== COMPRESS_NONE && frameType !== COMPRESS_GZIP) {
+    throw new UnsupportedHeaderError('compressType', frameType);
+  }
+  if (configuredType !== COMPRESS_NONE && configuredType !== COMPRESS_GZIP) {
+    throw new UnsupportedHeaderError('compressType', configuredType);
+  }
+  if (frameType === COMPRESS_GZIP) return COMPRESS_GZIP;
+  if (minBytes < 0) minBytes = DEFAULT_COMPRESS_MIN_BYTES;
+  if (configuredType === COMPRESS_GZIP && bodyLen > 0 && bodyLen >= minBytes) {
+    return COMPRESS_GZIP;
+  }
+  return COMPRESS_NONE;
 }
 
 class ShortReadError extends Error {
@@ -106,6 +147,12 @@ class UnsupportedHeaderError extends Error {
     this.value = value;
   }
 }
+class CompressionError extends Error {
+  constructor(reason) {
+    super('compression error: ' + reason);
+    this.name = 'CompressionError';
+  }
+}
 
 // 从 buf 解码一个完整帧。返回 {frame, consumed}。
 // 半包抛 ShortReadError；magic 不匹配抛 MagicMismatchError；头部声明长度超限抛 FrameTooLargeError；
@@ -120,7 +167,12 @@ function decode(buf) {
   const frameType = buf.readUInt8(off); off += 1;
   const serializeType = buf.readUInt8(off); off += 1;
   const compressType = buf.readUInt8(off); off += 1;
-  if (compressType !== COMPRESS_NONE) throw new UnsupportedHeaderError('compressType', compressType);
+  if (compressType === COMPRESS_SNAPPY) {
+    throw new UnsupportedHeaderError('compressType', compressType);
+  }
+  if (compressType !== COMPRESS_NONE && compressType !== COMPRESS_GZIP) {
+    throw new UnsupportedHeaderError('compressType', compressType);
+  }
   const consistencyLevel = buf.readUInt8(off); off += 1;
   off += 1; // reserved
   const streamId = buf.readUInt32BE(off); off += 4;
@@ -138,7 +190,18 @@ function decode(buf) {
   }
   const total = HEADER_LENGTH + bodyLen + attachLen;
   if (buf.length < total) throw new ShortReadError();
-  const body = buf.subarray(HEADER_LENGTH, HEADER_LENGTH + bodyLen);
+  let body = buf.subarray(HEADER_LENGTH, HEADER_LENGTH + bodyLen);
+  if (compressType === COMPRESS_GZIP) {
+    try {
+      body = zlib.gunzipSync(body, { maxOutputLength: MAX_BODY_LENGTH });
+    } catch (e) {
+      if (e && e.code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new FrameTooLargeError(
+          'decompressedBodyLength', MAX_BODY_LENGTH + 1, MAX_BODY_LENGTH);
+      }
+      throw new CompressionError(String(e && e.message || e));
+    }
+  }
   const attachBytes = buf.subarray(HEADER_LENGTH + bodyLen, total);
   const frame = new Frame({
     version, frameType, serializeType, compressType, consistencyLevel,
@@ -196,9 +259,10 @@ module.exports = {
   FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
-  SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON, COMPRESS_NONE, CONSISTENCY_AP,
+  SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON,
+  COMPRESS_NONE, COMPRESS_GZIP, COMPRESS_SNAPPY, DEFAULT_COMPRESS_MIN_BYTES, CONSISTENCY_AP,
   GOLDEN_HEX,
   Frame, encode, decode,
-  ShortReadError, MagicMismatchError, FrameTooLargeError, UnsupportedHeaderError,
+  ShortReadError, MagicMismatchError, FrameTooLargeError, UnsupportedHeaderError, CompressionError,
   encodeAttachments, decodeAttachments,
 };

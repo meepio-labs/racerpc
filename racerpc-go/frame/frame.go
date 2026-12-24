@@ -1,6 +1,6 @@
 // Package frame 实现 Java DefaultFrameCodec 的等价编解码，逐字节兼容。
 //
-// 布局（大端，总头 32B）：
+// 布局（大端，总头 34B）：
 //
 //	magic(4) | version(1) | frameType(1) | serializeType(1) | compressType(1)
 //	| consistencyLevel(1) | reserved(1) | streamId(4) | requestId(8)
@@ -11,9 +11,12 @@
 package frame
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 )
 
 const (
@@ -57,13 +60,14 @@ const (
 	SerializeJSON     SerializeType = 3
 )
 
-// CompressType 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，
-// 四端都没有实现压缩与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把
-// 压缩字节当明文反序列化，报出的错误与真实原因完全无关。
+// CompressType 压缩算法。GZIP 作用于 body，attachments 始终明文；
+// SNAPPY 在协议中保留但四端都未实现，解码期必须拒绝。
 type CompressType byte
 
 const (
-	CompressNone CompressType = 0
+	CompressNone   CompressType = 0
+	CompressGzip   CompressType = 1
+	CompressSnappy CompressType = 2
 )
 
 // ConsistencyLevel 一致性级别，与 Java ConsistencyLevel 一致（AP=1, CP=2）。
@@ -94,22 +98,47 @@ func Heartbeat(kind FrameType, requestID int64) *Frame {
 }
 
 // Encode 把 Frame 编码为字节切片（含 34B 头 + body + attachments）。
-func Encode(f *Frame) []byte {
+// 不支持的版本或压缩类型会返回 *ErrUnsupportedHeader，避免写出接收端必然拒绝的帧。
+func Encode(f *Frame) ([]byte, error) {
 	body := f.Body
 	if body == nil {
 		body = []byte{}
 	}
+	version := f.Version
+	if version == 0 {
+		version = Version
+	}
+	if version != Version {
+		return nil, &ErrUnsupportedHeader{Field: "version", Value: version}
+	}
+	if len(body) > MaxBodyLength {
+		return nil, &ErrFrameTooLarge{Field: "bodyLength", Length: uint32(len(body)), Max: MaxBodyLength}
+	}
+	compressType := f.CompressType
+	if err := ValidateCompressType(compressType); err != nil {
+		return nil, err
+	}
+	if compressType == CompressGzip && len(body) > 0 {
+		if compressed, err := Gzip(body); err == nil && len(compressed) < len(body) && len(compressed) <= MaxBodyLength {
+			body = compressed
+		} else {
+			// 压缩无收益或越界时回退明文，接收端按头部 NONE 直接读取原始字节。
+			compressType = CompressNone
+		}
+	} else if compressType == CompressGzip {
+		compressType = CompressNone
+	}
 	attachBytes := EncodeAttachments(f.Attachments)
+	if len(attachBytes) > MaxAttachLength {
+		return nil, &ErrFrameTooLarge{Field: "attachLength", Length: uint32(len(attachBytes)), Max: MaxAttachLength}
+	}
 	out := make([]byte, 0, HeaderLength+len(body)+len(attachBytes))
 	hdr := make([]byte, HeaderLength)
 	binary.BigEndian.PutUint32(hdr[0:4], Magic)
-	hdr[4] = f.Version
-	if hdr[4] == 0 {
-		hdr[4] = Version
-	}
+	hdr[4] = version
 	hdr[5] = byte(f.FrameType)
 	hdr[6] = byte(f.SerializeType)
-	hdr[7] = byte(f.CompressType)
+	hdr[7] = byte(compressType)
 	hdr[8] = byte(f.ConsistencyLevel)
 	hdr[9] = 0 // reserved
 	binary.BigEndian.PutUint32(hdr[10:14], uint32(f.StreamID))
@@ -120,7 +149,7 @@ func Encode(f *Frame) []byte {
 	out = append(out, hdr...)
 	out = append(out, body...)
 	out = append(out, attachBytes...)
-	return out
+	return out, nil
 }
 
 // ErrShortRead 读到的字节不足以构成一个完整帧。
@@ -156,6 +185,24 @@ func (e *ErrUnsupportedHeader) Error() string {
 	return fmt.Sprintf("frame: unsupported %s %d", e.Field, e.Value)
 }
 
+// ValidateCompressType checks a v1 compression setting. SNAPPY is reserved but
+// not implemented, so both configuration and wire encoding must reject it.
+func ValidateCompressType(c CompressType) error {
+	if c != CompressNone && c != CompressGzip {
+		return &ErrUnsupportedHeader{Field: "compressType", Value: byte(c)}
+	}
+	return nil
+}
+
+// ErrCompression 正文压缩字节无法解压（数据损坏或不是 gzip），连接应被关闭。
+type ErrCompression struct {
+	Reason string
+}
+
+func (e *ErrCompression) Error() string {
+	return "frame: compression error: " + e.Reason
+}
+
 // Decode 从 in 解码一个完整帧。若字节不足返回 ErrShortRead（半包，调用方应等待更多数据）。
 // magic 不匹配返回 *ErrMagicMismatch，长度超限返回 *ErrFrameTooLarge，
 // 版本或压缩算法不受支持返回 *ErrUnsupportedHeader（均为协议错误，调用方应关闭连接）。
@@ -170,8 +217,8 @@ func Decode(in []byte) (*Frame, int, error) {
 	if v := in[4]; v != Version {
 		return nil, 0, &ErrUnsupportedHeader{Field: "version", Value: v}
 	}
-	if c := in[7]; c != byte(CompressNone) {
-		return nil, 0, &ErrUnsupportedHeader{Field: "compressType", Value: c}
+	if c := CompressType(in[7]); ValidateCompressType(c) != nil {
+		return nil, 0, &ErrUnsupportedHeader{Field: "compressType", Value: byte(c)}
 	}
 	if declared := binary.BigEndian.Uint32(in[26:30]); declared > uint32(MaxBodyLength) {
 		return nil, 0, &ErrFrameTooLarge{Field: "bodyLength", Length: declared, Max: MaxBodyLength}
@@ -199,7 +246,65 @@ func Decode(in []byte) (*Frame, int, error) {
 	bodyEnd := bodyStart + bodyLen
 	f.Body = make([]byte, bodyLen)
 	copy(f.Body, in[bodyStart:bodyEnd])
+	if f.CompressType == CompressGzip {
+		decompressed, err := Gunzip(f.Body, MaxBodyLength)
+		if err != nil {
+			return nil, 0, err
+		}
+		f.Body = decompressed
+	}
 	attachBytes := in[bodyEnd : bodyEnd+attachLen]
 	f.Attachments = DecodeAttachments(attachBytes)
 	return f, total, nil
+}
+
+// MaybeCompress 按策略给帧打上 GZIP 标记，实际压缩在 Encode 内完成。
+// minBytes<0 时使用 DefaultCompressMinBytes；0 表示压缩所有非空 body。
+func MaybeCompress(f *Frame, compress CompressType, minBytes int) {
+	if compress != CompressGzip || len(f.Body) == 0 {
+		return
+	}
+	if minBytes < 0 {
+		minBytes = DefaultCompressMinBytes
+	}
+	if len(f.Body) >= minBytes {
+		f.CompressType = CompressGzip
+	}
+}
+
+// DefaultCompressMinBytes 默认压缩阈值，与 Java CompressionConfig 一致。
+const DefaultCompressMinBytes = 1024
+
+// Gzip 压缩字节切片。
+func Gzip(in []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(in); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// Gunzip 解压并把输出限制在 max 字节内，防止压缩炸弹。
+func Gunzip(in []byte, max int) ([]byte, error) {
+	if len(in) == 0 {
+		return nil, &ErrCompression{Reason: "empty body marked as GZIP"}
+	}
+	r, err := gzip.NewReader(bytes.NewReader(in))
+	if err != nil {
+		return nil, &ErrCompression{Reason: "invalid gzip body"}
+	}
+	defer r.Close()
+	var buf bytes.Buffer
+	limited := io.LimitReader(r, int64(max)+1)
+	if _, err := buf.ReadFrom(limited); err != nil {
+		return nil, &ErrCompression{Reason: err.Error()}
+	}
+	if buf.Len() > max {
+		return nil, &ErrFrameTooLarge{Field: "decompressedBodyLength", Length: uint32(buf.Len()), Max: max}
+	}
+	return buf.Bytes(), nil
 }

@@ -14,17 +14,31 @@ import java.util.Map;
  * | body | attachments
  * <p>
  * v1 发送时 reserved 写 0，接收时忽略；streamId 从偏移 10 开始。
+ * <p>
+ * compressType 描述 body 在线路上的编码方式，attachments 始终明文。encode 侧按
+ * {@link CompressionConfig} 的阈值决定是否压缩，压缩无收益时回退 NONE；decode 侧按头部
+ * 标识解压并限制解压后大小。Frame 对象内的 body 在解码后始终是明文。
  */
 public class DefaultFrameCodec implements FrameCodec {
 
     private final AttachmentsCodec attachmentsCodec;
+    private final CompressionConfig compression;
 
     public DefaultFrameCodec() {
-        this(new DefaultAttachmentsCodec());
+        this(new DefaultAttachmentsCodec(), CompressionConfig.none());
     }
 
     public DefaultFrameCodec(AttachmentsCodec attachmentsCodec) {
+        this(attachmentsCodec, CompressionConfig.none());
+    }
+
+    public DefaultFrameCodec(CompressionConfig compression) {
+        this(new DefaultAttachmentsCodec(), compression);
+    }
+
+    public DefaultFrameCodec(AttachmentsCodec attachmentsCodec, CompressionConfig compression) {
         this.attachmentsCodec = attachmentsCodec;
+        this.compression = compression == null ? CompressionConfig.none() : compression;
     }
 
     @Override
@@ -42,11 +56,27 @@ public class DefaultFrameCodec implements FrameCodec {
             throw new FrameProtocolException("missing frame header field");
         }
 
+        CompressType wireCompressType = frame.getCompressType();
+        if (wireCompressType == CompressType.NONE && compression.shouldCompress(body.length)) {
+            wireCompressType = compression.getType();
+        }
+        if (wireCompressType == CompressType.GZIP) {
+            byte[] compressed = FrameCompression.gzip(body);
+            // 压缩无收益或压缩后越界时回退明文，接收端按头部 NONE 直接读取原始字节。
+            if (compressed.length < body.length && compressed.length <= ProtocolConstants.MAX_BODY_LENGTH) {
+                body = compressed;
+            } else {
+                wireCompressType = CompressType.NONE;
+            }
+        } else if (wireCompressType == CompressType.SNAPPY) {
+            throw new FrameProtocolException("SNAPPY compression is reserved but not implemented");
+        }
+
         out.writeInt(ProtocolConstants.MAGIC);
         out.writeByte(frame.getVersion());
         out.writeByte(frame.getFrameType().code());
         out.writeByte(frame.getSerializeType().code());
-        out.writeByte(frame.getCompressType().code());
+        out.writeByte(wireCompressType.code());
         out.writeByte(frame.getConsistencyLevel().code());
         out.writeByte(0); // reserved
         out.writeInt(frame.getStreamId());
@@ -91,11 +121,8 @@ public class DefaultFrameCodec implements FrameCodec {
         FrameType frameType = FrameType.of(in.readByte());
         SerializeType serializeType = SerializeType.of(in.readByte());
         CompressType compressType = CompressType.of(in.readByte());
-        if (compressType != CompressType.NONE) {
-            // v1 只传未压缩正文：GZIP/SNAPPY 只是枚举占位，四端都没有解压实现。
-            // 放行会让压缩字节进入反序列化，报出的错误与真实原因无关。
-            throw new FrameProtocolException("unsupported RACE compressType: " + compressType
-                    + ", v1 only transports uncompressed bodies");
+        if (compressType == CompressType.SNAPPY) {
+            throw new FrameProtocolException("unsupported RACE compressType: SNAPPY, reserved but not implemented");
         }
         ConsistencyLevel consistencyLevel = ConsistencyLevel.of(in.readByte());
         in.readByte(); // reserved
@@ -116,6 +143,9 @@ public class DefaultFrameCodec implements FrameCodec {
         byte[] body = new byte[bodyLength];
         if (bodyLength > 0) {
             in.readBytes(body);
+        }
+        if (compressType == CompressType.GZIP) {
+            body = FrameCompression.gunzip(body, ProtocolConstants.MAX_BODY_LENGTH);
         }
         byte[] attachments = new byte[attachLength];
         if (attachLength > 0) {

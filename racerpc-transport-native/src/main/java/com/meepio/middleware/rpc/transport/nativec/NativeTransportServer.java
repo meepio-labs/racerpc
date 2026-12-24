@@ -1,6 +1,8 @@
 package com.meepio.middleware.rpc.transport.nativec;
 
 import com.meepio.middleware.rpc.protocol.Frame;
+import com.meepio.middleware.rpc.protocol.CompressionConfig;
+import com.meepio.middleware.rpc.protocol.DefaultFrameCodec;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -31,15 +33,21 @@ public class NativeTransportServer implements TransportServer {
     private Consumer<Frame> onFrame;
     private Consumer<Frame> sendBackHook;
     private final SslContext sslContext;
+    private final CompressionConfig compression;
     private volatile int maxConnections = DEFAULT_MAX_CONNECTIONS;
     private final AtomicInteger activeConnections = new AtomicInteger();
 
     public NativeTransportServer() {
-        this(null);
+        this(null, CompressionConfig.none());
     }
 
     public NativeTransportServer(SslContext sslContext) {
+        this(sslContext, CompressionConfig.none());
+    }
+
+    public NativeTransportServer(SslContext sslContext, CompressionConfig compression) {
         this.sslContext = sslContext;
+        this.compression = compression == null ? CompressionConfig.none() : compression;
     }
 
     public void setSendBackHook(Consumer<Frame> hook) {
@@ -96,8 +104,8 @@ public class NativeTransportServer implements TransportServer {
                         if (sslContext != null) {
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
                         }
-                        ch.pipeline().addLast(new FrameDecoder());
-                        ch.pipeline().addLast(new FrameEncoder());
+                        ch.pipeline().addLast(new FrameDecoder(new DefaultFrameCodec(compression)));
+                        ch.pipeline().addLast(new FrameEncoder(new DefaultFrameCodec(compression)));
                         ch.pipeline().addLast(new NativeHeartbeatHandler(0));
                         ch.pipeline().addLast(new ServerFrameHandler(onFrame, sendBackHook));
                     }

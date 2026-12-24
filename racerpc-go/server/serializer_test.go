@@ -35,7 +35,11 @@ func TestServerRejectsUnsupportedSerializer(t *testing.T) {
 		RequestID:        7,
 		Body:             []byte("hessian-bytes"),
 	}
-	if _, err := conn.Write(frame.Encode(req)); err != nil {
+	encoded, err := frame.Encode(req)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, err := conn.Write(encoded); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -79,7 +83,11 @@ func TestServerRejectsUnsupportedSerializerOnStream(t *testing.T) {
 		RequestID:        12,
 		Body:             []byte("{}"),
 	}
-	if _, err := conn.Write(frame.Encode(req)); err != nil {
+	encoded, err := frame.Encode(req)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, err := conn.Write(encoded); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

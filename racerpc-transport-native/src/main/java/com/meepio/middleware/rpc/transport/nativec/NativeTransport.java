@@ -2,6 +2,8 @@ package com.meepio.middleware.rpc.transport.nativec;
 
 import com.meepio.middleware.rpc.protocol.Frame;
 import com.meepio.middleware.rpc.protocol.InvocationContext;
+import com.meepio.middleware.rpc.protocol.CompressionConfig;
+import com.meepio.middleware.rpc.protocol.DefaultFrameCodec;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
 import com.meepio.middleware.rpc.transport.Transport;
 import io.netty.bootstrap.Bootstrap;
@@ -46,6 +48,7 @@ public class NativeTransport implements Transport {
     private final SslContext sslContext;
     private final String tlsServerName;
     private final boolean verifyTlsPeer;
+    private final CompressionConfig compression;
 
     public NativeTransport(InstanceInfo instance) {
         this(instance, NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS,
@@ -67,12 +70,20 @@ public class NativeTransport implements Transport {
 
     NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis,
                     SslContext sslContext, String tlsServerName, boolean verifyTlsPeer) {
+        this(instance, intervalMillis, timeoutMillis, sslContext, tlsServerName, verifyTlsPeer,
+                CompressionConfig.none());
+    }
+
+    NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis,
+                    SslContext sslContext, String tlsServerName, boolean verifyTlsPeer,
+                    CompressionConfig compression) {
         this.instance = instance;
         this.intervalMillis = intervalMillis;
         this.timeoutMillis = timeoutMillis;
         this.sslContext = sslContext;
         this.tlsServerName = tlsServerName;
         this.verifyTlsPeer = verifyTlsPeer;
+        this.compression = compression == null ? CompressionConfig.none() : compression;
     }
 
     public int getReconnectCount() {
@@ -99,8 +110,8 @@ public class NativeTransport implements Transport {
                             }
                             ch.pipeline().addLast(handler);
                         }
-                        ch.pipeline().addLast(new FrameDecoder());
-                        ch.pipeline().addLast(new FrameEncoder());
+                        ch.pipeline().addLast(new FrameDecoder(new DefaultFrameCodec(compression)));
+                        ch.pipeline().addLast(new FrameEncoder(new DefaultFrameCodec(compression)));
                         if (intervalMillis > 0) {
                             ch.pipeline().addLast(new IdleStateHandler(
                                     intervalMillis, 0, 0, TimeUnit.MILLISECONDS));

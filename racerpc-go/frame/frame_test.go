@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 			"grayTag": "gray",
 		},
 	}
-	enc := Encode(original)
+	enc := mustEncode(t, original)
 	got, n, err := Decode(enc)
 	if err != nil {
 		t.Fatalf("decode failed: %v", err)
@@ -110,7 +111,7 @@ func TestDecodeAcceptsFramesAtLimit(t *testing.T) {
 		ConsistencyLevel: ConsistencyAP,
 		Body:             make([]byte, MaxBodyLength),
 	}
-	enc := Encode(f)
+	enc := mustEncode(t, f)
 	got, n, err := Decode(enc)
 	if err != nil {
 		t.Fatalf("decode at limit failed: %v", err)
@@ -127,7 +128,7 @@ func TestDecodeAcceptsFramesAtLimit(t *testing.T) {
 // 多 attachment 的语义等价由 TestEncodeDecodeRoundTrip 覆盖。
 func TestGoldenBytesMatchJava(t *testing.T) {
 	golden, _ := hex.DecodeString(GoldenHex)
-	enc := Encode(goldenFrame())
+	enc := mustEncode(t, goldenFrame())
 	if !bytes.Equal(enc, golden) {
 		t.Fatalf("Go frame bytes != Java golden\n go:  %s\n java:%s",
 			hex.EncodeToString(enc), GoldenHex)
@@ -152,14 +153,41 @@ func goldenFrame() *Frame {
 }
 
 func TestEncodeDefaultsToVersionOne(t *testing.T) {
-	if version := Encode(&Frame{FrameType: FrameRequest})[4]; version != Version {
+	if version := mustEncode(t, &Frame{FrameType: FrameRequest})[4]; version != Version {
 		t.Fatalf("default wire version = %d; want %d", version, Version)
+	}
+}
+
+func TestEncodeRejectsUnsupportedVersion(t *testing.T) {
+	_, err := Encode(&Frame{FrameType: FrameRequest, Version: Version + 1})
+	bad, ok := err.(*ErrUnsupportedHeader)
+	if !ok || bad.Field != "version" {
+		t.Fatalf("want version header error, got %v", err)
+	}
+}
+
+func TestEncodeRejectsOversizedBody(t *testing.T) {
+	_, err := Encode(&Frame{FrameType: FrameRequest, Body: make([]byte, MaxBodyLength+1)})
+	tooLarge, ok := err.(*ErrFrameTooLarge)
+	if !ok || tooLarge.Field != "bodyLength" {
+		t.Fatalf("want bodyLength error, got %v", err)
+	}
+}
+
+func TestEncodeRejectsOversizedAttachments(t *testing.T) {
+	_, err := Encode(&Frame{
+		FrameType:   FrameRequest,
+		Attachments: map[string]string{"value": strings.Repeat("x", MaxAttachLength)},
+	})
+	tooLarge, ok := err.(*ErrFrameTooLarge)
+	if !ok || tooLarge.Field != "attachLength" {
+		t.Fatalf("want attachLength error, got %v", err)
 	}
 }
 
 // Java DefaultFrameCodec 会拒绝未知版本，Go 必须同样拒绝，否则协议升版时四端行为分叉。
 func TestDecodeRejectsUnsupportedVersion(t *testing.T) {
-	enc := Encode(&Frame{FrameType: FrameRequest, SerializeType: SerializeProtobuf, ConsistencyLevel: ConsistencyAP})
+	enc := mustEncode(t, &Frame{FrameType: FrameRequest, SerializeType: SerializeProtobuf, ConsistencyLevel: ConsistencyAP})
 	enc[4] = Version + 1
 	_, _, err := Decode(enc)
 	bad, ok := err.(*ErrUnsupportedHeader)
@@ -168,17 +196,35 @@ func TestDecodeRejectsUnsupportedVersion(t *testing.T) {
 	}
 }
 
-// v1 没有实现压缩：收到 GZIP 标识必须当协议错误，不能把压缩字节当明文交给反序列化。
-func TestDecodeRejectsCompression(t *testing.T) {
-	enc := Encode(&Frame{
-		FrameType:        FrameRequest,
-		SerializeType:    SerializeProtobuf,
-		CompressType:     1, // GZIP 占位值
-		ConsistencyLevel: ConsistencyAP,
-	})
+// SNAPPY 只是协议保留值：四端未实现，收到必须当协议错误，不能把压缩字节当明文交给反序列化。
+func TestDecodeRejectsSnappy(t *testing.T) {
+	enc := rawFrame(Version, byte(CompressSnappy), []byte("compressed"))
 	_, _, err := Decode(enc)
 	bad, ok := err.(*ErrUnsupportedHeader)
 	if !ok || bad.Field != "compressType" {
 		t.Fatalf("want compressType header error, got %v", err)
 	}
+}
+
+func TestEncodeRejectsSnappy(t *testing.T) {
+	_, err := Encode(&Frame{
+		FrameType:        FrameRequest,
+		SerializeType:    SerializeProtobuf,
+		CompressType:     CompressSnappy,
+		ConsistencyLevel: ConsistencyAP,
+		Body:             []byte("plain"),
+	})
+	bad, ok := err.(*ErrUnsupportedHeader)
+	if !ok || bad.Field != "compressType" {
+		t.Fatalf("want compressType header error, got %v", err)
+	}
+}
+
+func mustEncode(t *testing.T, f *Frame) []byte {
+	t.Helper()
+	wire, err := Encode(f)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	return wire
 }
