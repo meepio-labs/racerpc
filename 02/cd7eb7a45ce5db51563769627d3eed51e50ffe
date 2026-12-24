@@ -1,0 +1,30 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 271-272
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 56-60,64
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 98-99,110-111,186,247-266,327-331
+racerpc-go/client/pending_limit_test.go
+  h_3407f4a8b1f0e2 1-150
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 53-57,61
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 19-21,90-93,157-175,200-204,270-272
+racerpc-node/test/client_pending_limit.test.js
+  h_3407f4a8b1f0e2 1-101
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 156-157,207,235-252,317-337,364-365,369-371
+racerpc-python/tests/test_client_pending_limit.py
+  h_3407f4a8b1f0e2 1-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "02cd7eb7a45ce5db51563769627d3eed51e50ffe",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
