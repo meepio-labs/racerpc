@@ -1,0 +1,24 @@
+README.md
+  h_3407f4a8b1f0e2 95
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 650-660
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 156-158
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 56-59,84-85,112-113,130,155-162,650,718-738
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 205-206,213-215,217
+racerpc-go/server/write_timeout_test.go
+  h_3407f4a8b1f0e2 1-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "35d6c6ef7714c01a11e1542961ce192542947e95",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
