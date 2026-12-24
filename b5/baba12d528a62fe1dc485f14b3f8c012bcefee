@@ -1,0 +1,80 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 12
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1011,1022
+racerpc-go/client/cluster.go
+  h_3407f4a8b1f0e2 42,44-50,72-79,89-91,93-94,97-107,110,112,114-126,251-252,254-260
+racerpc-go/client/cluster_test.go
+  h_3407f4a8b1f0e2 6,29-48,67,237-343
+racerpc-go/registry/consul.go
+  h_3407f4a8b1f0e2 49-50,55,196-202,204,207,209-210,214,216-227,229-232,234,239-240,250-268,289-290,294,309,333
+racerpc-go/registry/consul_test.go
+  h_3407f4a8b1f0e2 200-250
+racerpc-go/registry/group.go
+  h_3407f4a8b1f0e2 1-98
+racerpc-go/registry/nacos.go
+  h_3407f4a8b1f0e2 28-32,40-65,85,137-172,174,183-187,190-201,203-219,223,225,227-253,284-289,295,298,301-304
+racerpc-go/registry/nacos_config_test.go
+  h_3407f4a8b1f0e2 68-94
+racerpc-go/registry/registry.go
+  h_3407f4a8b1f0e2 18,21-22,52-53,71-97
+racerpc-go/registry/static.go
+  h_3407f4a8b1f0e2 4,13,20,55-64,67-72,74,76,82-94,111,115-116,119
+racerpc-go/registry/static_test.go
+  h_3407f4a8b1f0e2 6,113-159
+racerpc-go/registry/zookeeper.go
+  h_3407f4a8b1f0e2 55-56,168-174,176,179,181,185-186,188-194,196-201,209-211,213,215-218,223-224,234-264,560-564,566-567,607,627,632
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 31,37-49,123-134
+racerpc-node/registry/consul.js
+  h_3407f4a8b1f0e2 11,101-115,118-119,126,129-130,141-150,187-194
+racerpc-node/registry/listeners.js
+  h_3407f4a8b1f0e2 1-94
+racerpc-node/registry/nacos.js
+  h_3407f4a8b1f0e2 11,86-100,111,126-135,171-178
+racerpc-node/registry/registry.js
+  h_3407f4a8b1f0e2 9-10,49-52,61,81-86,88-89,93-101,110,114-116
+racerpc-node/registry/zookeeper.js
+  h_3407f4a8b1f0e2 16,139-146,150,154,169-178,419,421
+racerpc-node/test/cluster.test.js
+  h_3407f4a8b1f0e2 110,112,117,121-151
+racerpc-node/test/consul_registry.test.js
+  h_3407f4a8b1f0e2 199-254,281-292
+racerpc-node/test/nacos_registry.test.js
+  h_3407f4a8b1f0e2 140-192,246-257
+racerpc-node/test/zookeeper_registry.test.js
+  h_3407f4a8b1f0e2 385-430
+racerpc-python/racerpc/cluster_client.py
+  h_3407f4a8b1f0e2 35,41,43-45,47,49,52-53,55-66,146,148,150-154
+racerpc-python/racerpc/registry/base.py
+  h_3407f4a8b1f0e2 76-79
+racerpc-python/racerpc/registry/consul.py
+  h_3407f4a8b1f0e2 20,94,97,113,233-242,250-259
+racerpc-python/racerpc/registry/listeners.py
+  h_3407f4a8b1f0e2 1-66
+racerpc-python/racerpc/registry/nacos.py
+  h_3407f4a8b1f0e2 15,83-96,107,110,143-163,174,176-190,192-202,206-225,228,249-253,256-260
+racerpc-python/racerpc/registry/static.py
+  h_3407f4a8b1f0e2 10,17,38-39,41-45,47-50,54-62,74,77-78,81
+racerpc-python/racerpc/registry/zookeeper.py
+  h_3407f4a8b1f0e2 18,160,162,166,227,252-253,301-322,325-339
+racerpc-python/tests/test_cluster_client.py
+  h_3407f4a8b1f0e2 6,33-46,212-229,237-261
+racerpc-python/tests/test_consul_registry.py
+  h_3407f4a8b1f0e2 197-219
+racerpc-python/tests/test_registry.py
+  h_3407f4a8b1f0e2 3,80-119,189-203,285-358
+racerpc-python/tests/test_zookeeper_registry.py
+  h_3407f4a8b1f0e2 86,119-133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b5baba12d528a62fe1dc485f14b3f8c012bcefee",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
