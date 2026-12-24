@@ -1,0 +1,18 @@
+docs/链路追踪.md
+  h_3407f4a8b1f0e2 94-95
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 1053-1054,1078,1111,1125
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 1128-1138,1173,1188,1197,1206,1229,1264-1265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "32ce85b355f510f93a711144665c98cf4be90c41",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
