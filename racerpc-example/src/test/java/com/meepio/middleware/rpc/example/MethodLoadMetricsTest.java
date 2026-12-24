@@ -66,7 +66,8 @@ public class MethodLoadMetricsTest {
         client.setMetricsProvider(metrics);
         InstanceInfo dest = new InstanceInfo().setHost("127.0.0.1").setPort(server.getTransportServer().boundPort());
         try {
-            timedQuery(client, dest).get(5, TimeUnit.SECONDS); // warm up the connection and codecs
+            // 冷 JVM 首次请求要加载序列化、Netty 和指标类，给足时间；后续断言仍按 5s 上限校验。
+            timedQuery(client, dest).get(20, TimeUnit.SECONDS);
             List<Long> baseline = new ArrayList<>();
             for (int i = 0; i < QUERIES; i++) baseline.add(timedQuery(client, dest).get(5, TimeUnit.SECONDS));
             List<CompletableFuture<Object>> exports = new ArrayList<>();
