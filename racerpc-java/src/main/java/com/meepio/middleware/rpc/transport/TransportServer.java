@@ -16,6 +16,9 @@ public interface TransportServer {
     /** Report +1 on connection establishment and -1 on termination. */
     default void onConnectionChange(java.util.function.BiConsumer<String, Integer> observer) { }
 
+    /** Observe inbound connections that have closed. Transports without connection context may ignore it. */
+    default void onConnectionClosed(Consumer<Object> observer) { }
+
     /** Cap concurrently accepted inbound connections. Values <= 0 disable the cap. */
     default void setMaxConnections(int maxConnections) { }
 

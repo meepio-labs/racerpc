@@ -146,6 +146,43 @@ public class HelloConsumer {
 
 `@RpcReferenced` 注入的动态代理，调用时自动：服务发现 → 负载均衡 → 容错 → 远程调用。
 
+### 3.5 Java 双向流与 client-streaming
+
+Provider 用 `exportBidiStream` 按服务键和方法名发布流式处理器。处理器在独立线程中运行，用 `receive` 循环读取客户端消息，`null` 表示客户端已调用 `closeSend`。
+
+```java
+server.exportBidiStream(serviceKey, "chat", new BidiStreamService<ChatReq, ChatResp>() {
+    @Override
+    public ChatReq newClientMessage() {
+        return ChatReq.getDefaultInstance();
+    }
+
+    @Override
+    public void handle(BidiStreamReceiver<ChatReq> receiver, StreamSender sender) throws Exception {
+        ChatReq request;
+        while ((request = receiver.receive(3000L)) != null) {
+            sender.send(ChatResp.newBuilder().setText(request.getText()).build());
+        }
+        sender.close();
+    }
+});
+```
+
+Consumer 通过 `RpcClient.invokeBidiStream` 获取 `BidiStream`。消息可以持续双向收发，调用 `closeSend` 后仍可读取 Provider 的剩余响应，`receive` 返回 `null` 表示正常结束。超时、`STREAM_RST`、连接断开或反序列化失败会抛出 `RpcException`。
+
+```java
+BidiStream<ChatResp> stream = client.invokeBidiStream(
+        instance, request, InvocationContext.current(), 30_000L, ChatResp.class);
+stream.send(new ChatReq("hello"));
+stream.closeSend();
+ChatResp response;
+while ((response = stream.receive(3000L)) != null) {
+    // 处理 Provider 推送
+}
+```
+
+Java bidi 首版只开放 native RACE。服务端默认最多同时运行 256 个 bidi handler，可用 `server.setMaxBidiStreams(n)` 在启动前调整；每个会话的入站队列上限为 64 条，队列满会以 `LIMIT` 重置该流。标准 gRPC、Thrift 和 gRPC-standard 入口暂不接受 bidi 会话。
+
 ---
 
 ## 4. 配置项
@@ -938,7 +975,7 @@ mvn -o test                      # 全量测试
 
 1. ~~**并发响应丢失**~~：**批次二已修复**。根因是 NativeTransport.send 触发非受控重连 + 多 EventLoopGroup 泄漏 + ChannelHolder.last() 串 channel。重构为 static 共享 EventLoopGroup + send 不重连 + ServerChannelRegistry 按 requestId→channel 精确映射 + 协议解码 magic 不匹配断连后，400 并发 0 丢失（见 RpcConcurrencyTest）。
 2. **进程内静态注册表**：StaticRegistry 仅同 JVM 可见。跨进程 Nacos 接入步骤见第 6 节。
-3. **流式调用（批次二新增）**：server-streaming 已实现，见 `StreamService` + `RpcClient.invokeStream` + `RpcStreamTest`。client-streaming / bidi 后续批次。
+3. **流式调用**：Java 的 server-streaming 见 `StreamService` + `RpcClient.invokeStream`，client-streaming 与 bidi 见 `BidiStreamService` + `RpcClient.invokeBidiStream`。Java bidi 当前只支持 native RACE；Go、Node.js、Python 走各自的流式 API。
 4. ~~**仅自研协议栈**~~：**批次三已交付 gRPC 双栈**（racerpc-transport-grpc），见 `GrpcConformanceTest`。Transport SPI 协议无关，配置切换 `rpc.transport.type=grpc`。
 5. ~~**IDL codegen 未接入**~~：**批次三已交付 `RpcStubGenerator`，批次四已封装 protoc plugin + Maven 插件**。`RpcProtocPlugin` 实现标准 protoc 插件协议，`racerpc-codegen-maven-plugin` 提供 `racerpc-codegen:generate` goal（读 descriptorSet 或自动调起 protoc）。批次四已切 Protobuf 序列化（`rpc.serialize.type=PROTOBUF`），payload 走 protobuf wire format 打通跨语言互通前提。
 6. ~~**治理能力尚未接入调用链路**~~：**批次三已接入**。限流经 `RateLimitFilter`（Provider 端 `RpcServer.start(port, filter)`）+ 熔断经 `CircuitBreakerInvoker`（Consumer 端 ClusterInvoker 装饰器），见 `GovernanceIntegrationTest`。优雅上下线经 `LifecycleManager`（markDraining + unregister + 等 inFlight 归零），见 `GracefulShutdownTest`。

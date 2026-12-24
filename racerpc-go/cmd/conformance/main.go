@@ -16,8 +16,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/client"
@@ -33,6 +35,7 @@ func main() {
 	addr := flag.String("addr", "", "client: target addr host:port")
 	message := flag.String("message", "hi", "client: echo message")
 	stream := flag.Bool("stream", false, "client: invoke server-streaming instead of unary")
+	bidi := flag.Bool("bidi", false, "client: invoke bidirectional streaming")
 	trace := flag.String("trace", "", "client: send this traceId plus fixed spanId/grayTag/tenantId as attachments")
 	flag.Parse()
 
@@ -40,7 +43,9 @@ func main() {
 	case "server":
 		runServer(*port)
 	case "client":
-		if *stream {
+		if *bidi {
+			runBidiClient(*addr, *message)
+		} else if *stream {
 			runStreamClient(*addr, *message)
 		} else {
 			runClient(*addr, *message, *trace)
@@ -49,6 +54,52 @@ func main() {
 		fmt.Fprintln(os.Stderr, "unknown mode:", *mode)
 		os.Exit(2)
 	}
+}
+
+// runBidiClient 调用对端的双向流方法，发送三条消息、半关闭后收集三条响应。
+func runBidiClient(addr, message string) {
+	if addr == "" {
+		fmt.Fprintln(os.Stderr, "client: -addr required")
+		os.Exit(2)
+	}
+	cli, err := client.Dial(addr)
+	if err != nil {
+		fmt.Println("ERR dial:", err)
+		return
+	}
+	defer cli.Close()
+	bs, err := cli.InvokeBidiStream(
+		"default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "bidi",
+		[]proto.Message{&pb.EchoReq{Message: message}},
+		func() proto.Message { return &pb.EchoResp{} }, 5000)
+	if err != nil {
+		fmt.Println("ERR bidi open:", err)
+		return
+	}
+	for i := 1; i <= 3; i++ {
+		if err := bs.Send(&pb.EchoReq{Message: fmt.Sprintf("%s-%d", message, i)}); err != nil {
+			fmt.Println("ERR bidi send:", err)
+			return
+		}
+	}
+	if err := bs.CloseSend(); err != nil {
+		fmt.Println("ERR bidi close-send:", err)
+		return
+	}
+	values := make([]string, 0, 3)
+	for len(values) < 3 {
+		msg, err := bs.Recv()
+		if err != nil {
+			fmt.Println("ERR bidi recv:", err)
+			return
+		}
+		values = append(values, msg.(*pb.EchoResp).GetMessage())
+	}
+	if _, err := bs.Recv(); err != io.EOF {
+		fmt.Println("ERR bidi close:", err)
+		return
+	}
+	fmt.Printf("OKBIDI %d|%s\n", len(values), strings.Join(values, ","))
 }
 
 func runServer(port string) {
@@ -138,7 +189,7 @@ func runStreamClient(addr, message string) {
 }
 
 type streamCollector struct {
-	onData     func(seq int, m proto.Message)
+	onData    func(seq int, m proto.Message)
 	completed bool
 	err       error
 }

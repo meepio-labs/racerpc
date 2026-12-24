@@ -43,6 +43,11 @@ final class ProtocolListeners implements TransportServer {
     }
 
     @Override
+    public void onConnectionClosed(Consumer<Object> observer) {
+        servers.values().forEach(server -> server.onConnectionClosed(observer));
+    }
+
+    @Override
     public void setMaxConnections(int maxConnections) {
         servers.values().forEach(server -> server.setMaxConnections(maxConnections));
     }

@@ -208,6 +208,15 @@ go run ./cmd/raceping -timeout 2s 127.0.0.1:18888</code></pre>
         .invoke(provider, request, new InvocationContext(), 5000)
         .get(6, TimeUnit.SECONDS);
 System.out.println(response.getMessage());</code></pre><p class="source"><a href="../../racerpc-example/src/main/java/com/meepio/middleware/rpc/example/quickstart/EchoDemo.java">Java 客户端完整实现 ↗</a> <a href="../../racerpc-example/src/main/proto/demo/echo.proto">消息契约 ↗</a></p>
+<h2>双向流与 client-streaming</h2><p>Provider 用 <code>exportBidiStream</code> 把服务键和方法名绑定到 <code>BidiStreamService</code>。Consumer 用 <code>invokeBidiStream</code> 获取句柄，可以连续 <code>send</code>，用 <code>closeSend</code> 半关闭发送方向，再继续 <code>receive</code> 读取剩余响应。正常结束时 <code>receive</code> 返回 <code>null</code>。</p>
+<pre data-label="Java · Consumer"><code>BidiStream&lt;ChatResp&gt; stream = client.invokeBidiStream(
+        provider, request, InvocationContext.current(), 30_000L, ChatResp.class);
+stream.send(new ChatReq("hello"));
+stream.closeSend();
+ChatResp response;
+while ((response = stream.receive(3000L)) != null) {
+    System.out.println(response.getText());
+}</code></pre><p>Java bidi 首版只走 native RACE，标准 gRPC、Thrift 和 gRPC-standard 入口暂不接受 bidi。服务端默认最多同时运行 256 个 handler，可在启动前用 <code>setMaxBidiStreams</code> 调整。</p>
 <a class="next" href="#errors">回包与预期不符？查看常见错误 →</a></section>
 <section data-page id="go"><div class="crumb">调用服务 / Go</div><h1>用 Go 调用服务</h1><p class="lead">通过原生 TCP 长连接发送一个 Protobuf 请求，读取 Java Provider 返回的 Echo 消息。</p>
 <div class="callout"><strong>开始之前</strong><p>先完成<a href="#provider">发布一个服务</a>，等终端 A 打印 <code>READY 18888</code>。以下命令在终端 B 的仓库根目录运行。</p></div>
