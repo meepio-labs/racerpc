@@ -1011,6 +1011,9 @@ class Server:
                 self._log("info", "rpc server stream cancelled by client",
                           streamId=f.stream_id, reason=reason)
             return
+        # 未知帧类型或方向不对的帧：帧边界由 decode 保证，跳过并告警，不关连接。
+        self._log("warn", "ignoring unsupported RACE frame type",
+                  frameType=ft, requestId=f.request_id)
 
     def _send_unary_resp(self, conn, f, conn_lock, body):
         """串行化 conn 写（conn_lock 已是 per-conn）。"""

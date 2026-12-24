@@ -631,6 +631,11 @@ func (c *Client) dispatch(f *frame.Frame) {
 		c.pendingMu.Unlock()
 	case frame.FrameStreamData, frame.FrameStreamClose, frame.FrameStreamRst:
 		c.deliverStreamFrame(f)
+	default:
+		// 未知帧类型：滚动升级期间新版本服务端可能引入新帧，Decode 已按头部长度切好帧，
+		// 这里跳过并告警，连接继续服务后续请求。
+		c.logWarn("ignoring unsupported RACE frame type",
+			"frameType", byte(f.FrameType), "requestId", f.RequestID)
 	}
 }
 

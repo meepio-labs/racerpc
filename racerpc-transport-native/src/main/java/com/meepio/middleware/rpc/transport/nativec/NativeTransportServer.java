@@ -122,7 +122,8 @@ public class NativeTransportServer implements TransportServer {
                         if (sslContext != null) {
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));
                         }
-                        ch.pipeline().addLast(new FrameDecoder(new DefaultFrameCodec(compression)));
+                        ch.pipeline().addLast(new FrameDecoder(
+                                new DefaultFrameCodec(compression, FrameDecoder.UNKNOWN_FRAME_WARN)));
                         ch.pipeline().addLast(new FrameEncoder(new DefaultFrameCodec(compression)));
                         ch.pipeline().addLast(new NativeHeartbeatHandler(0));
                         NativeReplyChannel.WritabilityMonitor monitor = new NativeReplyChannel.WritabilityMonitor();

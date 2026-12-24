@@ -110,7 +110,8 @@ public class NativeTransport implements Transport {
                             }
                             ch.pipeline().addLast(handler);
                         }
-                        ch.pipeline().addLast(new FrameDecoder(new DefaultFrameCodec(compression)));
+                        ch.pipeline().addLast(new FrameDecoder(
+                                new DefaultFrameCodec(compression, FrameDecoder.UNKNOWN_FRAME_WARN)));
                         ch.pipeline().addLast(new FrameEncoder(new DefaultFrameCodec(compression)));
                         if (intervalMillis > 0) {
                             ch.pipeline().addLast(new IdleStateHandler(
