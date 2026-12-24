@@ -549,6 +549,15 @@ class Server {
         { addr: _peerAddr(sock), err: String(e && e.message || e) });
     });
     sock.on('close', () => {
+      // 业务 handler 可能正阻塞在 recv()，连接断开必须让它以 NETWORK 结束；
+      // 否则协程会一直挂着，handler 超时也只会拒绝外层 Promise。
+      const recvError = new Error('NETWORK: connection closed');
+      for (const recv of bidiStreams.values()) {
+        recv.closed = true;
+        recv.error = recvError;
+        while (recv.waiters.length) recv.waiters.shift()(null, recvError);
+      }
+      bidiStreams.clear();
       // 连接断开后 handler 可能还在推送，先取消所有流，让 send 立即失败。
       for (const sender of streamSenders.values()) sender.cancel();
       streamSenders.clear();
