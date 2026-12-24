@@ -30,6 +30,20 @@ def _make_handler(tag):
 
 
 class ClusterClientTest(unittest.TestCase):
+    def test_stream_recv_queue_propagates_to_pooled_clients(self):
+        reg = StaticRegistry()
+        cc = ClusterClient(reg, stream_recv_queue=7)
+        try:
+            cc.subscribe(SERVICE_KEY)
+            with mock.patch.object(cli_mod, "Client", return_value=mock.Mock()) as ctor:
+                reg.register(InstanceInfo(
+                    service_key=SERVICE_KEY, host="127.0.0.1", port=1))
+            ctor.assert_called_once()
+            self.assertEqual(7, ctor.call_args.kwargs["stream_recv_queue"])
+        finally:
+            cc.close()
+            reg.close()
+
     def test_round_robin(self):
         s1 = srv_mod.Server(("127.0.0.1", 0))
         s1.register(SERVICE_KEY, "echo", _make_handler("s1"))
