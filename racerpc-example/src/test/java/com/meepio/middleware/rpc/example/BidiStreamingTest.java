@@ -239,6 +239,42 @@ public class BidiStreamingTest {
     }
 
     @Test
+    public void providerKeepsAdmissionSlotUntilHandlerReturnsAfterReset() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<RpcException> providerError = new AtomicReference<RpcException>();
+        BidiStreamService<StreamReq, StreamResp> service =
+                service((receiver, sender) -> {
+                    entered.countDown();
+                    try {
+                        receiver.receive(3000L);
+                    } catch (RpcException failed) {
+                        providerError.set(failed);
+                        cancelled.countDown();
+                    }
+                    release.await(3, TimeUnit.SECONDS);
+                    done.countDown();
+                });
+        try (Harness harness = Harness.start("quota", service, 64, 64, 1)) {
+            BidiStream<StreamResp> first = harness.open("quota");
+            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            first.close();
+            assertTrue("provider did not observe client reset", cancelled.await(3, TimeUnit.SECONDS));
+            assertEquals(RpcErrorCode.BAD_REQUEST, providerError.get().getCode());
+
+            BidiStream<StreamResp> rejected = harness.open("quota");
+            RpcException limit = assertThrows(RpcException.class,
+                    () -> rejected.receive(3000L));
+            assertEquals(RpcErrorCode.LIMIT, limit.getCode());
+
+            release.countDown();
+            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     public void consumerDrainsBufferedMessagesBeforeQueueLimit() throws Exception {
         CountDownLatch flooded = new CountDownLatch(1);
         BidiStreamService<StreamReq, StreamResp> service =
@@ -304,12 +340,20 @@ public class BidiStreamingTest {
 
         static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
                              int providerQueue, int consumerQueue) {
+            return start(method, service, providerQueue, consumerQueue, 0);
+        }
+
+        static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
+                             int providerQueue, int consumerQueue, int serviceLimit) {
             SerializerFactory serializers = new SerializerFactory();
             NativeTransportFactory transports = new NativeTransportFactory();
             RpcServer server = new RpcServer(transports.createServer(0), serializers,
                     new DefaultContextMapper());
             server.setSendBackHook(new NativeResponseWriter());
             server.setBidiRecvQueue(providerQueue);
+            if (serviceLimit > 0) {
+                server.setServiceMaxInflight(SERVICE_KEY, serviceLimit);
+            }
             server.export(SERVICE_KEY, UnaryProbe.class, (UnaryProbe) value -> "pong:" + value);
             server.exportBidiStream(SERVICE_KEY, method, service);
             server.start(0);
