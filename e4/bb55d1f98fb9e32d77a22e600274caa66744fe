@@ -1,0 +1,28 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 616,686,774
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TlsSettings.java
+  h_3407f4a8b1f0e2 19,27,62,78,85
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 127
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 107,116-117
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTlsConfig.java
+  h_3407f4a8b1f0e2 23,31,58,77,100-102,121,128
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 45,57-61,66,82-83
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportFactory.java
+  h_3407f4a8b1f0e2 24,48,54,65-66
+racerpc-transport-native/src/test/java/com/meepio/middleware/rpc/transport/nativec/NativeTlsTest.java
+  h_3407f4a8b1f0e2 134-162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e4bb55d1f98fb9e32d77a22e600274caa66744fe",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
