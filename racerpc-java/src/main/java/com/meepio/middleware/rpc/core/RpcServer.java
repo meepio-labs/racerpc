@@ -590,12 +590,18 @@ public class RpcServer {
         } else {
             session.sender.abort();
         }
-        finishBidiSession(session);
+        closeBidiSession(session);
+    }
+
+    private void closeBidiSession(BidiSession session) {
+        if (session.finished.compareAndSet(false, true)) {
+            bidiSessions.remove(session.key, session);
+        }
     }
 
     private void finishBidiSession(BidiSession session) {
-        if (session.finished.compareAndSet(false, true)) {
-            bidiSessions.remove(session.key, session);
+        closeBidiSession(session);
+        if (session.released.compareAndSet(false, true)) {
             releaseSlot(session.method, session.connection);
         }
     }
@@ -970,7 +976,7 @@ public class RpcServer {
     /** 设置 Provider 端 inflight 并发上限（<=0 不限）。溢出回 LIMIT: server busy。须在 start 前调用。 */
     public void setMaxInflight(int n) { this.maxInflight = n; }
 
-    /** 启动前设置单实例 unary 方法的并发上限。相同服务下的同名重载共享配额。 */
+    /** 启动前设置单实例方法的并发上限。unary 与流式 STREAM_OPEN 共用配额，同名重载共享。 */
     public void setMethodMaxInflight(String serviceKey, String methodName, int max) {
         if (serviceKey == null || serviceKey.trim().isEmpty() || methodName == null
                 || methodName.trim().isEmpty() || methodName.contains("#") || max <= 0) {
@@ -979,6 +985,7 @@ public class RpcServer {
         methodLimits.put(serviceKey + "#" + methodName, max);
     }
 
+    /** 设置服务级并发上限。unary 与流式 STREAM_OPEN 共用配额。 */
     public void setServiceMaxInflight(String service, int max) {
         if (service == null || service.trim().isEmpty() || max <= 0) {
             throw new IllegalArgumentException("service limit requires a service key and positive max-inflight");
@@ -1118,6 +1125,7 @@ public class RpcServer {
         final BidiStreamReceiver receiver;
         final StreamSender sender;
         final AtomicBoolean finished = new AtomicBoolean();
+        final AtomicBoolean released = new AtomicBoolean();
 
         BidiSession(BidiStreamKey key, Object connection, MethodLoad method,
                     com.meepio.middleware.rpc.serialize.Serializer serializer,
