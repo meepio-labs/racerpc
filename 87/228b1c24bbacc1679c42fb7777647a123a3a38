@@ -1,0 +1,34 @@
+README.md
+  h_3407f4a8b1f0e2 67-69,83,87
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1039,1041-1081,1458
+docs/site/index.html
+  h_3407f4a8b1f0e2 274
+racerpc-go/registry/consul.go
+  h_3407f4a8b1f0e2 1-568
+racerpc-go/registry/consul_test.go
+  h_3407f4a8b1f0e2 1-242
+racerpc-node/registry/consul.js
+  h_3407f4a8b1f0e2 1-375
+racerpc-node/registry/registry.js
+  h_3407f4a8b1f0e2 121-125
+racerpc-node/test/consul_registry.test.js
+  h_3407f4a8b1f0e2 1-224
+racerpc-python/racerpc/registry/__init__.py
+  h_3407f4a8b1f0e2 4-5,21,38-39
+racerpc-python/racerpc/registry/consul.py
+  h_3407f4a8b1f0e2 1-395
+racerpc-python/tests/test_consul_registry.py
+  h_3407f4a8b1f0e2 1-214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "87228b1c24bbacc1679c42fb7777647a123a3a38",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
