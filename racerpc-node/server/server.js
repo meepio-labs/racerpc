@@ -32,6 +32,11 @@ function _serializeTypeName(code) {
   return SERIALIZE_TYPE_NAMES[code] || ('UNKNOWN(' + code + ')');
 }
 
+// Provider 默认值与 Java/Go/Python 对齐：限制在途工作，并为慢 handler 设置
+// 与客户端默认调用超时一致的 10s 上限。
+const DEFAULT_MAX_INFLIGHT = 1024;
+const DEFAULT_HANDLER_TIMEOUT_MS = 10000;
+
 function _normalizeCompression(value) {
   if (value === undefined || value === null || value === 'none' || value === COMPRESS_NONE) {
     return COMPRESS_NONE;
@@ -63,8 +68,9 @@ class Server {
     // 结构化日志（批次 6⑩）：默认 no-op 静默，setLogger(fn) 注入 fn(level, msg, fields)。
     this._log = () => {};
     // 背压与优雅停机
-    this._maxInflight = 0;               // <=0 不限
+    this._maxInflight = DEFAULT_MAX_INFLIGHT; // <=0 表示不限
     this._inflight = 0;
+    this._handlerTimeoutMs = DEFAULT_HANDLER_TIMEOUT_MS; // <=0 表示不限
     this._draining = false;
     this._drainWaiters = [];             // inflight 归零时的等待回调
     this._stopped = false;
@@ -163,6 +169,18 @@ class Server {
   }
 
   setMaxInflight(n) { this._maxInflight = n; }
+
+  /**
+   * 设置 handler 执行上限（毫秒）。超时返回 TIMEOUT，handler 仍会继续执行，
+   * inflight 在原始 handler 真正结束后释放，避免慢调用绕过后端背压。
+   * ms <= 0 表示关闭超时。
+   */
+  setHandlerTimeout(ms) {
+    if (!Number.isInteger(ms) || ms > 2147483647) {
+      throw new RangeError('invalid handler timeout');
+    }
+    this._handlerTimeoutMs = ms > 0 ? ms : 0;
+  }
 
   setMaxConnections(n) { this._maxConnections = n; }
 
@@ -427,13 +445,21 @@ class Server {
       return;
     }
     acquired = true;
-    const parsed = wire.parseRequest(f.body);
-    svc = parsed.serviceKey;
-    mth = parsed.methodName;
-    const key = parsed.serviceKey + '#' + parsed.methodName;
+    let timedOut = false;
+    let inflightReleased = false;
+    const releaseInflightOnce = () => {
+      if (!acquired || inflightReleased) return;
+      inflightReleased = true;
+      this._releaseInflight();
+    };
+    let parsed;
     let body;
     try {
       result = 'success';
+      parsed = wire.parseRequest(f.body);
+      svc = parsed.serviceKey;
+      mth = parsed.methodName;
+      const key = parsed.serviceKey + '#' + parsed.methodName;
       const auth = this._authorize(f, parsed);
       if (auth.code) {
         result = 'error';
@@ -458,9 +484,55 @@ class Server {
             // 第三个参数是本次调用的 CallContext；既有 handler 不声明它，行为不变。
             // 同时绑定 AsyncLocalStorage，handler 内深层异步代码可用 context.current() 读取。
             const ctx = this._callContext(f, parsed, auth.principal);
-            const value = await callCtx.runWith(ctx,
-              () => h(parsed.paramTypes, parsed.paramBytes, ctx));
-            body = wire.buildResponse(value);
+            const handlerPromise = Promise.resolve().then(() =>
+              callCtx.runWith(ctx, () => h(parsed.paramTypes, parsed.paramBytes, ctx)));
+            if (this._handlerTimeoutMs > 0) {
+              let timer;
+              const timeoutPromise = new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ timedOut: true }), this._handlerTimeoutMs);
+              });
+              let outcome;
+              try {
+                outcome = await Promise.race([
+                  handlerPromise.then(
+                    (value) => ({ value }),
+                    (error) => ({ error }),
+                  ),
+                  timeoutPromise,
+                ]);
+              } finally {
+                clearTimeout(timer);
+              }
+              if (outcome.timedOut) {
+                timedOut = true;
+                result = 'error';
+                this._log('warn', 'rpc handler timeout', {
+                  service: parsed.serviceKey, method: parsed.methodName,
+                  requestId: String(f.requestId), timeout: this._handlerTimeoutMs,
+                });
+                body = wire.buildErrorResponse('TIMEOUT',
+                  'handler timeout after ' + this._handlerTimeoutMs + 'ms');
+                // 超时响应先返回，但原始 handler 仍可能运行；只有它真正结束后才释放
+                // inflight，避免超时后的慢调用被背压统计忽略。迟到结果不再写响应。
+                handlerPromise.then(
+                  () => releaseInflightOnce(),
+                  (e) => {
+                    this._log('warn', 'rpc handler panic after timeout', {
+                      service: parsed.serviceKey, method: parsed.methodName,
+                      requestId: String(f.requestId), panic: String(e && e.message || e),
+                    });
+                    releaseInflightOnce();
+                  },
+                ).catch(() => {});
+              } else if ('error' in outcome) {
+                throw outcome.error;
+              } else {
+                body = wire.buildResponse(outcome.value);
+              }
+            } else {
+              const value = await handlerPromise;
+              body = wire.buildResponse(value);
+            }
           } catch (e) {
             result = 'error';
             this._log('warn', 'rpc handler panic',
@@ -469,10 +541,23 @@ class Server {
           }
         }
       }
+    } catch (e) {
+      result = 'error';
+      if (!parsed) {
+        this._log('warn', 'rpc reject: malformed request', {
+          requestId: String(f.requestId), error: String(e && e.message || e),
+        });
+        body = wire.buildErrorResponse('BAD_REQUEST',
+          'malformed request: ' + String(e && e.message || e));
+      } else {
+        this._log('warn', 'rpc handler panic',
+          { requestId: String(f.requestId), panic: String(e && e.message || e) });
+        body = wire.buildErrorResponse('UNKNOWN', String(e && e.message || e));
+      }
     } finally {
       metrics.serverRequestDone(svc, mth, result, start);
       metrics.serverRequestEnd();
-      if (acquired) this._releaseInflight();
+      if (!timedOut) releaseInflightOnce();
     }
     const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
     try { sock.write(this._encode(resp)); } catch (_) {}
