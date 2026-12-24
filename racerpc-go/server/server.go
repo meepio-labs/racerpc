@@ -53,6 +53,10 @@ const defaultMaxConnections = 10000
 // defaultHandlerTimeout 默认 server 侧 handler 超时，对齐 client DefaultCallTimeout。
 var defaultHandlerTimeout = 10 * time.Second
 
+// defaultWriteTimeout 单帧写超时。对端长时间不读时写操作会在该时长后失败并关闭连接，
+// 避免一条慢流永久占住连接写锁和其他请求的回写。
+const defaultWriteTimeout = 10 * time.Second
+
 // Server 监听 TCP，按 serviceKey#methodName 路由到注册的 Handler。
 type Server struct {
 	addr           string
@@ -77,6 +81,8 @@ type Server struct {
 	serviceInflight map[string]int
 	methodInflight  map[string]int
 	handlerTimeout  time.Duration
+	// 单帧写超时，<=0 表示不限；连接建立时从 Server 复制到 connState。
+	writeTimeout time.Duration
 	// 优雅停机
 	draining  bool
 	drainCond *sync.Cond
@@ -103,6 +109,8 @@ type Server struct {
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
 type connState struct {
 	writeMu sync.Mutex
+	// writeTimeout 单帧写超时，<=0 表示不限。写超时或写失败后连接会被关闭。
+	writeTimeout time.Duration
 	// streamMu 保护 streams：记录本连接上正在执行的 server-streaming，
 	// 供客户端 STREAM_RST 取消时定位会话。bidi 会话另有 bidiStreams 管理。
 	streamMu sync.Mutex
@@ -119,6 +127,7 @@ func New(addr string) *Server {
 		bidiHandlers:   map[string]BidiStreamHandler{},
 		bidiStreams:    map[int32]*BidiReceiver{},
 		handlerTimeout: defaultHandlerTimeout,
+		writeTimeout:   defaultWriteTimeout,
 		maxConnections: defaultMaxConnections,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
@@ -140,6 +149,14 @@ func New(addr string) *Server {
 func (s *Server) SetHandlerTimeout(d time.Duration) {
 	s.mu.Lock()
 	s.handlerTimeout = d
+	s.mu.Unlock()
+}
+
+// SetWriteTimeout 设置单帧写超时，对之后建立的连接生效。对端长时间不读时，
+// 写操作会在该时长后失败并关闭连接，半帧不会被继续复用。<=0 表示不限。
+func (s *Server) SetWriteTimeout(d time.Duration) {
+	s.mu.Lock()
+	s.writeTimeout = d
 	s.mu.Unlock()
 }
 
@@ -630,7 +647,7 @@ func (s *Server) reserveConn(conn net.Conn) (*connState, bool) {
 	if s.maxConnections > 0 && len(s.conns) >= s.maxConnections {
 		return nil, false
 	}
-	cs := &connState{}
+	cs := &connState{writeTimeout: s.writeTimeout}
 	s.conns[conn] = cs
 	return cs, true
 }
@@ -691,8 +708,6 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 
 // writeFrame 串行化 conn 写：异步 handler 并发回写时帧字节不交错。
 func (s *Server) writeFrame(conn net.Conn, cs *connState, f *frame.Frame) {
-	cs.writeMu.Lock()
-	defer cs.writeMu.Unlock()
 	compress, minBytes := s.compressionSettings()
 	frame.MaybeCompress(f, compress, minBytes)
 	wire, err := frame.Encode(f)
@@ -700,7 +715,27 @@ func (s *Server) writeFrame(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Error("encode RACE frame failed", "addr", conn.RemoteAddr(), "err", err)
 		return
 	}
-	_, _ = conn.Write(wire)
+	if err := cs.write(conn, wire); err != nil {
+		s.log().Warn("rpc conn write failed", "addr", conn.RemoteAddr(), "err", err)
+	}
+}
+
+// write 串行写一帧并应用写超时。写超时或写失败时关闭连接：已写出的半帧会让
+// 对端帧边界错位，继续复用这条连接只会把错误扩散到后续请求。
+func (cs *connState) write(conn net.Conn, wire []byte) error {
+	cs.writeMu.Lock()
+	defer cs.writeMu.Unlock()
+	if cs.writeTimeout > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(cs.writeTimeout))
+	}
+	_, err := conn.Write(wire)
+	if cs.writeTimeout > 0 {
+		_ = conn.SetWriteDeadline(time.Time{})
+	}
+	if err != nil {
+		_ = conn.Close()
+	}
+	return err
 }
 
 // encodeUnaryResponse 编码成功响应；失败时返回可传输的 SERIALIZE 错误正文。

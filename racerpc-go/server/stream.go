@@ -202,20 +202,19 @@ func leadingResetCode(message string) (string, bool) {
 	return code, true
 }
 
-// writeConn 与 writeFrame 共用 connState.writeMu，保证流式推送、心跳 PONG 和 unary 响应
-// 在同一连接上不会交织成半帧。
+// writeConn 与 writeFrame 共用 connState.write，保证流式推送、心跳 PONG 和 unary 响应
+// 在同一连接上不会交织成半帧；写超时或写失败由 connState 统一关闭连接。
 func writeConn(conn net.Conn, cs *connState, f *frame.Frame, compress frame.CompressType, minBytes int) error {
 	frame.MaybeCompress(f, compress, minBytes)
 	wire, err := frame.Encode(f)
 	if err != nil {
 		return err
 	}
-	if cs != nil {
-		cs.writeMu.Lock()
-		defer cs.writeMu.Unlock()
+	if cs == nil {
+		_, err = conn.Write(wire)
+		return err
 	}
-	_, err = conn.Write(wire)
-	return err
+	return cs.write(conn, wire)
 }
 
 func (s *Server) newStreamSender(conn net.Conn, cs *connState, f *frame.Frame) *StreamSender {
