@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync/atomic"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
@@ -128,15 +129,62 @@ func (s *StreamSender) Error(err error) error {
 	if s.Cancelled() {
 		return ErrStreamCancelled
 	}
+	code, message := streamResetCode(err)
+	return s.reset(code, message)
+}
+
+// reset 发送 STREAM_RST。附件经 frame.ResetAttachments 兜底，业务异常消息再长也不会
+// 因编码失败而丢掉这条终止帧。
+func (s *StreamSender) reset(code, message string) error {
 	f := &frame.Frame{
 		FrameType:        frame.FrameStreamRst,
 		SerializeType:    frame.SerializeProtobuf,
 		ConsistencyLevel: s.consistency,
 		StreamID:         s.streamID,
 		RequestID:        s.requestID,
-		Attachments:      map[string]string{"error": err.Error()},
+		Attachments:      frame.ResetAttachments(code, message),
 	}
 	return writeConn(s.conn, s.cs, f, s.compress, s.compressMinBytes)
+}
+
+// streamResetCode 从业务错误里还原线路错误码。
+//
+// 框架内部拒绝路径（限流/认证/解析）沿用 "CODE: message" 文案，这里提取前缀作为
+// errorCode，error 仍保留完整文案，兼容只读取 error 的旧客户端。
+func streamResetCode(err error) (string, string) {
+	message := "stream failed"
+	if err != nil && err.Error() != "" {
+		message = err.Error()
+	}
+	if code, ok := leadingResetCode(message); ok {
+		return code, message
+	}
+	var tooLarge *frame.ErrFrameTooLarge
+	if errors.As(err, &tooLarge) {
+		return "SERIALIZE", message
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "TIMEOUT", message
+	}
+	return "UNKNOWN", message
+}
+
+func leadingResetCode(message string) (string, bool) {
+	idx := strings.Index(message, ": ")
+	if idx <= 0 || idx > 32 {
+		return "", false
+	}
+	code := message[:idx]
+	if code[0] < 'A' || code[0] > 'Z' {
+		return "", false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return "", false
+		}
+	}
+	return code, true
 }
 
 // writeConn 与 writeFrame 共用 connState.writeMu，保证流式推送、心跳 PONG 和 unary 响应

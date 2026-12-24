@@ -12,7 +12,7 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON,
   COMPRESS_NONE, COMPRESS_GZIP, DEFAULT_COMPRESS_MIN_BYTES,
   MAX_BODY_LENGTH, ShortReadError, MagicMismatchError,
-  UnsupportedHeaderError } = require('../frame/frame.js');
+  UnsupportedHeaderError, FrameTooLargeError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultRegisterOptions } = require('../registry/registry.js');
@@ -34,10 +34,48 @@ function _serializeTypeName(code) {
   return SERIALIZE_TYPE_NAMES[code] || ('UNKNOWN(' + code + ')');
 }
 
+class StreamWriteError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'StreamWriteError';
+    this.code = 'NETWORK';
+  }
+}
+
+class StreamBufferFullError extends Error {
+  constructor(limit) {
+    super('stream send buffer full (' + limit + ' bytes)');
+    this.name = 'StreamBufferFullError';
+    this.code = 'LIMIT';
+    this.limit = limit;
+  }
+}
+
+// 把业务异常还原成线路错误码。框架内部拒绝路径沿用 "CODE: message" 文案，
+// 这里提取前缀作为 errorCode，error 仍保留完整文案。
+function _resetCodeAndMessage(err) {
+  let message;
+  if (err instanceof Error) message = err.message || err.name;
+  else message = String(err);
+  if (!message) message = 'stream failed';
+  const match = /^([A-Z][A-Z0-9_]{0,31}):\s?([\s\S]*)$/.exec(message);
+  if (match) return { code: match[1], message };
+  if (err instanceof FrameTooLargeError) return { code: 'SERIALIZE', message };
+  if (err && typeof err.code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(err.code)) {
+    return { code: err.code, message };
+  }
+  return { code: 'UNKNOWN', message };
+}
+
 // Provider 默认值与 Java/Go/Python 对齐：限制在途工作，并为慢 handler 设置
 // 与客户端默认调用超时一致的 10s 上限。
 const DEFAULT_MAX_INFLIGHT = 1024;
 const DEFAULT_HANDLER_TIMEOUT_MS = 10000;
+// 单条流允许在 socket 里排队的字节数。超过后 send() 立即失败并回 RST，
+// 防止忽略 write() 背压的生产者把进程内存堆满；0 表示不限制。
+const DEFAULT_MAX_STREAM_BUFFERED_BYTES = 32 * 1024 * 1024;
+// STREAM_RST 附件超限时替换后的固定错误串，与 Java / Go / Python 一致。
+const RST_MESSAGE_TOO_LONG = 'error message exceeds RACE attachment limit';
 
 function _normalizeCompression(value) {
   if (value === undefined || value === null || value === 'none' || value === COMPRESS_NONE) {
@@ -79,6 +117,8 @@ class Server {
     this._serviceInflight = new Map();
     this._methodInflight = new Map();
     this._handlerTimeoutMs = DEFAULT_HANDLER_TIMEOUT_MS; // <=0 表示不限
+    // 单条流在 socket 中排队的字节上限，<=0 表示不限。
+    this._maxStreamBufferedBytes = DEFAULT_MAX_STREAM_BUFFERED_BYTES;
     this._draining = false;
     this._drainWaiters = [];             // inflight 归零时的等待回调
     this._stopped = false;
@@ -272,6 +312,17 @@ class Server {
   }
 
   setMaxConnections(n) { this._maxConnections = n; }
+
+  /**
+   * 设置单条流允许在 socket 中排队的字节上限。生产者忽略 send() 的 false 返回值时，
+   * 超过上限会收到 RST（LIMIT），避免一条慢流把进程内存拖垮；0 表示不限制。
+   */
+  setStreamBufferedBytesLimit(n) {
+    if (!Number.isInteger(n) || n < 0) {
+      throw new RangeError('stream buffered bytes limit requires a non-negative integer');
+    }
+    this._maxStreamBufferedBytes = n;
+  }
 
   /** 绑定注册中心与自身实例；必须在 start 前调用。host/port 留空时由实际监听地址补齐。 */
   publish(registry, instance) {
@@ -705,21 +756,21 @@ class Server {
     if (f.serializeType !== SERIALIZE_PROTOBUF) {
       this._log('warn', 'rpc reject: unsupported serializeType',
         { requestId: String(f.requestId), streamId: f.streamId, serializeType: f.serializeType });
-      this._sendRst(sock, f,
-        'SERIALIZE: provider does not accept ' + _serializeTypeName(f.serializeType));
+      this._sendRst(sock, f, 'SERIALIZE',
+        'provider does not accept ' + _serializeTypeName(f.serializeType));
       return;
     }
     if (this._draining) {
       this._log('warn', 'rpc reject: draining',
         { requestId: String(f.requestId), streamId: String(f.streamId) });
-      this._sendRst(sock, f, 'NETWORK: server draining');
+      this._sendRst(sock, f, 'NETWORK', 'server draining');
       return;
     }
     if (!this._acquireInflight()) {
       this._log('warn', 'rpc reject: inflight full', {
         requestId: String(f.requestId), streamId: String(f.streamId), inflight: this._inflight,
       });
-      this._sendRst(sock, f, 'LIMIT: server busy');
+      this._sendRst(sock, f, 'LIMIT', 'server busy');
       return;
     }
     // 流从 STREAM_OPEN 起占用一个全局 inflight 名额，直到 handler 结束才归还；
@@ -740,7 +791,10 @@ class Server {
     try {
       let parsed;
       try { parsed = wire.parseRequest(f.body); }
-      catch (e) { this._sendRst(sock, f, 'BAD_REQUEST: parse request: ' + e.message); return; }
+      catch (e) {
+        this._sendRst(sock, f, 'BAD_REQUEST', 'parse request: ' + e.message);
+        return;
+      }
       const key = parsed.serviceKey + '#' + parsed.methodName;
       const auth = this._authorize(f, parsed);
       if (auth.code) {
@@ -748,7 +802,7 @@ class Server {
           requestId: String(f.requestId), service: parsed.serviceKey,
           method: parsed.methodName, code: auth.code,
         });
-        this._sendRst(sock, f, auth.code + ': ' + auth.message);
+        this._sendRst(sock, f, auth.code, auth.message);
         return;
       }
       const slot = this._admitInflightLimits(parsed.serviceKey, parsed.methodName);
@@ -757,12 +811,12 @@ class Server {
           requestId: String(f.requestId), service: parsed.serviceKey,
           method: parsed.methodName, scope: slot.scope,
         });
-        this._sendRst(sock, f, 'LIMIT: server busy');
+        this._sendRst(sock, f, 'LIMIT', 'server busy');
         return;
       }
       releaseLimit = slot.release || null;
       if (!this._admitRateLimit(parsed)) {
-        this._sendRst(sock, f, 'LIMIT: rate limited'); return;
+        this._sendRst(sock, f, 'LIMIT', 'rate limited'); return;
       }
       const bidiOpts = this._bidiHandlers.get(key);
       if (bidiOpts) {
@@ -774,7 +828,7 @@ class Server {
         transferred = true;
         Promise.resolve()
           .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
-          .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
+          .catch((e) => sender.error(e))
           .finally(() => {
             bidiStreams.delete(Number(f.streamId));
             streamSenders.delete(Number(f.streamId));
@@ -793,14 +847,14 @@ class Server {
         Promise.resolve()
           .then(() => callCtx.runWith(ctx,
             () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
-          .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
+          .catch((e) => sender.error(e))
           .finally(() => {
             streamSenders.delete(Number(f.streamId));
             releaseStream();
           });
         return;
       }
-      this._sendRst(sock, f, 'BAD_REQUEST: no method ' + parsed.methodName);
+      this._sendRst(sock, f, 'BAD_REQUEST', 'no method ' + parsed.methodName);
     } finally {
       if (!transferred) releaseStream();
     }
@@ -825,36 +879,132 @@ class Server {
   _makeSender(sock, f) {
     let seq = 0;
     let cancelled = false;
+    let terminal = false;
     const encodeFrame = (frame) => this._encode(frame);
-    return {
-      cancel() { cancelled = true; },
+    const log = this._log;
+    const maxBuffered = () => this._maxStreamBufferedBytes;
+    const drainWaiters = new Set();
+    const settleDrains = (err) => {
+      for (const waiter of Array.from(drainWaiters)) waiter.settle(err);
+      drainWaiters.clear();
+    };
+    const drain = () => new Promise((resolve, reject) => {
+      if (cancelled) {
+        reject(new StreamCancelledError());
+        return;
+      }
+      if (terminal) {
+        reject(new StreamWriteError('stream already terminated'));
+        return;
+      }
+      if (sock.destroyed) {
+        reject(new StreamWriteError('connection unavailable'));
+        return;
+      }
+      if (!sock.writableNeedDrain && sock.writableLength === 0) {
+        resolve();
+        return;
+      }
+      let cleanup = () => {};
+      const waiter = {
+        settle: (err) => {
+          cleanup();
+          if (err) reject(err); else resolve();
+        },
+      };
+      cleanup = () => {
+        sock.off('drain', onDrain);
+        sock.off('close', onClose);
+        sock.off('error', onError);
+        drainWaiters.delete(waiter);
+      };
+      const onDrain = () => waiter.settle(null);
+      const onClose = () => waiter.settle(new StreamWriteError('connection closed while draining'));
+      const onError = (e) => waiter.settle(e);
+      drainWaiters.add(waiter);
+      sock.once('drain', onDrain);
+      sock.once('close', onClose);
+      sock.once('error', onError);
+    });
+    const fail = (err) => {
+      if (terminal || cancelled) return;
+      terminal = true;
+      settleDrains(err);
+      const reset = _resetCodeAndMessage(err);
+      this._writeReset(sock, f, reset.code, reset.message);
+    };
+    const sender = {
+      cancel() {
+        cancelled = true;
+        settleDrains(new StreamCancelledError());
+      },
       isCancelled() { return cancelled; },
+      isClosed() { return terminal; },
+      /**
+       * 推一条 STREAM_DATA。返回 false 表示 socket 缓冲已满，生产者应
+       * await sender.drain() 或改用 await sender.sendAsync(msg)。
+       * 编码失败、连接写失败、缓冲超过上限都会先回 STREAM_RST 再抛错，
+       * 让 handler 立即停止，后续 close() 也不会把截断数据伪装成正常结束。
+       */
       send(msg) {
         if (cancelled) throw new StreamCancelledError();
+        if (terminal) throw new StreamWriteError('stream already terminated');
         seq++;
-        const body = msg.$type.encode(msg).finish();
-        const fr = new Frame({
-          frameType: FRAME_STREAM_DATA, streamId: f.streamId,
-          requestId: f.requestId, sequence: seq, body: Buffer.from(body),
-        });
-        try { sock.write(encodeFrame(fr)); } catch (_) {}
+        let wire;
+        try {
+          const body = msg.$type.encode(msg).finish();
+          const fr = new Frame({
+            frameType: FRAME_STREAM_DATA, streamId: f.streamId,
+            requestId: f.requestId, sequence: seq, body: Buffer.from(body),
+          });
+          wire = encodeFrame(fr);
+        } catch (e) {
+          fail(e);
+          throw e;
+        }
+        let flushed;
+        try {
+          flushed = sock.write(wire);
+        } catch (e) {
+          terminal = true;
+          settleDrains(new StreamWriteError(
+            'stream write failed: ' + String(e && e.message || e)));
+          throw e;
+        }
+        if (!flushed) {
+          const limit = maxBuffered();
+          if (limit > 0 && sock.writableLength > limit) {
+            const e = new StreamBufferFullError(limit);
+            fail(e);
+            throw e;
+          }
+        }
+        return flushed;
       },
+      /** send 的背压友好版本：缓冲未满时同步返回，写缓冲满时等 drain。 */
+      async sendAsync(msg) {
+        if (sender.send(msg)) return;
+        await drain();
+      },
+      drain,
       close() {
-        if (cancelled) return;
+        if (cancelled || terminal) return;
+        terminal = true;
+        settleDrains(new StreamWriteError('stream closed'));
         const fr = new Frame({
           frameType: FRAME_STREAM_CLOSE, streamId: f.streamId, requestId: f.requestId,
         });
-        try { sock.write(encodeFrame(fr)); } catch (_) {}
+        try { sock.write(encodeFrame(fr)); } catch (e) {
+          log('warn', 'rpc stream close write failed',
+            { streamId: String(f.streamId), error: String(e && e.message || e) });
+        }
       },
-      error(msg) {
-        if (cancelled) return;
-        const fr = new Frame({
-          frameType: FRAME_STREAM_RST, streamId: f.streamId, requestId: f.requestId,
-          attachments: { error: String(msg) },
-        });
-        try { sock.write(encodeFrame(fr)); } catch (_) {}
+      /** 以 STREAM_RST 终止流；重复调用幂等。 */
+      error(err) {
+        fail(err);
       },
     };
+    return sender;
   }
 
   _cancelStream(f, bidiStreams, streamSenders) {
@@ -881,12 +1031,42 @@ class Server {
     }
   }
 
-  _sendRst(sock, f, msg) {
-    const fr = new Frame({
+  _sendRst(sock, f, code, message) {
+    // error 保留 "CODE: message" 文案，兼容只读取 error 的客户端；
+    // errorCode 单独提供结构化错误码。
+    this._writeReset(sock, f, code, code + ': ' + message);
+  }
+
+  // 构造并写出 STREAM_RST。附件超过 64 KiB 时替换为固定短串，保证终止帧一定可发送。
+  _writeReset(sock, f, code, message) {
+    const safeCode = /^[A-Z][A-Z0-9_]{0,31}$/.test(String(code)) ? String(code) : 'UNKNOWN';
+    const build = (attachments) => this._encode(new Frame({
       frameType: FRAME_STREAM_RST, streamId: f.streamId, requestId: f.requestId,
-      attachments: { error: msg },
-    });
-    try { sock.write(this._encode(fr)); } catch (_) {}
+      attachments,
+    }));
+    let wire;
+    try {
+      wire = build({ errorCode: safeCode, error: message });
+    } catch (e) {
+      if (!(e instanceof FrameTooLargeError)) {
+        this._log('warn', 'rpc stream reset encode failed',
+          { streamId: String(f.streamId), error: String(e && e.message || e) });
+        return;
+      }
+      try {
+        wire = build({ errorCode: safeCode, error: RST_MESSAGE_TOO_LONG });
+      } catch (fallbackError) {
+        this._log('warn', 'rpc stream reset encode failed',
+          { streamId: String(f.streamId), error: String(fallbackError && fallbackError.message || fallbackError) });
+        return;
+      }
+    }
+    try {
+      sock.write(wire);
+    } catch (e) {
+      this._log('warn', 'rpc stream reset write failed',
+        { streamId: String(f.streamId), error: String(e && e.message || e) });
+    }
   }
 }
 
@@ -922,4 +1102,6 @@ class StreamCancelledError extends Error {
   }
 }
 
-module.exports = { Server, recvAsync, StreamCancelledError };
+module.exports = {
+  Server, recvAsync, StreamCancelledError, StreamWriteError, StreamBufferFullError,
+};

@@ -22,6 +22,46 @@ MAX_BODY_LENGTH = 10 * 1024 * 1024
 MAX_ATTACH_LENGTH = 64 * 1024
 MAX_FRAME_LENGTH = HEADER_LENGTH + MAX_BODY_LENGTH + MAX_ATTACH_LENGTH
 
+# STREAM_RST 附件超限时替换后的固定错误串，与 Java / Go / Node 一致。
+RST_MESSAGE_TOO_LONG = "error message exceeds RACE attachment limit"
+
+
+def reset_attachments(code, message):
+    """构造 STREAM_RST 的附件（errorCode + error）。
+
+    RST 是流终止的唯一信号：附件编码失败会让客户端一直等流结束。业务异常消息不可控，
+    超限时替换为固定短串，保证返回的附件一定能编码发出。
+    """
+    code = _normalize_reset_code(code)
+    if not isinstance(message, str):
+        message = str(message)
+    try:
+        message.encode("utf-8")
+    except UnicodeEncodeError:
+        # 异常消息里可能带代理字符，替换后才能进入帧编码。
+        message = message.encode("utf-8", "replace").decode("utf-8")
+    attachments = {"errorCode": code, "error": message}
+    if len(_encode_attachments(attachments)) <= MAX_ATTACH_LENGTH:
+        return attachments
+    attachments["error"] = RST_MESSAGE_TOO_LONG
+    if len(_encode_attachments(attachments)) > MAX_ATTACH_LENGTH:
+        # errorCode 也异常超长时退回 UNKNOWN，优先保证 RST 可传输。
+        attachments["errorCode"] = "UNKNOWN"
+    return attachments
+
+
+def _normalize_reset_code(code):
+    """只接受协议内的错误码形状（大写字母、数字、下划线），其余归为 UNKNOWN。"""
+    if not code or not isinstance(code, str) or len(code) > 32:
+        return "UNKNOWN"
+    if not "A" <= code[0] <= "Z":
+        return "UNKNOWN"
+    for ch in code:
+        if not ("A" <= ch <= "Z" or "0" <= ch <= "9" or ch == "_"):
+            return "UNKNOWN"
+    return code
+
+
 # FrameType 与 Java FrameType 一致
 FRAME_REQUEST = 1
 FRAME_RESPONSE = 2

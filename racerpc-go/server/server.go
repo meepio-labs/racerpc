@@ -827,7 +827,7 @@ func (s *Server) rejectStreamSerializer(conn net.Conn, cs *connState, f *frame.F
 		ConsistencyLevel: f.ConsistencyLevel,
 		StreamID:         f.StreamID,
 		RequestID:        f.RequestID,
-		Attachments:      map[string]string{"error": errText},
+		Attachments:      frame.ResetAttachments("SERIALIZE", errText),
 	})
 }
 
