@@ -1,0 +1,38 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 11
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1011-1012
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RegistryDiscovery.java
+  h_3407f4a8b1f0e2 78,109,119,142,144,161
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RegistryDiscoveryTest.java
+  h_3407f4a8b1f0e2 15,117,124-142,184,187,204,213-219,234-235,238-241
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/Registry.java
+  h_3407f4a8b1f0e2 16,19-28
+racerpc-registry-api/src/main/java/com/meepio/middleware/rpc/registry/StaticRegistry.java
+  h_3407f4a8b1f0e2 54-64
+racerpc-registry-api/src/test/java/com/meepio/middleware/rpc/registry/StaticRegistryTest.java
+  h_3407f4a8b1f0e2 1-44
+racerpc-registry-consul/src/main/java/com/meepio/middleware/rpc/registry/consul/ConsulRegistry.java
+  h_3407f4a8b1f0e2 40,45,80,169-188,195-198,204-216,535-538,543,548-572,582-590,597-603
+racerpc-registry-consul/src/test/java/com/meepio/middleware/rpc/registry/consul/ConsulRegistryTest.java
+  h_3407f4a8b1f0e2 43,133-164
+racerpc-registry-nacos/src/main/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistry.java
+  h_3407f4a8b1f0e2 28,50-53,126-141,148,152-163,169-188,191,211-212,221-249
+racerpc-registry-nacos/src/test/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistryTest.java
+  h_3407f4a8b1f0e2 5,19,105-131,165-172,175,182-185,207-222
+racerpc-registry-zookeeper/src/main/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistry.java
+  h_3407f4a8b1f0e2 35,65,156-170,175,184-187,193-203,226-230,236-244,500-502,504,506,508-529,570-579,584-598,602
+racerpc-registry-zookeeper/src/test/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistryTest.java
+  h_3407f4a8b1f0e2 29,100-130,203-216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "df4feedca73204ef4712881562052baf9be0a941",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
