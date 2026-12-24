@@ -1,0 +1,16 @@
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 574,581-588,605
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 56-57,169-176,201,208-216,218
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b85b3474ddb1e7881b211540db25454b6234e2e6",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
