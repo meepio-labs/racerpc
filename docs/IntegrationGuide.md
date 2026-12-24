@@ -1436,7 +1436,7 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
 - ~~**批次六 ②：压测工具与基线**~~：✅ 已交付
   - **工具**：四语言各一个进程内 unary 压测入口，统一输出单行 JSON（QPS/p50/p99/err）——Go `racerpc-go/cmd/benchmark`、Python `racerpc-python/cmd/benchmark.py`、Node `racerpc-node/cmd/benchmark.js`、Java `JavaBenchmarkTest`（JUnit 形式，mvn 跑）。均含 200 次预热排除建链抖动。
   - **本机基线**（M1 Mac，3s/默认并发）：Go c32 → 54k QPS, p50=580µs, p99=923µs, 0 err；Node c32 → 67k QPS, p50=466µs, p99=1ms, 0 err；Python c32 → 17k QPS, p50=1.8ms, p99=4ms, 0 err。Java 因本机线程数限制（OOM: unable to create native thread）高并发不稳，需 ≥4cpu + 宽松 ulimit 机器复测，框架本身无 bug。
-  - **跑法**：`racerpc-go/build/racerpc-benchmark -duration=5s -concurrency=64` 等，详见各 `cmd/` 文件头注释。
+  - **跑法**：`racerpc-go/build/racerpc-benchmark -duration=5s -concurrency=64` 等，详见各 `cmd/` 文件头注释。四语言统一采集用 `bash ci/benchmark-baseline.sh`，输出口径、参考值与告警阈值换算见 [性能基线](性能基线.md)。
 - ~~**批次六 ③：生产化加固（背压 + 优雅停机）**~~：✅ 已交付（Go/Python/Node 三端）
   - **盘点**：7 维度 × 4 语言生产化就绪度盘点（连接复用/超时分级/背压/资源回收/优雅停机/错误码/日志），Java 相对完整，Go/Python/Node 在背压、优雅停机、超时分级、日志四项空白。
   - **背压**：Go `Server.SetMaxInflight` + inflight semaphore（`acquireInflight`/`releaseInflight`，溢出回 `LIMIT: server busy`）；Python `set_max_inflight` + `_acquire_inflight`；Node `setMaxInflight` + `_acquireInflight`。三端 draining 时 acquire 一律拒绝。
