@@ -13,7 +13,15 @@ const {
   GovernanceError,
   CircuitOpenError,
 } = require('../governance');
-const { RpcError } = require('../client/client.js');
+const { Client, RpcError } = require('../client/client.js');
+const { Server } = require('../server/server.js');
+const path = require('node:path');
+const protobuf = require('protobufjs');
+
+const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
+const root = protobuf.loadSync(path.join(__dirname, '..', 'demo', 'echo.proto'));
+const EchoReq = root.lookupType('demo.EchoReq');
+const EchoResp = root.lookupType('demo.EchoResp');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -140,4 +148,44 @@ test('callWithGovernance returns the decoded response on success', async () => {
   const client = { call: async (_serviceKey, _methodName, _args, outCtor) => outCtor };
   const result = await callWithGovernance(client, 'svc', 'svc', 'echo', [], 'Response');
   assert.strictEqual(result, 'Response');
+});
+
+test('invokeWithGovernance passes the remaining deadline budget to every attempt', async () => {
+  const budgets = [];
+  const result = await invokeWithGovernance('svc', new CallOptions({ timeoutMs: 2000, retries: 1 }), async (remainingMs) => {
+    budgets.push(remainingMs);
+    if (budgets.length === 1) throw new RpcError('NETWORK', 'reset');
+    return 'ok';
+  });
+
+  assert.strictEqual(result, 'ok');
+  assert.strictEqual(budgets.length, 2);
+  assert.ok(budgets[0] > 0 && budgets[0] <= 2000, 'first attempt receives the overall budget');
+  assert.ok(budgets[1] > 0 && budgets[1] <= budgets[0], 'the retry only receives what is left');
+});
+
+test('callWithGovernance caps a slow handler with the overall timeout across retries', async () => {
+  const srv = new Server();
+  srv.register(SERVICE_KEY, 'slow', async (_paramTypes, paramBytes) => {
+    await sleep(300);
+    const req = EchoReq.decode(paramBytes[0]);
+    return EchoResp.create({ message: req.message, from: 'node-slow' });
+  });
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  const addr = srv.actualAddr();
+  const c = new Client([addr.host, addr.port]);
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      callWithGovernance(c, SERVICE_KEY, SERVICE_KEY, 'slow',
+        [EchoReq.create({ message: 'x' })], EchoResp,
+        new CallOptions({ timeoutMs: 150, retries: 5 })),
+      (error) => error instanceof RpcError && error.code === 'TIMEOUT',
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 700, 'overall timeout bounds all attempts, elapsed=' + elapsed);
+  } finally {
+    c.close();
+    srv.stop();
+  }
 });

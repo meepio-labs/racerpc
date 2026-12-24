@@ -60,7 +60,7 @@ class TestRetry(unittest.TestCase):
     def test_succeeds_on_retry(self):
         calls = {"n": 0}
 
-        def call():
+        def call(timeout=None):
             calls["n"] += 1
             if calls["n"] < 2:
                 raise RuntimeError("transient")
@@ -74,7 +74,7 @@ class TestRetry(unittest.TestCase):
     def test_exhausted(self):
         calls = {"n": 0}
 
-        def call():
+        def call(timeout=None):
             calls["n"] += 1
             raise RuntimeError("always")
 
@@ -82,6 +82,37 @@ class TestRetry(unittest.TestCase):
         with self.assertRaises(GovernanceError):
             invoke_with_governance("k", opts, call)
         self.assertEqual(calls["n"], 2)
+
+    def test_passes_remaining_budget_to_each_attempt(self):
+        budgets = []
+
+        def call(timeout=None):
+            budgets.append(timeout)
+            if len(budgets) == 1:
+                raise RuntimeError("transient")
+            return "ok"
+
+        opts = CallOptions(timeout=2.0, retries=1, retry_interval=0.0)
+        self.assertEqual("ok", invoke_with_governance("k", opts, call))
+        self.assertEqual(2, len(budgets))
+        self.assertIsNotNone(budgets[0])
+        self.assertGreater(budgets[0], 0)
+        self.assertLessEqual(budgets[0], 2.0)
+        self.assertGreater(budgets[1], 0)
+        self.assertLessEqual(budgets[1], budgets[0], "retry only receives the remaining budget")
+
+    def test_stops_retrying_when_budget_is_spent(self):
+        calls = {"n": 0}
+
+        def call(timeout=None):
+            calls["n"] += 1
+            time.sleep(0.05)
+            raise RuntimeError("slow")
+
+        opts = CallOptions(timeout=0.03, retries=4, retry_interval=0.0)
+        with self.assertRaises(GovernanceError):
+            invoke_with_governance("k", opts, call)
+        self.assertEqual(calls["n"], 1)
 
 
 class TestInvokeShortCircuitsOnOpenCircuit(unittest.TestCase):
@@ -93,7 +124,7 @@ class TestInvokeShortCircuitsOnOpenCircuit(unittest.TestCase):
 
         calls = {"n": 0}
 
-        def call():
+        def call(timeout=None):
             calls["n"] += 1
             return "should-not-reach"
 
