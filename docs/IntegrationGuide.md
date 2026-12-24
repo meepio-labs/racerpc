@@ -1008,6 +1008,8 @@ Java Consumer 首次解析某个服务键时订阅注册中心，并保存一份
 
 订阅失败时自动降级为每次调用直接查询注册中心，并每 30 秒重试一次订阅；订阅恢复后回到缓存模式。首次订阅成功后框架还会主动取一次实例列表，覆盖订阅不推送初始快照的注册中心实现。
 
+同一个 `Registry` 实例可以被多个 Consumer 共享。Nacos、ZooKeeper、Consul 与 `StaticRegistry` 对同一服务键只维护一份注册中心监听或轮询资源，事件会分发给该服务键上的全部本地监听器；调用 `unsubscribe(serviceKey, listener)` 时只摘除指定监听器，最后一个监听器移除后才停止底层监听或轮询。基于旧版 `Registry` SPI 编译的第三方适配器没有按监听器退订能力，默认按服务键整体退订。
+
 手动装配 `ReferFactory` 时复用同一个 `RegistryDiscovery`，退出前调用 `close()`：
 
 ```java

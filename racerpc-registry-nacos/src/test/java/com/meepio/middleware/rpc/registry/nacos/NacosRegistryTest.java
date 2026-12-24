@@ -2,6 +2,7 @@ package com.meepio.middleware.rpc.registry.nacos;
 
 import com.alibaba.nacos.api.naming.NamingService;
 import com.alibaba.nacos.api.naming.listener.EventListener;
+import com.alibaba.nacos.api.naming.listener.NamingEvent;
 import com.alibaba.nacos.api.naming.pojo.Instance;
 import com.meepio.middleware.rpc.protocol.ConsistencyLevel;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
@@ -15,6 +16,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -101,6 +103,33 @@ public class NacosRegistryTest {
     }
 
     @Test
+    public void fansOutAndUnsubscribesOneListenerWithoutDroppingOthers() throws Exception {
+        Recorder recorder = new Recorder();
+        NacosRegistry registry = new NacosRegistry(recorder.namingService(), "racerpc-it", "gray");
+        List<Integer> firstSizes = new ArrayList<Integer>();
+        List<Integer> secondSizes = new ArrayList<Integer>();
+        NotifyListener first = (key, instances) -> firstSizes.add(instances.size());
+        NotifyListener second = (key, instances) -> secondSizes.add(instances.size());
+
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), first);
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), second);
+        assertEquals(1, recorder.count("subscribe"));
+
+        recorder.fire(Collections.singletonList(nacosInstance(18881)));
+        assertEquals(Collections.singletonList(1), firstSizes);
+        assertEquals(Collections.singletonList(1), secondSizes);
+
+        registry.unsubscribe(SERVICE_KEY, first);
+        assertEquals(0, recorder.count("unsubscribe"));
+        recorder.fire(Arrays.asList(nacosInstance(18881), nacosInstance(18882)));
+        assertEquals(1, firstSizes.size());
+        assertEquals(Arrays.asList(1, 2), secondSizes);
+
+        registry.unsubscribe(SERVICE_KEY, second);
+        assertEquals(1, recorder.count("unsubscribe"));
+    }
+
+    @Test
     public void unregisterKeepsPersistentInstanceSemantics() throws Exception {
         Recorder recorder = new Recorder();
         NacosRegistry registry = new NacosRegistry(recorder.namingService(), "racerpc-it", "gray");
@@ -133,14 +162,27 @@ public class NacosRegistryTest {
         }
     }
 
+    private static Instance nacosInstance(int port) {
+        Instance instance = new Instance();
+        instance.setIp("10.0.0.8");
+        instance.setPort(port);
+        instance.setWeight(1.0d);
+        return instance;
+    }
+
     private static final class Recorder {
         private final List<Invocation> invocations = new ArrayList<Invocation>();
+        private final List<EventListener> subscribers = new ArrayList<EventListener>();
 
         private NamingService namingService() {
             InvocationHandler handler = new InvocationHandler() {
                 @Override
                 public Object invoke(Object proxy, Method method, Object[] args) {
                     invocations.add(new Invocation(method.getName(), args));
+                    if ("subscribe".equals(method.getName()) && args != null
+                            && args.length > 3 && args[3] instanceof EventListener) {
+                        subscribers.add((EventListener) args[3]);
+                    }
                     Class<?> type = method.getReturnType();
                     if (type == List.class) return new ArrayList<Object>();
                     if (type == boolean.class) return Boolean.FALSE;
@@ -161,6 +203,22 @@ public class NacosRegistryTest {
                 }
             }
             return null;
+        }
+
+        private int count(String method) {
+            int count = 0;
+            for (Invocation invocation : invocations) {
+                if (method.equals(invocation.method)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private void fire(List<Instance> instances) {
+            for (EventListener listener : new ArrayList<EventListener>(subscribers)) {
+                listener.onEvent(new NamingEvent(SERVICE_KEY, instances));
+            }
         }
     }
 }

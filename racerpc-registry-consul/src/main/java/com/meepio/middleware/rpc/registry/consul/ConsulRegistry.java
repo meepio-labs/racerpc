@@ -37,10 +37,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Consul Registry 适配，直接使用 Consul HTTP API，无额外客户端依赖。
@@ -75,6 +77,7 @@ public class ConsulRegistry implements Registry {
     private final Gson gson = new Gson();
     private final ConcurrentMap<String, List<InstanceInfo>> cache = new ConcurrentHashMap<String, List<InstanceInfo>>();
     private final ConcurrentMap<String, ServicePoller> pollers = new ConcurrentHashMap<String, ServicePoller>();
+    private final Object subscriptionLock = new Object();
     private final ConcurrentMap<String, Registration> registered = new ConcurrentHashMap<String, Registration>();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2, runnable -> {
         Thread thread = new Thread(runnable, "racerpc-consul-registry");
@@ -163,20 +166,51 @@ public class ConsulRegistry implements Registry {
         if (isBlank(serviceKey) || listener == null) {
             throw new IllegalArgumentException("serviceKey and listener are required");
         }
-        ServicePoller poller = new ServicePoller(serviceKey, listener);
-        ServicePoller previous = pollers.put(serviceKey, poller);
-        if (previous != null) {
-            previous.close();
+        ServicePoller poller;
+        while (true) {
+            synchronized (subscriptionLock) {
+                poller = pollers.get(serviceKey);
+                if (poller == null) {
+                    poller = new ServicePoller(serviceKey);
+                    pollers.put(serviceKey, poller);
+                }
+            }
+            if (poller.addListener(listener)) {
+                break;
+            }
+            synchronized (subscriptionLock) {
+                pollers.remove(serviceKey, poller);
+            }
         }
-        poller.start();
+        synchronized (subscriptionLock) {
+            if (pollers.get(serviceKey) == poller) {
+                poller.start();
+            }
+        }
         log.info("consul subscribed: {}", serviceKey);
     }
 
     @Override
     public void unsubscribe(String serviceKey) {
-        ServicePoller poller = pollers.remove(serviceKey);
+        ServicePoller poller;
+        synchronized (subscriptionLock) {
+            poller = pollers.remove(serviceKey);
+        }
         if (poller != null) {
             poller.close();
+        }
+    }
+
+    @Override
+    public void unsubscribe(String serviceKey, NotifyListener listener) {
+        synchronized (subscriptionLock) {
+            ServicePoller poller = pollers.get(serviceKey);
+            if (poller == null || listener == null || !poller.removeListener(listener)) {
+                return;
+            }
+            if (poller.isEmpty() && pollers.remove(serviceKey, poller)) {
+                poller.close();
+            }
         }
     }
 
@@ -498,18 +532,44 @@ public class ConsulRegistry implements Registry {
     private final class ServicePoller implements Runnable {
 
         private final String serviceKey;
-        private final NotifyListener listener;
+        private final CopyOnWriteArrayList<NotifyListener> listeners =
+                new CopyOnWriteArrayList<NotifyListener>();
+        private final Object notificationLock = new Object();
+        private final AtomicBoolean started = new AtomicBoolean();
         private volatile boolean pollerClosed;
         private volatile List<InstanceInfo> lastNotified;
         private volatile ScheduledFuture<?> future;
 
-        private ServicePoller(String serviceKey, NotifyListener listener) {
+        private ServicePoller(String serviceKey) {
             this.serviceKey = serviceKey;
-            this.listener = listener;
         }
 
         private void start() {
-            future = scheduler.scheduleWithFixedDelay(this, 0L, pollIntervalMs, TimeUnit.MILLISECONDS);
+            if (started.compareAndSet(false, true) && !pollerClosed && !closed) {
+                future = scheduler.scheduleWithFixedDelay(this, 0L, pollIntervalMs, TimeUnit.MILLISECONDS);
+            }
+        }
+
+        private boolean addListener(NotifyListener listener) {
+            synchronized (notificationLock) {
+                if (pollerClosed || closed) {
+                    return false;
+                }
+                listeners.add(listener);
+                List<InstanceInfo> current = lastNotified;
+                if (current != null) {
+                    notifyListener(listener, current);
+                }
+                return true;
+            }
+        }
+
+        private boolean removeListener(NotifyListener listener) {
+            return listeners.remove(listener);
+        }
+
+        private boolean isEmpty() {
+            return listeners.isEmpty();
         }
 
         @Override
@@ -519,17 +579,28 @@ public class ConsulRegistry implements Registry {
             }
             try {
                 List<InstanceInfo> instances = fetch(serviceKey);
-                cache.put(serviceKey, instances);
-                if (!sameInstances(lastNotified, instances)) {
-                    lastNotified = instances;
-                    notifyListener(instances);
+                synchronized (notificationLock) {
+                    if (pollerClosed || closed) {
+                        return;
+                    }
+                    cache.put(serviceKey, instances);
+                    if (!sameInstances(lastNotified, instances)) {
+                        lastNotified = instances;
+                        notifyListeners(instances);
+                    }
                 }
             } catch (Exception e) {
                 log.warn("consul poll failed: {}", serviceKey, e);
             }
         }
 
-        private void notifyListener(List<InstanceInfo> instances) {
+        private void notifyListeners(List<InstanceInfo> instances) {
+            for (NotifyListener listener : listeners) {
+                notifyListener(listener, instances);
+            }
+        }
+
+        private void notifyListener(NotifyListener listener, List<InstanceInfo> instances) {
             try {
                 listener.notify(serviceKey, instances);
             } catch (RuntimeException e) {

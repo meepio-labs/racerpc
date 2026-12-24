@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -127,6 +128,38 @@ public class ConsulRegistryTest {
         List<InstanceInfo> cached = registry.list(SERVICE_KEY);
         assertEquals(1, cached.size());
         assertEquals("127.0.0.1:19021", cached.get(0).address());
+    }
+
+    @Test
+    public void subscriptionsSharePollerAndUnsubscribeIndependently() throws Exception {
+        BlockingQueue<List<InstanceInfo>> firstEvents =
+                new LinkedBlockingQueue<List<InstanceInfo>>();
+        BlockingQueue<List<InstanceInfo>> secondEvents =
+                new LinkedBlockingQueue<List<InstanceInfo>>();
+        NotifyListener first = listener(firstEvents);
+        NotifyListener second = listener(secondEvents);
+
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), first);
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), second);
+        assertTrue(awaitSize(firstEvents, 0, 5000L));
+        assertTrue(awaitSize(secondEvents, 0, 5000L));
+
+        registry.register(instance("127.0.0.1", 19031, 1.0d), RegisterOptions.defaultInstance());
+        assertTrue(awaitSize(firstEvents, 1, 5000L));
+        assertTrue(awaitSize(secondEvents, 1, 5000L));
+
+        registry.unsubscribe(SERVICE_KEY, first);
+        registry.register(instance("127.0.0.1", 19032, 1.0d), RegisterOptions.defaultInstance());
+        assertTrue(awaitSize(secondEvents, 2, 5000L));
+        assertNull("unsubscribed listener must not receive later updates",
+                firstEvents.poll(500L, TimeUnit.MILLISECONDS));
+
+        registry.unregister(instance("127.0.0.1", 19032, 1.0d));
+        assertTrue(awaitSize(secondEvents, 1, 5000L));
+        registry.unsubscribe(SERVICE_KEY, second);
+        registry.register(instance("127.0.0.1", 19033, 1.0d), RegisterOptions.defaultInstance());
+        assertNull("closed poller must stop notifying",
+                secondEvents.poll(700L, TimeUnit.MILLISECONDS));
     }
 
     private RegistryConfig config() {

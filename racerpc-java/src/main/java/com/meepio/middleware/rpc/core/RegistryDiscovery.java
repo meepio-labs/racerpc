@@ -75,7 +75,7 @@ public class RegistryDiscovery implements AutoCloseable {
         closed = true;
         for (Map.Entry<String, CacheEntry> entry : entries.entrySet()) {
             if (entry.getValue().subscribed) {
-                unsubscribe(entry.getKey());
+                unsubscribe(entry.getKey(), entry.getValue().listener);
             }
         }
         entries.clear();
@@ -106,6 +106,7 @@ public class RegistryDiscovery implements AutoCloseable {
                     entry.updates.incrementAndGet();
                     entry.instances = immutableCopy(instances);
                 };
+                entry.listener = listener;
                 registry.subscribe(serviceKey, SubscribeOptions.defaultInstance(), listener);
                 entry.subscribed = true;
                 log.info("registry subscribed: {}", serviceKey);
@@ -115,7 +116,7 @@ public class RegistryDiscovery implements AutoCloseable {
                 return;
             }
             if (closed) {
-                unsubscribe(serviceKey);
+                unsubscribe(serviceKey, entry.listener);
                 entry.subscribed = false;
                 return;
             }
@@ -138,9 +139,9 @@ public class RegistryDiscovery implements AutoCloseable {
         }
     }
 
-    private void unsubscribe(String serviceKey) {
+    private void unsubscribe(String serviceKey, NotifyListener listener) {
         try {
-            registry.unsubscribe(serviceKey);
+            registry.unsubscribe(serviceKey, listener);
         } catch (RuntimeException e) {
             log.warn("registry unsubscribe failed: {}", serviceKey, e);
         }
@@ -157,6 +158,7 @@ public class RegistryDiscovery implements AutoCloseable {
         private final Object lock = new Object();
         private final AtomicLong updates = new AtomicLong();
         private volatile List<InstanceInfo> instances;
+        private volatile NotifyListener listener;
         private volatile boolean subscribed;
         private volatile long retryAtMillis;
     }

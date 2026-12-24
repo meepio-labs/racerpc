@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -61,6 +62,7 @@ public class ZookeeperRegistry implements Registry {
     private final Gson gson = new Gson();
     private final ConcurrentMap<String, List<InstanceInfo>> cache = new ConcurrentHashMap<String, List<InstanceInfo>>();
     private final ConcurrentMap<String, ServiceWatch> watches = new ConcurrentHashMap<String, ServiceWatch>();
+    private final Object subscriptionLock = new Object();
     private final ConcurrentMap<String, InstanceInfo> registered = new ConcurrentHashMap<String, InstanceInfo>();
     private final ConcurrentMap<String, String> registeredPaths = new ConcurrentHashMap<String, String>();
     private final Set<String> needsReregister = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
@@ -151,15 +153,26 @@ public class ZookeeperRegistry implements Registry {
         if (isBlank(serviceKey) || listener == null) {
             throw new IllegalArgumentException("serviceKey and listener are required");
         }
-        ServiceWatch watch = new ServiceWatch(serviceKey, listener);
-        ServiceWatch previous = watches.put(serviceKey, watch);
-        if (previous != null) {
-            previous.close();
+        ServiceWatch watch;
+        while (true) {
+            synchronized (subscriptionLock) {
+                watch = watches.get(serviceKey);
+                if (watch == null) {
+                    watch = new ServiceWatch(serviceKey);
+                    watches.put(serviceKey, watch);
+                }
+            }
+            if (watch.addListener(listener)) {
+                break;
+            }
+            synchronized (subscriptionLock) {
+                watches.remove(serviceKey, watch);
+            }
         }
         try {
             ensureServicePath(serviceKey);
         } catch (Exception e) {
-            watches.remove(serviceKey, watch);
+            removeListener(serviceKey, watch, listener);
             throw new RegistryException("zookeeper subscribe failed: " + serviceKey, e);
         }
         watch.refresh();
@@ -168,9 +181,23 @@ public class ZookeeperRegistry implements Registry {
 
     @Override
     public void unsubscribe(String serviceKey) {
-        ServiceWatch watch = watches.remove(serviceKey);
+        ServiceWatch watch;
+        synchronized (subscriptionLock) {
+            watch = watches.remove(serviceKey);
+        }
         if (watch != null) {
             watch.close();
+        }
+    }
+
+    @Override
+    public void unsubscribe(String serviceKey, NotifyListener listener) {
+        ServiceWatch watch;
+        synchronized (subscriptionLock) {
+            watch = watches.get(serviceKey);
+        }
+        if (watch != null) {
+            removeListener(serviceKey, watch, listener);
         }
     }
 
@@ -196,12 +223,23 @@ public class ZookeeperRegistry implements Registry {
     @Override
     public void close() {
         closed = true;
-        for (ServiceWatch watch : watches.values()) {
-            watch.close();
+        synchronized (subscriptionLock) {
+            for (ServiceWatch watch : watches.values()) {
+                watch.close();
+            }
+            watches.clear();
         }
-        watches.clear();
         maintenance.shutdownNow();
         client.close();
+    }
+
+    private void removeListener(String serviceKey, ServiceWatch watch, NotifyListener listener) {
+        synchronized (subscriptionLock) {
+            watch.removeListener(listener);
+            if (watch.isEmpty() && watches.remove(serviceKey, watch)) {
+                watch.close();
+            }
+        }
     }
 
     private void onConnectionState(ConnectionState state) {
@@ -459,13 +497,36 @@ public class ZookeeperRegistry implements Registry {
     private final class ServiceWatch implements Watcher {
 
         private final String serviceKey;
-        private final NotifyListener listener;
+        private final CopyOnWriteArrayList<NotifyListener> listeners =
+                new CopyOnWriteArrayList<NotifyListener>();
+        private final Object notificationLock = new Object();
         private volatile boolean watchClosed;
-        private List<InstanceInfo> lastNotified;
+        private volatile List<InstanceInfo> lastNotified;
 
-        private ServiceWatch(String serviceKey, NotifyListener listener) {
+        private ServiceWatch(String serviceKey) {
             this.serviceKey = serviceKey;
-            this.listener = listener;
+        }
+
+        private boolean addListener(NotifyListener listener) {
+            synchronized (notificationLock) {
+                if (watchClosed) {
+                    return false;
+                }
+                listeners.add(listener);
+                List<InstanceInfo> current = lastNotified;
+                if (current != null) {
+                    notifyListener(listener, current);
+                }
+                return true;
+            }
+        }
+
+        private void removeListener(NotifyListener listener) {
+            listeners.remove(listener);
+        }
+
+        private boolean isEmpty() {
+            return listeners.isEmpty();
         }
 
         @Override
@@ -506,23 +567,39 @@ public class ZookeeperRegistry implements Registry {
         }
 
         private void publish(List<InstanceInfo> instances) {
-            cache.put(serviceKey, instances);
-            if (sameInstances(lastNotified, instances)) {
-                return;
+            synchronized (notificationLock) {
+                if (watchClosed) {
+                    return;
+                }
+                cache.put(serviceKey, instances);
+                if (sameInstances(lastNotified, instances)) {
+                    return;
+                }
+                lastNotified = instances;
+                notifyListeners(instances);
             }
-            lastNotified = instances;
-            notifyListener(instances);
         }
 
         private void fallbackToCache() {
-            List<InstanceInfo> cached = cache.get(serviceKey);
-            if (cached != null && !sameInstances(lastNotified, cached)) {
-                lastNotified = cached;
-                notifyListener(cached);
+            synchronized (notificationLock) {
+                if (watchClosed) {
+                    return;
+                }
+                List<InstanceInfo> cached = cache.get(serviceKey);
+                if (cached != null && !sameInstances(lastNotified, cached)) {
+                    lastNotified = cached;
+                    notifyListeners(cached);
+                }
             }
         }
 
-        private void notifyListener(List<InstanceInfo> instances) {
+        private void notifyListeners(List<InstanceInfo> instances) {
+            for (NotifyListener listener : listeners) {
+                notifyListener(listener, instances);
+            }
+        }
+
+        private void notifyListener(NotifyListener listener, List<InstanceInfo> instances) {
             try {
                 listener.notify(serviceKey, instances);
             } catch (RuntimeException e) {

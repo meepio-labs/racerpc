@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Nacos Registry 适配。
@@ -46,8 +47,10 @@ public class NacosRegistry implements Registry {
     private final String clusterName;
     /** serviceKey -> 最近一次缓存实例列表，注册中心故障时兜底 */
     private final ConcurrentMap<String, List<InstanceInfo>> cache = new ConcurrentHashMap<String, List<InstanceInfo>>();
-    /** serviceKey -> Nacos EventListener（subscribe 注册的，unsubscribe 时反注册） */
-    private final ConcurrentMap<String, EventListener> listeners = new ConcurrentHashMap<String, EventListener>();
+    /** serviceKey -> 一个共享 Nacos 订阅及其本地监听器集合。 */
+    private final ConcurrentMap<String, Subscription> subscriptions =
+            new ConcurrentHashMap<String, Subscription>();
+    private final Object subscriptionLock = new Object();
     /** serviceKey@host:port -> 注册时的临时实例语义，注销时必须保持一致 */
     private final ConcurrentMap<String, Boolean> ephemeralByInstance = new ConcurrentHashMap<String, Boolean>();
 
@@ -120,37 +123,72 @@ public class NacosRegistry implements Registry {
     }
 
     @Override
-    public void subscribe(String serviceKey, SubscribeOptions opts, final NotifyListener listener) throws RegistryException {
-        try {
-            EventListener el = new EventListener() {
+    public void subscribe(String serviceKey, SubscribeOptions opts, NotifyListener listener) throws RegistryException {
+        if (serviceKey == null || serviceKey.isEmpty() || listener == null) {
+            throw new IllegalArgumentException("serviceKey and listener are required");
+        }
+        synchronized (subscriptionLock) {
+            Subscription subscription = subscriptions.get(serviceKey);
+            if (subscription == null) {
+                subscription = new Subscription();
+                subscriptions.put(serviceKey, subscription);
+            }
+            subscription.listeners.add(listener);
+            if (subscription.eventListener != null) {
+                return;
+            }
+            final Subscription target = subscription;
+            EventListener eventListener = new EventListener() {
                 @Override
                 public void onEvent(Event event) {
                     if (event instanceof NamingEvent) {
                         List<Instance> instances = ((NamingEvent) event).getInstances();
                         List<InstanceInfo> list = convert(instances, serviceKey);
                         cache.put(serviceKey, list);
-                        listener.notify(serviceKey, list);
+                        target.publish(serviceKey, list);
                     }
                 }
             };
-            namingService.subscribe(serviceKey, groupName, Collections.singletonList(clusterName), el);
-            listeners.put(serviceKey, el);
-            log.info("nacos subscribed: {}", serviceKey);
-        } catch (NacosException e) {
-            throw new RegistryException("nacos subscribe failed: " + serviceKey, e);
+            try {
+                namingService.subscribe(serviceKey, groupName,
+                        Collections.singletonList(clusterName), eventListener);
+                subscription.eventListener = eventListener;
+                log.info("nacos subscribed: {}", serviceKey);
+            } catch (NacosException e) {
+                subscription.listeners.remove(listener);
+                if (subscription.listeners.isEmpty()) {
+                    subscriptions.remove(serviceKey, subscription);
+                }
+                throw new RegistryException("nacos subscribe failed: " + serviceKey, e);
+            }
         }
     }
 
     @Override
     public void unsubscribe(String serviceKey) {
-        EventListener el = listeners.remove(serviceKey);
-        if (el != null) {
-            try {
-                namingService.unsubscribe(serviceKey, groupName, Collections.singletonList(clusterName), el);
-            } catch (NacosException e) {
-                log.warn("nacos unsubscribe failed: {}", serviceKey, e);
+        Subscription subscription;
+        synchronized (subscriptionLock) {
+            subscription = subscriptions.remove(serviceKey);
+        }
+        if (subscription != null) {
+            subscription.listeners.clear();
+            unsubscribeNative(serviceKey, subscription.eventListener);
+        }
+    }
+
+    @Override
+    public void unsubscribe(String serviceKey, NotifyListener listener) {
+        EventListener eventListener = null;
+        synchronized (subscriptionLock) {
+            Subscription subscription = subscriptions.get(serviceKey);
+            if (subscription == null || listener == null || !subscription.listeners.remove(listener)) {
+                return;
+            }
+            if (subscription.listeners.isEmpty() && subscriptions.remove(serviceKey, subscription)) {
+                eventListener = subscription.eventListener;
             }
         }
+        unsubscribeNative(serviceKey, eventListener);
     }
 
     @Override
@@ -170,11 +208,42 @@ public class NacosRegistry implements Registry {
 
     @Override
     public void close() {
+        subscriptions.clear();
+        cache.clear();
         ephemeralByInstance.clear();
         try {
             namingService.shutDown();
         } catch (NacosException e) {
             log.warn("nacos shutDown failed", e);
+        }
+    }
+
+    private void unsubscribeNative(String serviceKey, EventListener eventListener) {
+        if (eventListener == null) {
+            return;
+        }
+        try {
+            namingService.unsubscribe(serviceKey, groupName,
+                    Collections.singletonList(clusterName), eventListener);
+        } catch (NacosException e) {
+            log.warn("nacos unsubscribe failed: {}", serviceKey, e);
+        }
+    }
+
+    private final class Subscription {
+
+        private final CopyOnWriteArrayList<NotifyListener> listeners =
+                new CopyOnWriteArrayList<NotifyListener>();
+        private volatile EventListener eventListener;
+
+        private void publish(String serviceKey, List<InstanceInfo> instances) {
+            for (NotifyListener listener : listeners) {
+                try {
+                    listener.notify(serviceKey, instances);
+                } catch (RuntimeException e) {
+                    log.warn("nacos listener failed: {}", serviceKey, e);
+                }
+            }
         }
     }
 
