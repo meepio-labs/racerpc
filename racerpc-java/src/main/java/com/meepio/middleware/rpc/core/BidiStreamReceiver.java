@@ -14,20 +14,29 @@ import java.util.concurrent.TimeUnit;
  */
 public final class BidiStreamReceiver<T> {
 
-    private static final int DEFAULT_CAPACITY = 64;
+    public static final int DEFAULT_QUEUE_CAPACITY = 64;
 
     private final Serializer serializer;
     private final Class<T> messageType;
-    private final BlockingQueue<byte[]> queue = new LinkedBlockingQueue<byte[]>(DEFAULT_CAPACITY);
+    private final BlockingQueue<byte[]> queue;
     private volatile boolean inputClosed;
     private volatile RpcException failure;
+    private volatile boolean drainQueueBeforeFailure;
 
     BidiStreamReceiver(Serializer serializer, Class<T> messageType) {
+        this(serializer, messageType, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    BidiStreamReceiver(Serializer serializer, Class<T> messageType, int queueCapacity) {
         if (serializer == null || messageType == null) {
             throw new IllegalArgumentException("stream receiver requires serializer and message type");
         }
+        if (queueCapacity <= 0) {
+            throw new IllegalArgumentException("stream receiver queue capacity must be positive");
+        }
         this.serializer = serializer;
         this.messageType = messageType;
+        this.queue = new LinkedBlockingQueue<byte[]>(queueCapacity);
     }
 
     /** 阻塞收取一条消息。客户端发送结束时返回 null。 */
@@ -44,7 +53,7 @@ public final class BidiStreamReceiver<T> {
                 ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis) : 0L;
         while (true) {
             RpcException failed = failure;
-            if (failed != null) {
+            if (failed != null && !drainQueueBeforeFailure) {
                 throw failed;
             }
             long waitMillis = 100L;
@@ -70,11 +79,11 @@ public final class BidiStreamReceiver<T> {
                     throw new RpcException(RpcErrorCode.SERIALIZE, "bidi message decode failed", e);
                 }
             }
+            failed = failure;
+            if (failed != null) {
+                throw failed;
+            }
             if (inputClosed && queue.isEmpty()) {
-                failed = failure;
-                if (failed != null) {
-                    throw failed;
-                }
                 return null;
             }
         }
@@ -94,8 +103,16 @@ public final class BidiStreamReceiver<T> {
     }
 
     void fail(RpcException error) {
+        fail(error, false);
+    }
+
+    void failAfterDrain(RpcException error) {
+        fail(error, true);
+    }
+
+    private void fail(RpcException error, boolean drainQueue) {
+        drainQueueBeforeFailure = drainQueue;
         failure = error;
         inputClosed = true;
-        queue.clear();
     }
 }

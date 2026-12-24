@@ -674,13 +674,20 @@ cli, err := client.DialWithConfig(addr, client.Config{WriteTimeout: 10 * time.Se
 cli.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
 
-### 双向流入站队列（Go、Python 与 Node.js 全链路）
+### 双向流入站队列（四端全链路）
 
-Go、Python 与 Node.js 的 Consumer `BidiStream` 和 Provider `BidiReceiver` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
+Java、Go、Python 与 Node.js 的 Consumer `BidiStream` 和 Provider `BidiReceiver` 各自维护一个有界入站队列，默认 64 条。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
 
 - Consumer 侧队列满，`Recv` 排空已缓存消息后返回 `LIMIT`（`bidi receive queue full, stream reset`），框架同时回 `STREAM_RST`，Provider 停止继续推送该流。
-- Provider 侧队列满，框架以 `LIMIT: bidi receive queue full` 重置该流，业务读取入站消息时拿到该错误。
+- Provider 侧队列满，已缓存消息仍可继续读取，排空后业务收到 `LIMIT: bidi receive queue full`；框架同时向 Consumer 回 `STREAM_RST`。
 - 两种情况都只终止单个流，读循环继续处理同连接上的 unary、心跳和其他流，内存占用以队列上限为界。
+
+Java Consumer 在打开流之前调用 `RpcClient.setStreamRecvQueue(64)`，Provider 在打开流之前调用 `RpcServer.setBidiRecvQueue(64)`；两个值都必须为正数，修改只对之后打开的流生效。
+
+```java
+client.setStreamRecvQueue(64);
+server.setBidiRecvQueue(64);
+```
 
 `Config.StreamRecvQueueSize` 调整 Consumer 队列，`Server.SetBidiRecvQueueSize` 调整 Provider 队列，分别在 `DialWithConfig` 与 `Start` 之前设置。
 

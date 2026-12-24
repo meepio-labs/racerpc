@@ -19,6 +19,9 @@ import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
 import org.junit.Test;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -190,6 +193,82 @@ public class BidiStreamingTest {
         }
     }
 
+    @Test
+    public void providerDrainsBufferedMessagesBeforeQueueLimit() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        List<String> received = new ArrayList<String>();
+        AtomicReference<RpcException> providerError = new AtomicReference<RpcException>();
+        BidiStreamService<StreamReq, StreamResp> service =
+                service((receiver, sender) -> {
+                    entered.countDown();
+                    release.await(3, TimeUnit.SECONDS);
+                    try {
+                        StreamReq request;
+                        while ((request = receiver.receive(3000L)) != null) {
+                            received.add(request.getValue());
+                        }
+                    } catch (RpcException failed) {
+                        providerError.set(failed);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+        try (Harness harness = Harness.start("provider-overflow", service, 2, 64)) {
+            BidiStream<StreamResp> stream = harness.open("provider-overflow");
+            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            for (int i = 0; i < 8; i++) {
+                try {
+                    stream.send(new StreamReq("m-" + i));
+                } catch (RpcException reset) {
+                    break;
+                }
+            }
+
+            RpcException clientError = assertThrows(RpcException.class,
+                    () -> stream.receive(3000L));
+            assertEquals(RpcErrorCode.LIMIT, clientError.getCode());
+            assertEquals("pong:still-alive", harness.unary("still-alive"));
+
+            release.countDown();
+            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+            assertEquals(Arrays.asList("m-0", "m-1"), received);
+            assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
+        }
+    }
+
+    @Test
+    public void consumerDrainsBufferedMessagesBeforeQueueLimit() throws Exception {
+        CountDownLatch flooded = new CountDownLatch(1);
+        BidiStreamService<StreamReq, StreamResp> service =
+                service((receiver, sender) -> {
+                    try {
+                        for (int i = 0; i < 20; i++) {
+                            sender.send(new StreamResp("m-" + i));
+                        }
+                    } catch (RpcException reset) {
+                        // Consumer 的 LIMIT RST 会终止 sender，停止继续推送。
+                    } finally {
+                        flooded.countDown();
+                    }
+                });
+        try (Harness harness = Harness.start("consumer-overflow", service, 64, 2)) {
+            BidiStream<StreamResp> stream = harness.open("consumer-overflow");
+            assertTrue("provider did not push messages", flooded.await(3, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!stream.isClosed() && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+            assertTrue("consumer receive queue did not overflow", stream.isClosed());
+            assertEquals("m-0", stream.receive(3000L).getValue());
+            assertEquals("m-1", stream.receive(3000L).getValue());
+            RpcException error = assertThrows(RpcException.class,
+                    () -> stream.receive(3000L));
+            assertEquals(RpcErrorCode.LIMIT, error.getCode());
+        }
+    }
+
     private static BidiStreamService<StreamReq, StreamResp> service(BidiHandler body) {
         return new BidiStreamService<StreamReq, StreamResp>() {
             @Override
@@ -220,11 +299,18 @@ public class BidiStreamingTest {
         }
 
         static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service) {
+            return start(method, service, 64, 64);
+        }
+
+        static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
+                             int providerQueue, int consumerQueue) {
             SerializerFactory serializers = new SerializerFactory();
             NativeTransportFactory transports = new NativeTransportFactory();
             RpcServer server = new RpcServer(transports.createServer(0), serializers,
                     new DefaultContextMapper());
             server.setSendBackHook(new NativeResponseWriter());
+            server.setBidiRecvQueue(providerQueue);
+            server.export(SERVICE_KEY, UnaryProbe.class, (UnaryProbe) value -> "pong:" + value);
             server.exportBidiStream(SERVICE_KEY, method, service);
             server.start(0);
 
@@ -236,6 +322,7 @@ public class BidiStreamingTest {
                     .setWeight(1);
             RpcClient client = new RpcClient(transports, serializers,
                     new DefaultContextMapper(), SerializeType.HESSIAN2);
+            client.setStreamRecvQueue(consumerQueue);
             return new Harness(server, client, instance);
         }
 
@@ -256,11 +343,25 @@ public class BidiStreamingTest {
             return client.invokeBidiStream(instance, request, context, timeoutMillis, StreamResp.class);
         }
 
+        String unary(String value) throws Exception {
+            RpcRequest request = new RpcRequest();
+            request.setServiceKey(SERVICE_KEY);
+            request.setMethodName("ping");
+            request.setParameterTypeNames(new String[]{String.class.getName()});
+            request.setArguments(new Object[]{value});
+            return (String) client.invoke(instance, request, new InvocationContext(), 3000)
+                    .get(3, TimeUnit.SECONDS);
+        }
+
         @Override
         public void close() {
             client.close();
             server.shutdownGracefully();
         }
+    }
+
+    public interface UnaryProbe {
+        String ping(String value);
     }
 
     public static class StreamReq implements Serializable {

@@ -29,7 +29,7 @@ import java.util.function.Consumer;
 public final class BidiStream<T> implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(BidiStream.class);
-    private static final int DEFAULT_INBOUND_CAPACITY = 64;
+    public static final int DEFAULT_INBOUND_QUEUE_SIZE = 64;
 
     /** 发送等待出站缓冲可写的默认上限。 */
     public static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 10_000L;
@@ -43,20 +43,24 @@ public final class BidiStream<T> implements AutoCloseable {
     private final ConsistencyLevel consistencyLevel;
     private final long writeTimeoutMillis;
     private final Consumer<BidiStream<?>> cleanup;
-    private final BlockingQueue<Frame> inbound = new LinkedBlockingQueue<Frame>(DEFAULT_INBOUND_CAPACITY);
+    private final BlockingQueue<Frame> inbound;
     private final AtomicInteger sequence = new AtomicInteger();
     private final AtomicBoolean sendClosed = new AtomicBoolean();
     private final AtomicBoolean terminal = new AtomicBoolean();
 
     private volatile RpcException failure;
+    private volatile boolean drainInboundBeforeFailure;
     private volatile ScheduledFuture<?> timeout;
 
     BidiStream(Transport transport, Serializer serializer, Class<T> responseType,
                int streamId, long requestId, SerializeType serializeType,
                ConsistencyLevel consistencyLevel, long writeTimeoutMillis,
-               Consumer<BidiStream<?>> cleanup) {
+               int inboundQueueSize, Consumer<BidiStream<?>> cleanup) {
         if (transport == null || serializer == null || responseType == null || cleanup == null) {
             throw new IllegalArgumentException("bidi stream requires transport, serializer, response type and cleanup");
+        }
+        if (inboundQueueSize <= 0) {
+            throw new IllegalArgumentException("bidi receive queue size must be positive");
         }
         this.transport = transport;
         this.serializer = serializer;
@@ -66,6 +70,7 @@ public final class BidiStream<T> implements AutoCloseable {
         this.serializeType = serializeType;
         this.consistencyLevel = consistencyLevel;
         this.writeTimeoutMillis = writeTimeoutMillis;
+        this.inbound = new LinkedBlockingQueue<Frame>(inboundQueueSize);
         this.cleanup = cleanup;
     }
 
@@ -107,7 +112,7 @@ public final class BidiStream<T> implements AutoCloseable {
                 ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis) : 0L;
         while (true) {
             RpcException failed = failure;
-            if (failed != null) {
+            if (failed != null && !drainInboundBeforeFailure) {
                 throw failed;
             }
             long waitMillis = 100L;
@@ -145,11 +150,11 @@ public final class BidiStream<T> implements AutoCloseable {
                         break;
                 }
             }
+            failed = failure;
+            if (failed != null) {
+                throw failed;
+            }
             if (terminal.get() && inbound.isEmpty()) {
-                failed = failure;
-                if (failed != null) {
-                    throw failed;
-                }
                 return null;
             }
         }
@@ -174,6 +179,9 @@ public final class BidiStream<T> implements AutoCloseable {
         if (type != FrameType.STREAM_DATA && type != FrameType.STREAM_CLOSE && type != FrameType.STREAM_RST) {
             return;
         }
+        if (terminal.get()) {
+            return;
+        }
         if (type == FrameType.STREAM_CLOSE) {
             terminate();
         } else if (type == FrameType.STREAM_RST) {
@@ -181,7 +189,7 @@ public final class BidiStream<T> implements AutoCloseable {
         }
         if (!inbound.offer(frame)) {
             if (type == FrameType.STREAM_DATA) {
-                fail(new RpcException(RpcErrorCode.LIMIT, "bidi receive queue full"), true);
+                failAfterDrain(new RpcException(RpcErrorCode.LIMIT, "bidi receive queue full"), true);
                 return;
             }
             // 终止帧必须对调用方可见，丢弃尚未消费的数据以保留最终状态。
@@ -265,14 +273,26 @@ public final class BidiStream<T> implements AutoCloseable {
     }
 
     synchronized void fail(RpcException error, boolean resetProvider) {
+        fail(error, resetProvider, false);
+    }
+
+    private synchronized void failAfterDrain(RpcException error, boolean resetProvider) {
+        fail(error, resetProvider, true);
+    }
+
+    private synchronized void fail(RpcException error, boolean resetProvider, boolean drainInbound) {
         if (!terminal.compareAndSet(false, true)) {
             if (failure == null && inbound.isEmpty()) {
+                drainInboundBeforeFailure = drainInbound;
                 failure = error;
             }
             return;
         }
+        drainInboundBeforeFailure = drainInbound;
         failure = error;
-        inbound.clear();
+        if (!drainInbound) {
+            inbound.clear();
+        }
         cancelTimeout();
         cleanup.accept(this);
         if (resetProvider) {
