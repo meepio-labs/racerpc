@@ -1,0 +1,30 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 15
+README.md
+  h_3407f4a8b1f0e2 83,87
+ci/conformance.sh
+  h_3407f4a8b1f0e2 87,116
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1018,1039-1057,1079,1496
+docs/site/index.html
+  h_3407f4a8b1f0e2 274,286
+racerpc-python/pyproject.toml
+  h_3407f4a8b1f0e2 15
+racerpc-python/racerpc/registry/__init__.py
+  h_3407f4a8b1f0e2 5-6,23,42-43
+racerpc-python/racerpc/registry/zookeeper.py
+  h_3407f4a8b1f0e2 1-525
+racerpc-python/tests/test_zookeeper_registry.py
+  h_3407f4a8b1f0e2 1-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4fbcd448ddd70b3272bd2e2fdabbe2a00f5c0f1f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
