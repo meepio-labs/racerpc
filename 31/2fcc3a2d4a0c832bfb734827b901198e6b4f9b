@@ -1,0 +1,36 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 636-643
+racerpc-go/frame/frame.go
+  h_3407f4a8b1f0e2 100-137
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 830
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 7,132-138,145,150-189
+racerpc-go/server/stream_reset_test.go
+  h_3407f4a8b1f0e2 1-86
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 50-56,356,364,369,387,437,443-445,453-497,522-523
+racerpc-node/index.js
+  h_3407f4a8b1f0e2 4,14-15
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 15,37-69,74-78,120-121,316-326,759-760,766,773,794-797,805,814,819,831,850,857,882,884-940,942-948,951,953-987,989,991-993,997-1000,1002-1004,1007,1034-1043,1045-1069,1105-1107
+racerpc-node/test/stream_failure.test.js
+  h_3407f4a8b1f0e2 1-204
+racerpc-python/racerpc/frame.py
+  h_3407f4a8b1f0e2 25-64
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 31-52,148,153,157-158
+racerpc-python/tests/test_stream_reset_limits.py
+  h_3407f4a8b1f0e2 1-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "312fcc3a2d4a0c832bfb734827b901198e6b4f9b",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
