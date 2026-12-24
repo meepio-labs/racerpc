@@ -32,6 +32,15 @@
                 </dependency>
             </dependencies>
         </profile>
+        <profile>
+            <id>consul-discovery-it</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.meepio.middleware</groupId><artifactId>racerpc-registry-consul</artifactId>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
     </profiles>
 
     <build>
