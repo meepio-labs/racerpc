@@ -1,0 +1,20 @@
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ConformanceProcessOutput.java
+  h_3407f4a8b1f0e2 1-37
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoConformanceTest.java
+  h_3407f4a8b1f0e2 96,179
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaNodeConformanceTest.java
+  h_3407f4a8b1f0e2 88
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaPythonConformanceTest.java
+  h_3407f4a8b1f0e2 88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "610c1e25418a1ab1936932318da74dfec82925c5",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
