@@ -58,6 +58,7 @@ func (c *Client) InvokeStream(serviceKey, methodName string, args []proto.Messag
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
+		Attachments:      c.attachments(serviceKey, methodName),
 	}
 	c.mu.Lock()
 	c.connMu.RLock()

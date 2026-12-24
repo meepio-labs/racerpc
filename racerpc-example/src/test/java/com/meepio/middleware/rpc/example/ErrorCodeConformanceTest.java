@@ -21,7 +21,7 @@ public class ErrorCodeConformanceTest {
 
     private static final List<String> GOLDEN = Arrays.asList(
             "TIMEOUT", "NO_PROVIDER", "SERIALIZE", "NETWORK",
-            "LIMIT", "CIRCUIT", "BAD_REQUEST", "UNKNOWN");
+            "LIMIT", "CIRCUIT", "BAD_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "UNKNOWN");
 
     @Test
     public void enumNamesMatchGolden() {

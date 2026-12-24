@@ -39,6 +39,9 @@ class Server {
     this._streamHandlers = new Map();    // serviceKey#methodName -> server-streaming handler
     this._bidiHandlers = new Map();      // serviceKey#methodName -> {newMsg, handle}
     this._rateLimiter = null;
+    // 调用方认证与授权（默认关闭）。
+    this._authenticator = null;
+    this._accessPolicy = null;
     this._ln = null;
     this._actualAddr = null;
     // 结构化日志（批次 6⑩）：默认 no-op 静默，setLogger(fn) 注入 fn(level, msg, fields)。
@@ -74,6 +77,58 @@ class Server {
   }
 
   setRateLimiter(fn) { this._rateLimiter = fn; }
+
+  /**
+   * 启用调用方认证。fn(req) 返回可信 principal，返回空值或抛错即拒绝（UNAUTHORIZED）。
+   * req = { serviceKey, methodName, protocol, caller, token, metadata }，
+   * token/caller 在认证通过前只是调用方声明。传 null 关闭认证（默认）。
+   * 实现应为同步且快速；需要远程校验时请在实现内部缓存结果。
+   */
+  setAuthenticator(fn) { this._authenticator = typeof fn === 'function' ? fn : null; }
+
+  /** 认证通过后的服务/方法级授权策略 fn(principal, req) => boolean；null 表示全部放行。 */
+  setAccessPolicy(fn) { this._accessPolicy = typeof fn === 'function' ? fn : null; }
+
+  isAuthenticationEnabled() { return this._authenticator !== null; }
+
+  // 返回 { principal } 或 { code, message }；认证器抛错收敛为 UNAUTHORIZED。
+  _authorize(f, parsed) {
+    const authenticate = this._authenticator;
+    if (!authenticate) return { principal: '' };
+    const metadata = f.attachments || {};
+    const req = {
+      serviceKey: parsed.serviceKey,
+      methodName: parsed.methodName,
+      protocol: 'native',
+      caller: metadata.caller || '',
+      token: metadata.authToken || '',
+      metadata,
+    };
+    let principal;
+    try {
+      principal = authenticate(req);
+    } catch (e) {
+      return { code: 'UNAUTHORIZED', message: String(e && e.message || e) };
+    }
+    if (!principal) return { code: 'UNAUTHORIZED', message: 'authentication rejected' };
+    const policy = this._accessPolicy;
+    if (policy) {
+      let allowed;
+      try {
+        allowed = policy(principal, req);
+      } catch (e) {
+        return { code: 'FORBIDDEN', message: String(e && e.message || e) };
+      }
+      if (!allowed) {
+        return {
+          code: 'FORBIDDEN',
+          message: 'caller ' + principal + ' cannot invoke ' +
+            parsed.serviceKey + '#' + parsed.methodName,
+        };
+      }
+    }
+    return { principal };
+  }
 
   setMaxInflight(n) { this._maxInflight = n; }
 
@@ -347,7 +402,15 @@ class Server {
     let body;
     try {
       result = 'success';
-      if (this._rateLimiter && !this._rateLimiter(parsed.serviceKey)) {
+      const auth = this._authorize(f, parsed);
+      if (auth.code) {
+        result = 'error';
+        this._log('warn', 'rpc auth rejected', {
+          requestId: String(f.requestId), service: parsed.serviceKey,
+          method: parsed.methodName, code: auth.code,
+        });
+        body = wire.buildErrorResponse(auth.code, auth.message);
+      } else if (this._rateLimiter && !this._rateLimiter(parsed.serviceKey)) {
         metrics.ratelimitDecision(parsed.serviceKey, 'limit');
         result = 'error';
         body = wire.buildErrorResponse('LIMIT', 'rate limit exceeded for ' + parsed.serviceKey);
@@ -391,6 +454,15 @@ class Server {
     try { parsed = wire.parseRequest(f.body); }
     catch (e) { this._sendRst(sock, f, 'parse: ' + e.message); return; }
     const key = parsed.serviceKey + '#' + parsed.methodName;
+    const auth = this._authorize(f, parsed);
+    if (auth.code) {
+      this._log('warn', 'rpc auth rejected', {
+        requestId: String(f.requestId), service: parsed.serviceKey,
+        method: parsed.methodName, code: auth.code,
+      });
+      this._sendRst(sock, f, auth.code + ': ' + auth.message);
+      return;
+    }
     if (this._rateLimiter && !this._rateLimiter(parsed.serviceKey)) {
       this._sendRst(sock, f, 'LIMIT: rate limited'); return;
     }

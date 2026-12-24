@@ -8,7 +8,7 @@ const wire = require('../wire/wire.js');
 
 const GOLDEN = [
   'TIMEOUT', 'NO_PROVIDER', 'SERIALIZE', 'NETWORK',
-  'LIMIT', 'CIRCUIT', 'BAD_REQUEST', 'UNKNOWN',
+  'LIMIT', 'CIRCUIT', 'BAD_REQUEST', 'UNAUTHORIZED', 'FORBIDDEN', 'UNKNOWN',
 ];
 
 test('All matches golden list', () => {

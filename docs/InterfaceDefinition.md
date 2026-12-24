@@ -634,7 +634,7 @@ message TrackEvent { string status = 1; int64 ts = 2; }
 package com.meepio.middleware.rpc;
 public class RpcException extends RuntimeException {
     private final RpcErrorCode code;
-    // RpcErrorCode: TIMEOUT / NO_PROVIDER / SERIALIZE / NETWORK / LIMIT / CIRCUIT / BAD_REQUEST / UNKNOWN
+    // RpcErrorCode: TIMEOUT / NO_PROVIDER / SERIALIZE / NETWORK / LIMIT / CIRCUIT / BAD_REQUEST / UNAUTHORIZED / FORBIDDEN / UNKNOWN
 }
 ```
 

@@ -18,6 +18,7 @@ public class InvocationContext {
     private String grayTag;
     private String tenantId;
     private String authToken;
+    private String caller;
     private ConsistencyLevel consistencyLevel = ConsistencyLevel.AP;
     private long timeoutMillis;
     private String serviceKey;
@@ -38,6 +39,10 @@ public class InvocationContext {
 
     public String getAuthToken() { return authToken; }
     public InvocationContext setAuthToken(String authToken) { this.authToken = authToken; return this; }
+
+    /** 调用方声明的身份。服务端认证通过后会以 Principal 名称覆盖为可信值。 */
+    public String getCaller() { return caller; }
+    public InvocationContext setCaller(String caller) { this.caller = caller; return this; }
 
     public ConsistencyLevel getConsistencyLevel() { return consistencyLevel; }
     public InvocationContext setConsistencyLevel(ConsistencyLevel level) { this.consistencyLevel = level; return this; }
@@ -82,6 +87,7 @@ public class InvocationContext {
         dst.grayTag = src.grayTag;
         dst.tenantId = src.tenantId;
         dst.authToken = src.authToken;
+        dst.caller = src.caller;
         dst.consistencyLevel = src.consistencyLevel;
         dst.timeoutMillis = src.timeoutMillis;
         dst.serviceKey = src.serviceKey;

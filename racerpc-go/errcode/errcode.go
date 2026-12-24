@@ -20,6 +20,10 @@ const (
 	CIRCUIT = "CIRCUIT"
 	// BAD_REQUEST 请求非法（方法不存在、参数解析失败）。对齐 Java RpcErrorCode.BAD_REQUEST。
 	BAD_REQUEST = "BAD_REQUEST"
+	// UNAUTHORIZED 调用方未通过身份认证（缺失或非法 token）。对齐 Java RpcErrorCode.UNAUTHORIZED。
+	UNAUTHORIZED = "UNAUTHORIZED"
+	// FORBIDDEN 调用方已认证但无权访问该服务/方法。对齐 Java RpcErrorCode.FORBIDDEN。
+	FORBIDDEN = "FORBIDDEN"
 	// UNKNOWN 业务异常或未归类错误。对齐 Java RpcErrorCode.UNKNOWN。
 	UNKNOWN = "UNKNOWN"
 )
@@ -27,7 +31,7 @@ const (
 // All 返回全部合法错误码（与 docs/error-codes.md 黄金清单逐字一致）。
 // 跨语言一致性测试以此为基准导出比对。
 var All = []string{
-	TIMEOUT, NO_PROVIDER, SERIALIZE, NETWORK, LIMIT, CIRCUIT, BAD_REQUEST, UNKNOWN,
+	TIMEOUT, NO_PROVIDER, SERIALIZE, NETWORK, LIMIT, CIRCUIT, BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, UNKNOWN,
 }
 
 // IsValid 报告 code 是否为合法错误码。

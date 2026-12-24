@@ -10,6 +10,11 @@ import com.meepio.middleware.rpc.serialize.Serializer;
 import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.transport.TransportServer;
+import com.meepio.middleware.rpc.security.AccessPolicy;
+import com.meepio.middleware.rpc.security.AuthRequest;
+import com.meepio.middleware.rpc.security.AuthenticationException;
+import com.meepio.middleware.rpc.security.Authenticator;
+import com.meepio.middleware.rpc.security.Principal;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.MetricsRegistry;
 import org.slf4j.Logger;
@@ -90,6 +95,8 @@ public class RpcServer {
 
     private final UnaryHooks hooks = new UnaryHooks();
     private volatile List<UnaryAdmission> admissions = Collections.emptyList();
+    private volatile Authenticator authenticator;
+    private volatile AccessPolicy accessPolicy = AccessPolicy.ALLOW_ALL;
 
     public void setAdmissions(List<UnaryAdmission> values) {
         admissions = Collections.unmodifiableList(new java.util.ArrayList<>(values));
@@ -97,9 +104,27 @@ public class RpcServer {
 
     public void setInterceptors(List<UnaryInterceptor> values) { hooks.set(values); }
 
+    /**
+     * 启用调用方身份认证。为 null 时关闭认证（默认）。
+     * 认证覆盖 unary 与 streaming 入站，失败分别回 {@code UNAUTHORIZED}/{@code FORBIDDEN}。
+     */
+    public void setAuthenticator(Authenticator authenticator) {
+        this.authenticator = authenticator;
+    }
+
+    /** 设置认证通过后的服务/方法级授权策略。未设置时允许任意已认证调用方。 */
+    public void setAccessPolicy(AccessPolicy accessPolicy) {
+        this.accessPolicy = accessPolicy == null ? AccessPolicy.ALLOW_ALL : accessPolicy;
+    }
+
+    /** 当前是否启用了认证。 */
+    public boolean isAuthenticationEnabled() {
+        return authenticator != null;
+    }
+
     private boolean requiresRoute() {
         return !methodLimits.isEmpty() || !serviceLimits.isEmpty() || !admissions.isEmpty()
-                || !methodTimeouts.isEmpty() || !serviceTimeouts.isEmpty();
+                || !methodTimeouts.isEmpty() || !serviceTimeouts.isEmpty() || authenticator != null;
     }
     private volatile Map<String, Map<String, MethodLoad>> exportedLoad = java.util.Collections.emptyMap();
     private final MethodLoad unknownLoad = new MethodLoad("unknown", "unknown");
@@ -225,9 +250,13 @@ public class RpcServer {
         long arrived = System.nanoTime();
         MethodLoad method = null;
         RpcRequest decoded = null;
+        String routeService = null;
+        String routeMethod = null;
         if (frame.getFrameType() == FrameType.REQUEST) {
             String service = frame.getAttachment(ProtocolConstants.ATTACH_SERVICE_KEY);
             String name = frame.getAttachment(ProtocolConstants.ATTACH_METHOD_NAME);
+            routeService = service;
+            routeMethod = name;
             method = methodLoad(service, name);
             if (requiresRoute() && (service == null || name == null)) {
                 // Legacy frames only carry the route in the envelope. Decode once, before queueing.
@@ -240,10 +269,21 @@ public class RpcServer {
                     decoded = serializerFactory.get(frame.getSerializeType()).deserialize(frame.getBody(), RpcRequest.class);
                     if (decoded == null) throw new IllegalArgumentException("empty request");
                     method = methodLoad(decoded.getServiceKey(), decoded.getMethodName());
+                    routeService = decoded.getServiceKey();
+                    routeMethod = decoded.getMethodName();
                 } catch (RuntimeException e) {
                     reject(frame, method, RpcErrorCode.BAD_REQUEST, arrived, "invalid request envelope");
                     return;
                 }
+            }
+        }
+        // 认证先于路由命中判断：未知方法也回 UNAUTHORIZED，避免未认证调用方探测方法是否存在。
+        if (authenticator != null && routeService != null && routeMethod != null) {
+            try {
+                authorize(frame, routeService, routeMethod);
+            } catch (RpcException rejected) {
+                reject(frame, method, rejected.getCode(), arrived, rejected.getMessage());
+                return;
             }
         }
         if (method != null && !admissions.isEmpty()) {
@@ -322,6 +362,37 @@ public class RpcServer {
     private MethodLoad methodLoad(String service, String method) {
         Map<String, MethodLoad> methods = exportedLoad.get(service);
         return methods == null ? unknownLoad : methods.getOrDefault(method, unknownLoad);
+    }
+
+    /**
+     * 认证并授权一次调用，成功后把可信主体写入 attachments 的 {@code caller}，供业务线程上下文读取。
+     * 失败抛 {@link RpcException}，由调用方回写拒绝响应。
+     */
+    private void authorize(Frame frame, String service, String method) {
+        Map<String, String> metadata = frame.getAttachments();
+        AuthRequest request = new AuthRequest(service, method, frame.getInboundProtocol(),
+                metadata.get(ProtocolConstants.ATTACH_CALLER),
+                metadata.get(ProtocolConstants.ATTACH_AUTH_TOKEN), metadata);
+        Principal principal;
+        try {
+            principal = authenticator.authenticate(request);
+        } catch (AuthenticationException rejected) {
+            throw new RpcException(RpcErrorCode.UNAUTHORIZED, rejected.getMessage());
+        } catch (RuntimeException failed) {
+            log.warn("RPC authentication failed for {}#{}", service, method, failed);
+            throw new RpcException(RpcErrorCode.UNAUTHORIZED, "authentication failed");
+        }
+        if (principal == null) {
+            throw new RpcException(RpcErrorCode.UNAUTHORIZED, "authentication rejected");
+        }
+        AccessPolicy policy = accessPolicy;
+        if (policy != null && !policy.isAllowed(principal, request)) {
+            throw new RpcException(RpcErrorCode.FORBIDDEN,
+                    "caller " + principal.getName() + " cannot invoke " + service + "#" + method);
+        }
+        Map<String, String> authenticated = new HashMap<String, String>(metadata);
+        authenticated.put(ProtocolConstants.ATTACH_CALLER, principal.getName());
+        frame.setAttachments(authenticated);
     }
 
     private RpcErrorCode globalRejection() {
@@ -477,6 +548,15 @@ public class RpcServer {
             com.meepio.middleware.rpc.serialize.Serializer serializer = serializerFactory.get(st);
             RpcRequest req = serializer.deserialize(frame.getBody(), RpcRequest.class);
 
+            if (authenticator != null) {
+                try {
+                    authorize(frame, req.getServiceKey(), req.getMethodName());
+                } catch (RpcException rejected) {
+                    sendError(frame, null, rejected.getCode(), rejected.getMessage());
+                    return;
+                }
+                InvocationContext.current(contextMapper.fromAttachments(frame.getAttachments()));
+            }
             if (!acceptsProtocol(req.getServiceKey(), frame)) {
                 sendError(frame, null, RpcErrorCode.BAD_REQUEST, "service is not exposed on " + frame.getInboundProtocol());
                 return;

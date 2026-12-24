@@ -27,6 +27,7 @@ public class GrpcContextMapper {
     public static final String H_GRAY_TAG = HEADER_PREFIX + ProtocolConstants.ATTACH_GRAY_TAG;
     public static final String H_TENANT_ID = HEADER_PREFIX + ProtocolConstants.ATTACH_TENANT_ID;
     public static final String H_AUTH_TOKEN = HEADER_PREFIX + ProtocolConstants.ATTACH_AUTH_TOKEN;
+    public static final String H_CALLER = HEADER_PREFIX + ProtocolConstants.ATTACH_CALLER;
     public static final String H_SERVICE_KEY = HEADER_PREFIX + ProtocolConstants.ATTACH_SERVICE_KEY;
     public static final String H_METHOD_NAME = HEADER_PREFIX + ProtocolConstants.ATTACH_METHOD_NAME;
     public static final String H_CONSISTENCY = HEADER_PREFIX + "consistencylevel";
@@ -41,6 +42,7 @@ public class GrpcContextMapper {
         if (ctx.getGrayTag() != null) m.put(H_GRAY_TAG, ctx.getGrayTag());
         if (ctx.getTenantId() != null) m.put(H_TENANT_ID, ctx.getTenantId());
         if (ctx.getAuthToken() != null) m.put(H_AUTH_TOKEN, ctx.getAuthToken());
+        if (ctx.getCaller() != null) m.put(H_CALLER, ctx.getCaller());
         if (ctx.getServiceKey() != null) m.put(H_SERVICE_KEY, ctx.getServiceKey());
         if (ctx.getMethodName() != null) m.put(H_METHOD_NAME, ctx.getMethodName());
         m.put(H_CONSISTENCY, ctx.getConsistencyLevel().name());
@@ -62,6 +64,7 @@ public class GrpcContextMapper {
         ctx.setGrayTag(metadata.get(H_GRAY_TAG));
         ctx.setTenantId(metadata.get(H_TENANT_ID));
         ctx.setAuthToken(metadata.get(H_AUTH_TOKEN));
+        ctx.setCaller(metadata.get(H_CALLER));
         ctx.setServiceKey(metadata.get(H_SERVICE_KEY));
         ctx.setMethodName(metadata.get(H_METHOD_NAME));
         String cl = metadata.get(H_CONSISTENCY);

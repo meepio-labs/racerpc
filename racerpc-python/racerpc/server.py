@@ -214,6 +214,9 @@ class Server:
         self._accept_thread = None
         self._actual_addr = None
         self._rate_limiter = None  # RateLimiter: try_acquire(key, permits) -> bool
+        # 调用方认证与授权（默认关闭）
+        self._authenticator = None
+        self._access_policy = None
         # 结构化日志（批次 6⑩）：默认 NullHandler 静默，set_logger 注入。
         self._logger = None  # 延迟初始化，set_logger 优先
         # 背压与优雅停机
@@ -255,6 +258,56 @@ class Server:
     def set_rate_limiter(self, limiter):
         """注入限流器，需实现 try_acquire(key:str, permits:int)->bool。"""
         self._rate_limiter = limiter
+
+    def set_authenticator(self, fn):
+        """启用调用方认证。fn(auth_request) 返回可信 principal，返回空值或抛错即拒绝。
+
+        auth_request 是 dict：service_key/method_name/protocol/caller/token/metadata。
+        caller/token 在认证通过前只是调用方声明。传 None 关闭认证（默认）。
+        实现应快速且线程安全；需要远程校验时请在实现内部缓存结果。
+        """
+        self._authenticator = fn
+
+    def set_access_policy(self, fn):
+        """认证通过后的服务/方法级授权策略 fn(principal, auth_request)->bool；
+        None 表示允许任意已认证调用方。"""
+        self._access_policy = fn
+
+    def is_authentication_enabled(self):
+        return self._authenticator is not None
+
+    def _authorize(self, f, parsed):
+        """执行认证与授权，返回 (principal, code, message)；code 为空表示通过。
+        认证器/策略抛错分别收敛为 UNAUTHORIZED/FORBIDDEN，不向调用方泄漏堆栈。"""
+        auth = self._authenticator
+        if auth is None:
+            return "", "", ""
+        metadata = dict(f.attachments or {})
+        req = {
+            "service_key": parsed.service_key,
+            "method_name": parsed.method_name,
+            "protocol": "native",
+            "caller": metadata.get("caller", ""),
+            "token": metadata.get("authToken", ""),
+            "metadata": metadata,
+        }
+        try:
+            principal = auth(req)
+        except Exception as e:
+            return "", "UNAUTHORIZED", str(e)
+        if not principal:
+            return "", "UNAUTHORIZED", "authentication rejected"
+        policy = self._access_policy
+        if policy is not None:
+            try:
+                allowed = policy(principal, req)
+            except Exception as e:
+                return "", "FORBIDDEN", str(e)
+            if not allowed:
+                return "", "FORBIDDEN", (
+                    "caller %s cannot invoke %s#%s" % (
+                        principal, parsed.service_key, parsed.method_name))
+        return principal, "", ""
 
     def set_logger(self, logger):
         """注入结构化 logger，需实现 log(level, msg, **fields)。默认静默（对齐 Go io.Discard）。"""
@@ -692,6 +745,18 @@ class Server:
                 body = wire.build_error_response("BAD_REQUEST", "parse request: " + str(e))
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
+            # 认证/授权：在限流与 handler 之前完成，拒绝请求不占用业务槽位
+            principal, code, message = self._authorize(f, parsed)
+            if code:
+                result = "error"
+                self._log("warn", "rpc auth rejected", service=parsed.service_key,
+                          method=parsed.method_name, requestId=f.request_id, code=code)
+                body = wire.build_error_response(code, message)
+                self._send_unary_resp(conn, f, conn_lock, body)
+                return
+            if principal:
+                self._log("debug", "rpc authenticated", service=parsed.service_key,
+                          method=parsed.method_name, principal=principal)
             # 限流：命中回 LIMIT，不进 handler
             if self._rate_limiter is not None and \
                     not self._rate_limiter.try_acquire(parsed.service_key, 1):
@@ -769,6 +834,13 @@ class Server:
             sender.error("parse: " + str(e))
             return
         key = parsed.service_key + "#" + parsed.method_name
+        _, code, message = self._authorize(f, parsed)
+        if code:
+            self._log("warn", "rpc auth rejected", service=parsed.service_key,
+                      method=parsed.method_name, requestId=f.request_id, code=code)
+            sender = self._make_sender(conn, f, conn_lock)
+            sender.error(code + ": " + message)
+            return
         if self._rate_limiter is not None and \
                 not self._rate_limiter.try_acquire(parsed.service_key, 1):
             sender = self._make_sender(conn, f, conn_lock)

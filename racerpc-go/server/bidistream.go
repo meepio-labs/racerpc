@@ -67,6 +67,12 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	h, ok := s.bidiHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
 	rl := s.rateLimiter
 	s.mu.RUnlock()
+	if _, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName); code != "" {
+		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
+			consistency: f.ConsistencyLevel}
+		sender.Error(&streamErr{code + ": " + message})
+		return
+	}
 	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
 		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
 			consistency: f.ConsistencyLevel}

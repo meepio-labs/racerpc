@@ -49,6 +49,9 @@ type Config struct {
 	// TLSConfig enables TLS for the native transport. A nil value keeps plaintext.
 	// The configuration is cloned before use and reused for automatic reconnects.
 	TLSConfig *tls.Config
+	// Metadata 是随每次调用发送的 attachments，例如 authToken、caller、traceId。
+	// serviceKey/methodName 由框架写入，不允许覆盖。
+	Metadata map[string]string
 }
 
 // TimeoutError 调用级超时错误，Code() 对齐 Java RpcErrorCode.TIMEOUT。
@@ -101,6 +104,7 @@ type Client struct {
 	reconnecting     atomic.Bool
 	reconnectStop    chan struct{}
 	tlsConfig        *tls.Config
+	metadata         map[string]string
 }
 
 // Dial 建立到 addr 的连接并启动读循环（默认超时）。
@@ -162,10 +166,41 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		reconnectMax:      reconnectMax,
 		reconnectStop:     make(chan struct{}),
 		tlsConfig:         tlsConfig,
+		metadata:          copyMetadata(cfg.Metadata),
 	}
 	logger.Info("rpc connected", "addr", addr)
 	go c.readLoop(conn)
 	return c, nil
+}
+
+// SetMetadata 替换随每次调用发送的 attachments（如 authToken/caller）。线程安全。
+func (c *Client) SetMetadata(metadata map[string]string) {
+	c.mu.Lock()
+	c.metadata = copyMetadata(metadata)
+	c.mu.Unlock()
+}
+
+// Metadata 返回当前 attachments 的快照。
+func (c *Client) Metadata() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return copyMetadata(c.metadata)
+}
+
+// attachments 合并静态 metadata 与当前调用路由；路由 key 始终由框架覆盖。
+func (c *Client) attachments(serviceKey, methodName string) map[string]string {
+	merged := c.Metadata()
+	merged["serviceKey"] = serviceKey
+	merged["methodName"] = methodName
+	return merged
+}
+
+func copyMetadata(metadata map[string]string) map[string]string {
+	copy := make(map[string]string, len(metadata)+2)
+	for key, value := range metadata {
+		copy[key] = value
+	}
+	return copy
 }
 
 // SetLogger 替换日志器（测试用：注入 buf handler）。Start 后调用线程安全。
@@ -245,7 +280,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 
 	req := &frame.Frame{
 		FrameType:        frame.FrameRequest,
-		Attachments:      map[string]string{"serviceKey": serviceKey, "methodName": methodName},
+		Attachments:      c.attachments(serviceKey, methodName),
 		SerializeType:    frame.SerializeProtobuf,
 		ConsistencyLevel: frame.ConsistencyAP,
 		RequestID:        id,

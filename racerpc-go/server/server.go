@@ -71,6 +71,9 @@ type Server struct {
 	instance  registry.InstanceInfo
 	published bool
 	tlsConfig *tls.Config
+	// 调用方认证与授权（默认关闭）。
+	authenticator Authenticator
+	accessPolicy  AccessPolicy
 }
 
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
@@ -665,6 +668,25 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	}
 	service = parsed.ServiceKey
 	method = parsed.MethodName
+
+	// 认证/授权：在限流与 handler 之前完成，拒绝请求不占用业务槽位。
+	if principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName); code != "" {
+		result = "error"
+		s.log().Warn("rpc auth rejected", "service", parsed.ServiceKey, "method", parsed.MethodName,
+			"requestId", f.RequestID, "code", code)
+		body, _ := wire.BuildErrorResponse(code, message)
+		s.writeFrame(conn, cs, &frame.Frame{
+			FrameType:        frame.FrameResponse,
+			SerializeType:    frame.SerializeProtobuf,
+			ConsistencyLevel: f.ConsistencyLevel,
+			RequestID:        f.RequestID,
+			Body:             body,
+		})
+		return
+	} else if principal != "" {
+		s.log().Debug("rpc authenticated", "service", parsed.ServiceKey,
+			"method", parsed.MethodName, "principal", principal)
+	}
 
 	// Provider 端限流：命中回写 LIMIT，不进入 handler
 	s.mu.RLock()

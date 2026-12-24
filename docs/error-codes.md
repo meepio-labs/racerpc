@@ -3,7 +3,7 @@
 > 版本：v1.0  日期：2026-11-13
 > 权威来源：Java `com.meepio.middleware.rpc.RpcErrorCode` enum。Go/Python/Node 各自的 errcode 模块必须与之逐字对齐。
 
-## 错误码集合（8 个，顺序固定）
+## 错误码集合（10 个，顺序固定）
 
 | 码 | 含义 | 典型产生方 |
 |---|---|---|
@@ -14,6 +14,8 @@
 | `LIMIT` | 限流/背压命中（inflight 满或令牌桶耗尽） | provider |
 | `CIRCUIT` | consumer 端熔断开路短路 | consumer |
 | `BAD_REQUEST` | 请求非法（方法不存在、参数解析失败） | provider |
+| `UNAUTHORIZED` | 调用方身份认证失败（缺失或非法 token） | provider |
+| `FORBIDDEN` | 调用方已认证但无权访问该服务/方法 | provider |
 | `UNKNOWN` | 业务异常或未归类错误 | 双向 |
 
 ## 线路表示

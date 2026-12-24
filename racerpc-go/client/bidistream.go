@@ -55,6 +55,7 @@ func (c *Client) InvokeBidiStream(serviceKey, methodName string, args []proto.Me
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
+		Attachments:      c.attachments(serviceKey, methodName),
 	}
 	c.mu.Lock()
 	c.connMu.RLock()

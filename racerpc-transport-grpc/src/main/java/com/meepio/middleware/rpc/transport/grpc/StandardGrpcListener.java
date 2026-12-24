@@ -160,6 +160,8 @@ final class StandardGrpcListener implements ProviderProtocol.Listener {
             case NETWORK: return Status.UNAVAILABLE;
             case BAD_REQUEST: return Status.INVALID_ARGUMENT;
             case SERIALIZE: return Status.FAILED_PRECONDITION;
+            case UNAUTHORIZED: return Status.UNAUTHENTICATED;
+            case FORBIDDEN: return Status.PERMISSION_DENIED;
             default: return Status.INTERNAL;
         }
     }
