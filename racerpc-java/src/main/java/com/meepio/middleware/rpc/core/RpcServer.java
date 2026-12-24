@@ -845,6 +845,9 @@ public class RpcServer {
             }
             try {
                 service.handle(arg, sender);
+                if (!sender.isClosed()) {
+                    sender.close();
+                }
             } catch (Exception e) {
                 sender.error(e);
             } finally {

@@ -13,8 +13,8 @@ import (
 
 // BidiStreamHandler 双向流（含 client-streaming）服务端处理接口。
 // 业务在 Handle 内循环 recv.Recv() 收 client 推送，必要时用 sender.Send 回推。
-//   - client-streaming：只 recv，最后用 sender 发单个响应后 Close。
-//   - bidi-streaming：recv + send 交替。
+//   - client-streaming：只 recv，最后用 sender 发单个响应；正常返回后框架自动 Close。
+//   - bidi-streaming：recv + send 交替；也可以提前显式 sender.Close()。
 type BidiStreamHandler interface {
 	// NewClientMessage 提供 client→server 方向的消息工厂（用于反序列化 STREAM_DATA body）。
 	NewClientMessage() proto.Message
@@ -98,8 +98,13 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 		} else {
 			err = h.Handle(recv, sender)
 		}
+		if sender.Cancelled() {
+			return
+		}
 		if err != nil {
 			_ = sender.Error(err)
+		} else {
+			_ = sender.Close()
 		}
 	}()
 }

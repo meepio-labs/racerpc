@@ -25,7 +25,6 @@ test('node bidi self loop', async () => {
         if (msg === null) break; // client CloseSend
         sender.send(EchoResp.create({ message: msg.message, from: 'bidi-echo' }));
       }
-      sender.close();
     },
   });
   await srv.start({ host: '127.0.0.1', port: 0 });
@@ -62,7 +61,6 @@ test('node client stream self loop', async () => {
         count++;
       }
       sender.send(EchoResp.create({ message: String(count), from: 'client-stream-sum' }));
-      sender.close();
     },
   });
   await srv.start({ host: '127.0.0.1', port: 0 });
@@ -92,7 +90,6 @@ test('node server stream self loop', async () => {
     for (const m of ['s1', 's2', 's3']) {
       sender.send(EchoResp.create({ message: m, from: 'server-stream' }));
     }
-    sender.close();
   });
   await srv.start({ host: '127.0.0.1', port: 0 });
   try {

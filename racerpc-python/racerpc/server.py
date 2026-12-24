@@ -74,7 +74,7 @@ class Handler:
 
 class StreamHandler:
     """server-streaming：业务实现 handle(param_types, param_bytes, sender)。
-    通过 sender.send 推多条结果，最后 sender.close() 结束流。"""
+    通过 sender.send 推多条结果。正常返回后框架自动结束流，也可以提前调用 sender.close()。"""
 
     def handle(self, param_types, param_bytes, sender):
         raise NotImplementedError
@@ -87,7 +87,7 @@ class StreamHandler:
 class BidiStreamHandler:
     """bidi / client-streaming：业务实现 new_client_message 与 handle(recv, sender)。
     recv.recv() 收 client 推送（CloseSend 后返回 None 表示 EOF）；
-    sender.send 推回 client，sender.close 结束流。"""
+    sender.send 推回 client。正常返回后框架自动结束流，也可以提前调用 sender.close()。"""
 
     def new_client_message(self):
         raise NotImplementedError
@@ -112,10 +112,29 @@ class StreamSender:
         self._sequence = 0
         self._encode = encode_fn or frame.encode
         self._cancelled = threading.Event()
+        self._terminal = False
+        self._state_lock = threading.Lock()
 
-    def send(self, msg):
+    def _check_open(self):
         if self._cancelled.is_set():
             raise StreamCancelledError()
+        with self._state_lock:
+            if self._terminal:
+                raise StreamClosedError("stream already closed")
+
+    def _claim_terminal(self):
+        with self._state_lock:
+            if self._terminal:
+                return False
+            self._terminal = True
+            return True
+
+    def _mark_terminal(self):
+        with self._state_lock:
+            self._terminal = True
+
+    def send(self, msg):
+        self._check_open()
         self._sequence += 1
         body = msg.SerializeToString() if msg is not None else b""
         f = frame.Frame(frame_type=frame.FRAME_STREAM_DATA,
@@ -127,10 +146,13 @@ class StreamSender:
             with self._lock:
                 self._conn.sendall(self._encode(f))
         except OSError:
+            self._mark_terminal()
             raise StreamClosedError()
 
     def close(self):
         if self._cancelled.is_set():
+            return
+        if not self._claim_terminal():
             return
         f = frame.Frame(frame_type=frame.FRAME_STREAM_CLOSE,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
@@ -144,6 +166,8 @@ class StreamSender:
 
     def error(self, err):
         if self._cancelled.is_set():
+            return
+        if not self._claim_terminal():
             return
         code, msg = _reset_code(err)
         f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
@@ -1177,6 +1201,8 @@ class Server:
             except Exception as e:
                 result = "error"
                 sender.error(e)
+            else:
+                sender.close()
         finally:
             if stream_senders is not None:
                 stream_senders.unregister(f.stream_id, sender)
@@ -1213,6 +1239,8 @@ class Server:
                     sender.error(e)
                 except Exception:
                     pass
+            else:
+                sender.close()
             finally:
                 with bidi_lock:
                     bidi_streams.pop(f.stream_id, None)

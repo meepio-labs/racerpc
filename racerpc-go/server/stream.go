@@ -16,6 +16,9 @@ import (
 // 都返回该错误且不再写连接，业务可据此尽快退出。
 var ErrStreamCancelled = errors.New("stream cancelled by client")
 
+// ErrStreamClosed 表示流已经通过 Close 或 Error 结束，不能再推送数据。
+var ErrStreamClosed = errors.New("stream already closed")
+
 // streamSession 一条 server-streaming 调用的取消句柄。cancel 触发 ctx.Done，
 // cancelled 让 sender 在写帧前快速短路（handler 不检查 ctx 时也能停止推送）。
 type streamSession struct {
@@ -55,7 +58,8 @@ func (cs *connState) cancelStream(streamID int32) bool {
 }
 
 // StreamHandler 服务端流处理接口，与 Java StreamService 语义一致。
-// 业务实现 Handle，通过 sender 推送多条结果，最后 sender.Close() 结束流。
+// 业务实现 Handle，通过 sender 推送多条结果。正常返回时框架自动结束流，
+// 也可以提前调用 sender.Close()；返回错误时框架发送 STREAM_RST。
 type StreamHandler interface {
 	Handle(paramTypes []string, paramBytes [][]byte, sender *StreamSender) error
 }
@@ -69,6 +73,7 @@ type StreamHandlerWithContext interface {
 
 // StreamSender Provider 端流式推送器，与 Java StreamSender 语义一致。
 // Send 推 STREAM_DATA（body=裸 protobuf 字节，sequence 递增），Close 推 STREAM_CLOSE。
+// Close 与 Error 只会生效一次，handler 正常返回后框架会补发尚未发送的 Close。
 type StreamSender struct {
 	conn             net.Conn
 	cs               *connState
@@ -79,6 +84,7 @@ type StreamSender struct {
 	sequence         int32
 	compress         frame.CompressType
 	compressMinBytes int
+	terminal         atomic.Bool
 }
 
 // Cancelled 报告客户端是否已取消本次流。
@@ -89,6 +95,9 @@ func (s *StreamSender) Cancelled() bool {
 func (s *StreamSender) Send(msg proto.Message) error {
 	if s.Cancelled() {
 		return ErrStreamCancelled
+	}
+	if s.terminal.Load() {
+		return ErrStreamClosed
 	}
 	s.sequence++
 	var body []byte
@@ -115,6 +124,9 @@ func (s *StreamSender) Close() error {
 	if s.Cancelled() {
 		return ErrStreamCancelled
 	}
+	if !s.terminal.CompareAndSwap(false, true) {
+		return nil
+	}
 	f := &frame.Frame{
 		FrameType:        frame.FrameStreamClose,
 		SerializeType:    frame.SerializeProtobuf,
@@ -128,6 +140,9 @@ func (s *StreamSender) Close() error {
 func (s *StreamSender) Error(err error) error {
 	if s.Cancelled() {
 		return ErrStreamCancelled
+	}
+	if !s.terminal.CompareAndSwap(false, true) {
+		return nil
 	}
 	code, message := streamResetCode(err)
 	return s.reset(code, message)
@@ -309,9 +324,13 @@ func (s *Server) runServerStream(conn net.Conn, cs *connState, f *frame.Frame,
 		} else {
 			err = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
 		}
-		// 客户端已取消的流不再回 RST，避免向已放弃的调用方报错。
-		if err != nil && !sender.Cancelled() {
+		if sender.Cancelled() {
+			return
+		}
+		if err != nil {
 			_ = sender.Error(err)
+		} else {
+			_ = sender.Close()
 		}
 	}()
 }

@@ -633,6 +633,8 @@ Provider 的 server-streaming handler 可以在推送循环中检查取消状态
 
 双向流也会在收到 RST 时唤醒正在等待输入的 handler。Java `BidiStreamReceiver.receive()` 抛出带取消原因的 `RpcException`，Python `BidiReceiver.recv()` 抛出 `StreamCancelledError`，Node.js 的入站接收 Promise 以取消原因 reject。取消只终止流会话，不会提前归还该流占用的全局 inflight、服务级或方法级配额；配额在 handler 真正返回后释放。
 
+四端现在统一在 handler 正常返回后自动结束流。server-streaming 和双向流的 handler 如果已经显式调用 `close()`，框架不会重复发送 `STREAM_CLOSE`；如果已经通过 `error()` 发送 `STREAM_RST`，框架也不会再补发正常结束帧。handler 返回异常时仍由框架发送 `STREAM_RST`，因此“正常返回”和“异常结束”不会同时出现在同一条流上。忘记显式关闭的客户端不会再一直等到调用超时。
+
 ### 流式发送失败与写背压（Node.js）
 
 Node.js 的 `sender.send(msg)` 与 `socket.write()` 一样同步返回布尔值：`true` 表示已写入内核缓冲，`false` 表示数据仍在用户态排队。紧凑的推送循环应改用 `await sender.sendAsync(msg)`，或在 `send()` 返回 `false` 后 `await sender.drain()`。客户端 `BidiStream` 提供相同的 `send()` 返回值以及 `sendAsync()` / `drain()`，两侧都能把对端读取速度反馈给生产者。
