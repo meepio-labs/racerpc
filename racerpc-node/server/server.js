@@ -17,6 +17,7 @@ const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultRegisterOptions } = require('../registry/registry.js');
 const callCtx = require('../context/context.js');
+const tracing = require('../tracing.js');
 const { defaultLogger } = require('../logging/logging.js');
 
 function _peerAddr(sock) {
@@ -113,6 +114,8 @@ class Server {
     this._actualAddr = null;
     // 默认 WARN 级别写 stderr，setLogger(fn) 可注入 fn(level, msg, fields)。
     this._log = defaultLogger;
+    // 链路追踪钩子：{ startSpan(name, traceId, spanId) -> { end(err) } }，null 表示不采集。
+    this._tracer = null;
     // 背压与优雅停机
     this._maxInflight = DEFAULT_MAX_INFLIGHT; // <=0 表示不限
     this._inflight = 0;
@@ -374,6 +377,31 @@ class Server {
   // 注入结构化 logger：fn(level, msg, fields)。None 恢复默认 stderr logger。
   setLogger(fn) { this._log = typeof fn === 'function' ? fn : defaultLogger; }
 
+  // 注入链路追踪钩子；null 关闭采集，对之后到达的请求生效。
+  setTracer(tracer) { this._tracer = tracer || null; }
+
+  /** 开启服务端 span；追踪实现异常降级为不采集，不影响请求处理。 */
+  _startSpan(name, traceId, spanId) {
+    if (!this._tracer) return null;
+    try {
+      return this._tracer.startSpan(name, traceId, spanId);
+    } catch (e) {
+      this._log('warn', 'tracer startSpan failed',
+        { span: name, err: String(e && e.message || e) });
+      return null;
+    }
+  }
+
+  /** 结束 span；span.end 抛出的异常不能影响响应回写。 */
+  _endSpan(span, err) {
+    if (!span) return;
+    try {
+      span.end(err);
+    } catch (e) {
+      this._log('warn', 'tracer span end failed', { err: String(e && e.message || e) });
+    }
+  }
+
   inflight() { return this._inflight; }
 
   isDraining() { return this._draining; }
@@ -611,6 +639,10 @@ class Server {
     let svc = 'unknown';
     let mth = 'unknown';
     let acquired = false;
+    // 链路追踪：service/method 解析成功后开启 span，正常路径在 finally 收尾，
+    // 超时路径由仍在运行的 handler 结束时收尾。
+    let span = null;
+    let spanError = null;
     // 序列化校验：SDK 只实现 protobuf wire，按 protobuf 解析 HESSIAN2/JSON 字节
     // 会得到与真实原因无关的解析报错，因此在解析 body 之前直接回 SERIALIZE。
     if (f.serializeType !== SERIALIZE_PROTOBUF) {
@@ -666,6 +698,12 @@ class Server {
       parsed = wire.parseRequest(f.body);
       svc = parsed.serviceKey;
       mth = parsed.methodName;
+      // traceId/spanId 沿用上游注入值，缺失时本端生成后写进 handler 上下文，
+      // handler 里发起的下游调用据此延续同一条链路。
+      const inbound = f.attachments || {};
+      const traceId = inbound[callCtx.TRACE_ID] || tracing.newTraceId();
+      const spanId = inbound[callCtx.SPAN_ID] || tracing.newSpanId();
+      span = this._startSpan(svc + '#' + mth, traceId, spanId);
       const key = parsed.serviceKey + '#' + parsed.methodName;
       const auth = this._authorize(f, parsed);
       // 服务/方法级并发隔离：慢了只耗尽自己的配额，不挤占同进程其他方法。
@@ -701,6 +739,7 @@ class Server {
             // 第三个参数是本次调用的 CallContext；既有 handler 不声明它，行为不变。
             // 同时绑定 AsyncLocalStorage，handler 内深层异步代码可用 context.current() 读取。
             const ctx = this._callContext(f, parsed, auth.principal);
+            ctx.spanId = spanId;
             const handlerPromise = Promise.resolve().then(() =>
               callCtx.runWith(ctx, () => h(parsed.paramTypes, parsed.paramBytes, ctx)));
             if (this._handlerTimeoutMs > 0) {
@@ -723,6 +762,8 @@ class Server {
               if (outcome.timedOut) {
                 timedOut = true;
                 result = 'error';
+                // handler 仍在运行：span 由它结束时收尾，这里先标记超时原因。
+                if (!spanError) spanError = new tracing.HandlerTimeoutError();
                 this._log('warn', 'rpc handler timeout', {
                   service: parsed.serviceKey, method: parsed.methodName,
                   requestId: String(f.requestId), timeout: this._handlerTimeoutMs,
@@ -732,13 +773,17 @@ class Server {
                 // 超时响应先返回，但原始 handler 仍可能运行；只有它真正结束后才释放
                 // inflight，避免超时后的慢调用被背压统计忽略。迟到结果不再写响应。
                 handlerPromise.then(
-                  () => releaseInflightOnce(),
+                  () => {
+                    releaseInflightOnce();
+                    this._endSpan(span, spanError);
+                  },
                   (e) => {
                     this._log('warn', 'rpc handler panic after timeout', {
                       service: parsed.serviceKey, method: parsed.methodName,
                       requestId: String(f.requestId), panic: String(e && e.message || e),
                     });
                     releaseInflightOnce();
+                    this._endSpan(span, spanError);
                   },
                 ).catch(() => {});
               } else if ('error' in outcome) {
@@ -746,16 +791,23 @@ class Server {
               } else {
                 const encoded = this._encodeUnaryResponse(outcome.value, f.requestId);
                 body = encoded.body;
-                if (!encoded.ok) result = 'error';
+                if (!encoded.ok) {
+                  result = 'error';
+                  spanError = spanError || new Error('encode response failed');
+                }
               }
             } else {
               const value = await handlerPromise;
               const encoded = this._encodeUnaryResponse(value, f.requestId);
               body = encoded.body;
-              if (!encoded.ok) result = 'error';
+              if (!encoded.ok) {
+                result = 'error';
+                spanError = spanError || new Error('encode response failed');
+              }
             }
           } catch (e) {
             result = 'error';
+            spanError = e;
             this._log('warn', 'rpc handler panic',
               { requestId: String(f.requestId), panic: String(e && e.message || e) });
             body = wire.buildErrorResponse('UNKNOWN', String(e && e.message || e));
@@ -778,7 +830,11 @@ class Server {
     } finally {
       metrics.serverRequestDone(svc, mth, result, start);
       metrics.serverRequestEnd();
-      if (!timedOut) releaseInflightOnce();
+      if (!timedOut) {
+        releaseInflightOnce();
+        // 未超时：handler 或准入拒绝已经结束，这里收尾（无 handler 错误时按 result 判定）。
+        this._endSpan(span, spanError || (result === 'success' ? null : new tracing.RejectedError()));
+      }
     }
     const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
     try { sock.write(this._encode(resp)); } catch (_) {}

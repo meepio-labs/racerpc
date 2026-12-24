@@ -4,7 +4,7 @@ import threading
 import time
 
 from racerpc import context as call_context
-from racerpc import frame, wire, metrics
+from racerpc import frame, wire, metrics, tracing
 from racerpc.logging import default_logger
 from racerpc.registry import default_register_options
 from google.protobuf import message as _pb_message
@@ -406,7 +406,8 @@ class Server:
     DEFAULT_BIDI_RECV_BUFFER_BYTES = 32 * 1024 * 1024
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
-                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None):
+                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None,
+                 tracer=None):
         self.addr = addr
         self._tls_config = tls_config
         self._tls_context = None
@@ -428,6 +429,7 @@ class Server:
         self._access_policy = None
         # 默认 WARN 级别写 stderr，set_logger 可替换。
         self._logger = logger if logger is not None else default_logger()
+        self._tracer = tracer
         # 背压与优雅停机
         self._max_inflight = self.DEFAULT_MAX_INFLIGHT
         self._inflight = 0
@@ -551,6 +553,31 @@ class Server:
     def set_logger(self, logger):
         """注入结构化 logger，需实现 log(level, msg, **fields)。None 恢复默认 logger。"""
         self._logger = logger if logger is not None else default_logger()
+
+    def set_tracer(self, tracer):
+        """注入链路追踪钩子。None 关闭采集；对之后到达的请求生效。"""
+        self._tracer = tracer
+
+    def _start_span(self, name, trace_id, span_id):
+        """按当前配置开启服务端 span；未配置 tracer 时返回 None。"""
+        tracer = self._tracer
+        if tracer is None:
+            return None
+        try:
+            return tracer.start_span(name, trace_id, span_id)
+        except Exception as e:
+            # 追踪实现异常不能影响请求处理：降级为不采集。
+            self._log("warn", "tracer start_span failed", span=name, error=str(e))
+            return None
+
+    def _end_span(self, span, error):
+        """结束 span，追踪实现抛出的异常不影响响应回写。"""
+        if span is None:
+            return
+        try:
+            span.end(error)
+        except Exception as e:
+            self._log("warn", "tracer span end failed", error=str(e))
 
     def _log(self, level, msg, **fields):
         try:
@@ -1095,6 +1122,9 @@ class Server:
         handler_started = False
         # 服务/方法级额度归还函数；未配置上限时保持 None。
         limit_release = [None]
+        # 链路追踪：service/method 解析成功后开启 span，由 handler 线程或早退路径结束一次。
+        span = [None]
+        span_error = [None]
 
         def _release_once():
             with rel_lock:
@@ -1115,6 +1145,13 @@ class Server:
                 body = wire.build_error_response("BAD_REQUEST", "parse request: " + str(e))
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
+            # traceId/spanId 沿用上游注入值，缺失时本端生成后写进 handler 上下文，
+            # handler 里发起的下游调用据此延续同一条链路。
+            trace_id = ((f.attachments or {}).get(call_context.TRACE_ID)
+                        or tracing.new_trace_id())
+            span_id = ((f.attachments or {}).get(call_context.SPAN_ID)
+                       or tracing.new_span_id())
+            span[0] = self._start_span(svc + "#" + mth, trace_id, span_id)
             # 认证/授权：在限流与 handler 之前完成，拒绝请求不占用业务槽位
             principal, code, message = self._authorize(f, parsed)
             if code:
@@ -1160,6 +1197,7 @@ class Server:
             box = {}  # {"value":..} 或 {"err":..}
             done = threading.Event()
             call_ctx = self._call_context(f, parsed, principal)
+            call_ctx.span_id = span_id
 
             def _run():
                 try:
@@ -1168,10 +1206,12 @@ class Server:
                             call_ctx, parsed.param_types, parsed.param_bytes)
                 except Exception as e:
                     box["err"] = e
+                    span_error[0] = e
                     self._log("warn", "rpc handler panic", requestId=f.request_id,
                               panic=str(e))
                 finally:
                     _release_once()  # handler 真正结束（含超时后跑完）才释放 inflight
+                    self._end_span(span[0], span_error[0])
                 done.set()
 
             worker = threading.Thread(target=_run, daemon=True)
@@ -1184,6 +1224,9 @@ class Server:
                 done.wait()
             if timed_out:
                 result = "error"
+                # handler 仍在运行：span 由它结束时收尾，这里先把超时写入失败原因。
+                if span_error[0] is None:
+                    span_error[0] = tracing.HandlerTimeoutError()
                 self._log("warn", "rpc handler timeout", service=svc, method=mth,
                           timeout=self._handler_timeout)
                 body = wire.build_error_response(
@@ -1203,6 +1246,8 @@ class Server:
             # 兜底：仅早退路径（未进内层线程）在此释放；进入内层线程的由 _run 的 finally 释放。
             if not handler_started:
                 _release_once()
+                self._end_span(
+                    span[0], None if result == "success" else tracing.RejectedError())
 
     def _handle_stream_open(self, conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders):
         if f.serialize_type != frame.SERIALIZE_PROTOBUF:

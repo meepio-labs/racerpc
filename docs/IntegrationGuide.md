@@ -449,6 +449,27 @@ ctx = context.current()
 
 线程池场景可以用 `context.copy_context()` 复制上下文，再用 `context.run_in(copied, fn)` 在 worker 线程里恢复。
 
+### Go / Python / Node.js 链路追踪钩子
+
+三个 SDK 提供同一套钩子：`startSpan(name, traceId, spanId)` 返回对象，对象上调用 `end(err)` 结束。框架负责生成和透传 `traceId`/`spanId`，全部经 RACE attachments 传递，四端键名一致。未配置钩子时仍会生成 `traceId`，只透传不采集。
+
+```go
+cli, err := client.DialWithConfig(addr, client.Config{Tracer: myTracer{}})
+srv.SetTracer(myTracer{})
+```
+
+```python
+client = Client(addr, tracer=my_tracer)
+server = Server(addr, tracer=my_tracer)
+```
+
+```js
+const client = new Client(addr, { tracer: myTracer });
+server.setTracer(myTracer);
+```
+
+Provider 沿用请求里的 `spanId`（缺失时才生成）写进 handler 上下文（Go `rpccontext.Context.SpanID`、Python `CallContext.span_id`、Node `CallContext.spanId`），handler 内的下游调用沿用该值，链路保持连续。准入拒绝和 handler 超时分别以 `RejectedError`、`HandlerTimeoutError` 收尾。钩子实现抛错会被隔离，不影响调用结果。完整语义与失败矩阵见[链路追踪钩子](链路追踪.md)。
+
 ### Java Provider 接入 Sentinel QPS 限流
 
 在 Provider 项目已有的 Spring Boot Starter 旁引入适配器。使用 RaceRPC BOM 时可直接复制下方依赖，独立声明时指定与 Starter 相同的版本。

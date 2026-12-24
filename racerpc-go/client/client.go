@@ -15,6 +15,7 @@ import (
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
+	"github.com/meepio-labs/racerpc/racerpc-go/racetrace"
 	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/rpclog"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
@@ -64,6 +65,10 @@ type Config struct {
 	// Metadata 是随每次调用发送的 attachments，例如 authToken、caller、traceId。
 	// serviceKey/methodName 由框架写入，不允许覆盖。
 	Metadata map[string]string
+	// Tracer 是链路追踪钩子，nil 表示不采集。框架在每个 unary 调用前后回调
+	// StartSpan/End，并把 traceId/spanId 写入 attachments 透传给下游。
+	// 钩子在调用线程同步执行，实现里不要做阻塞 IO。
+	Tracer racetrace.Tracer
 	// Compress 出站正文压缩算法，支持 frame.CompressNone（默认）与 frame.CompressGzip。
 	Compress frame.CompressType
 	// CompressMinBytes 正文字节数达到该阈值才压缩，<0 用默认 1024，0 表示所有非空 body 都可压缩。
@@ -145,6 +150,7 @@ type Client struct {
 	reconnectStop    chan struct{}
 	tlsConfig        *tls.Config
 	metadata         map[string]string
+	tracer           racetrace.Tracer
 	compress         frame.CompressType
 	compressMinBytes int
 	streamRecvQueue  int
@@ -233,6 +239,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		reconnectStop:     make(chan struct{}),
 		tlsConfig:         tlsConfig,
 		metadata:          copyMetadata(cfg.Metadata),
+		tracer:            cfg.Tracer,
 		compress:          cfg.Compress,
 		compressMinBytes:  cfg.CompressMinBytes,
 		streamRecvQueue:   streamRecvQueue,
@@ -248,6 +255,13 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 func (c *Client) SetMetadata(metadata map[string]string) {
 	c.mu.Lock()
 	c.metadata = copyMetadata(metadata)
+	c.mu.Unlock()
+}
+
+// SetTracer 替换链路追踪钩子，nil 表示关闭采集。对之后发起的调用生效。
+func (c *Client) SetTracer(tracer racetrace.Tracer) {
+	c.mu.Lock()
+	c.tracer = tracer
 	c.mu.Unlock()
 }
 
@@ -269,6 +283,37 @@ func (c *Client) attachments(ctx context.Context, serviceKey, methodName string)
 	merged[rpccontext.ServiceKeyKey] = serviceKey
 	merged[rpccontext.MethodNameKey] = methodName
 	return merged
+}
+
+// startTrace 为本次调用确定 traceId/spanId 并开启 span。
+// traceId/spanId 优先沿用 ctx 里上游注入的值，缺失时本端生成，
+// 与 Java TracingClusterInvoker 的语义一致。未配置 Tracer 时只透传 ID 不采集，
+// 这样即便没有接入 APM，下游也能拿到一条完整可串联的 traceId。
+func (c *Client) startTrace(ctx context.Context, serviceKey, methodName string) (traceIDOut, spanIDOut string, spanOut racetrace.Span) {
+	inbound := rpccontext.Metadata(ctx)
+	traceID := inbound[rpccontext.TraceIDKey]
+	if traceID == "" {
+		traceID = racetrace.NewTraceID()
+	}
+	spanID := inbound[rpccontext.SpanIDKey]
+	if spanID == "" {
+		spanID = racetrace.NewSpanID()
+	}
+	c.mu.Lock()
+	tracer := c.tracer
+	c.mu.Unlock()
+	if tracer == nil {
+		return traceID, spanID, nil
+	}
+	// 追踪实现自身的异常不能中断业务调用：回退成"只透传 ID、不采集"。
+	defer func() {
+		if r := recover(); r != nil {
+			c.logWarn("tracer StartSpan panicked", "service", serviceKey, "method", methodName,
+				"panic", r)
+			spanOut = nil
+		}
+	}()
+	return traceID, spanID, tracer.StartSpan(serviceKey+"#"+methodName, traceID, spanID)
 }
 
 func copyMetadata(metadata map[string]string) map[string]string {
@@ -376,7 +421,7 @@ func (c *Client) Call(serviceKey, methodName string, args []proto.Message, out p
 
 // CallCtx 发起带 ctx 的 unary 调用。ctx 超时/取消时返回 *TimeoutError（Code=TIMEOUT），
 // 对齐 Java RpcErrorCode.TIMEOUT，使 consumer 端熔断/重试能区分超时与网络错误。
-func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message, out proto.Message) error {
+func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message, out proto.Message) (callErr error) {
 	if c.closed.Load() {
 		return errors.New("client closed")
 	}
@@ -385,6 +430,14 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 	defer func() {
 		metrics.ClientRequestDone(serviceKey, methodName, result, start)
 	}()
+	traceID, spanID, span := c.startTrace(ctx, serviceKey, methodName)
+	if span != nil {
+		defer func() {
+			// 同上：Span.End 的 panic 不能覆盖调用结果。
+			defer func() { _ = recover() }()
+			span.End(callErr)
+		}()
+	}
 	body, err := wire.BuildRequest(serviceKey, methodName, args)
 	if err != nil {
 		result = "error"
@@ -406,9 +459,12 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 		c.pendingMu.Unlock()
 	}()
 
+	atts := c.attachments(ctx, serviceKey, methodName)
+	atts[rpccontext.TraceIDKey] = traceID
+	atts[rpccontext.SpanIDKey] = spanID
 	req := &frame.Frame{
 		FrameType:        frame.FrameRequest,
-		Attachments:      c.attachments(ctx, serviceKey, methodName),
+		Attachments:      atts,
 		SerializeType:    frame.SerializeProtobuf,
 		ConsistencyLevel: frame.ConsistencyAP,
 		RequestID:        id,

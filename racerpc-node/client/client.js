@@ -14,6 +14,8 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   ShortReadError, MagicMismatchError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
+const callCtx = require('../context/context.js');
+const tracing = require('../tracing.js');
 const { defaultLogger } = require('../logging/logging.js');
 
 // 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
@@ -73,6 +75,8 @@ class Client {
     this._tls = opts.tls || null;
     // 随每次调用发送的 attachments（authToken/caller/traceId 等）；路由键由框架覆盖。
     this._metadata = Object.assign({}, opts.metadata || {});
+    // 链路追踪钩子：{ startSpan(name, traceId, spanId) -> { end(err) } }，null 表示不采集。
+    this._tracer = opts.tracer || null;
     // 出站正文压缩。attachments 始终明文；GZIP 只作用于 body。
     this._compress = _normalizeCompression(opts.compress);
     this._compressMinBytes = opts.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
@@ -218,6 +222,43 @@ class Client {
     return Object.assign({}, this._metadata, extra || {}, { serviceKey, methodName });
   }
 
+  /** 替换链路追踪钩子，null 表示关闭采集。对之后发起的调用生效。 */
+  setTracer(tracer) { this._tracer = tracer || null; }
+
+  /**
+   * 为本次调用确定 traceId/spanId 并开启 span。
+   * 优先沿用上游注入值，缺失时本端生成，与 Java TracingClusterInvoker 语义一致。
+   * 未配置 tracer 时只透传 ID 不采集，下游仍能拿到可串联的 traceId。
+   */
+  _startTrace(serviceKey, methodName, extra) {
+    const merged = Object.assign({}, this._metadata, extra || {});
+    const traceId = merged[callCtx.TRACE_ID] || tracing.newTraceId();
+    const spanId = merged[callCtx.SPAN_ID] || tracing.newSpanId();
+    let span = null;
+    if (this._tracer) {
+      try {
+        span = this._tracer.startSpan(serviceKey + '#' + methodName, traceId, spanId);
+      } catch (e) {
+        // 追踪实现异常不能中断业务调用：降级为只透传 ID。
+        this._log('warn', 'tracer startSpan failed', { err: String(e && e.message || e) });
+      }
+    }
+    let ended = false;
+    return {
+      traceId,
+      spanId,
+      end: (err) => {
+        if (!span || ended) return;
+        ended = true;
+        try {
+          span.end(err);
+        } catch (e) {
+          this._log('warn', 'tracer span end failed', { err: String(e && e.message || e) });
+        }
+      },
+    };
+  }
+
   _encode(frame) {
     return encode(frame, this._compress, this._compressMinBytes);
   }
@@ -228,6 +269,7 @@ class Client {
   call(serviceKey, methodName, args, outCtor, opts) {
     const start = Date.now();
     let result = 'success';
+    let trace = null; // 在 Promise 执行器里赋值，供 then/catch 收尾
     return new Promise((resolve, reject) => {
       if (this._closed) return reject(new Error('client closed'));
       const timeoutMs = opts && opts.timeoutMs !== undefined ? opts.timeoutMs : this._callTimeoutMs;
@@ -242,6 +284,10 @@ class Client {
       const body = wire.buildRequest(serviceKey, methodName, args);
       const reqId = this._nextId++;
       const extra = _callMetadata(opts);
+      trace = this._startTrace(serviceKey, methodName, extra);
+      // 本次调用的 trace 上下文并入 attachments，下游据此延续同一条链路。
+      extra[callCtx.TRACE_ID] = trace.traceId;
+      extra[callCtx.SPAN_ID] = trace.spanId;
       const frame = new Frame({
         frameType: FRAME_REQUEST, requestId: reqId, body,
         attachments: this._attachments(serviceKey, methodName, extra),
@@ -284,6 +330,7 @@ class Client {
         throw new RpcError(parsed.errorCode, parsed.errorMessage);
       }
       metrics.clientRequestDone(serviceKey, methodName, result, start);
+      if (trace) trace.end(null);
       if (outCtor && parsed.valueBytes && parsed.valueBytes.length > 0) {
         const Type = outCtor.$type || outCtor;
         const msg = Type.decode(parsed.valueBytes);
@@ -291,6 +338,7 @@ class Client {
       }
       return null;
     }).catch((e) => {
+      if (trace) trace.end(e);
       // 网络错误等（result 未必已记），确保 error 路径只记一次
       if (result !== 'error') {
         result = 'error';
