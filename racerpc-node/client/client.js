@@ -18,6 +18,8 @@ const { defaultLogger } = require('../logging/logging.js');
 
 // 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
 const DEFAULT_MAX_PENDING = 1024;
+// 每条双向流入站队列默认上限，与 Java BidiStream / Go / Python 的 64 条对齐。
+const DEFAULT_STREAM_RECV_QUEUE = 64;
 
 /**
  * 把单次调用的 opts 归一成 attachments 片段。
@@ -98,6 +100,10 @@ class Client {
     if (!Number.isInteger(this._maxPending)) {
       throw new RangeError('invalid maxPending');
     }
+    this._streamRecvQueue = opts.streamRecvQueue ?? DEFAULT_STREAM_RECV_QUEUE;
+    if (!Number.isInteger(this._streamRecvQueue) || this._streamRecvQueue < 1) {
+      throw new RangeError('invalid streamRecvQueue');
+    }
     this._buf = Buffer.alloc(0);
     this._closed = false; // 主动 close 后永久 true，阻止重连
     this._sock = this._connect(connOpts, this.addr);
@@ -168,6 +174,15 @@ class Client {
   setMaxPending(n) {
     if (!Number.isInteger(n)) throw new RangeError('invalid maxPending');
     this._maxPending = n;
+  }
+
+  /**
+   * 设置每条双向流入站队列的消息条数上限，必须为正整数。
+   * 业务不读取、队列满时该流以 LIMIT 终止，同连接上的其他调用不受影响。
+   */
+  setStreamRecvQueue(n) {
+    if (!Number.isInteger(n) || n < 1) throw new RangeError('invalid streamRecvQueue');
+    this._streamRecvQueue = n;
   }
 
   _hasCapacity() {
@@ -290,7 +305,7 @@ class Client {
     const body = wire.buildRequest(serviceKey, methodName, args);
     const reqId = this._nextId++;
     const streamId = Number(reqId & 0xFFFFFFFFn);
-    const st = { newMsg, queue: [], waiters: [], ended: false };
+    const st = { newMsg, queue: [], waiters: [], ended: false, queueLimit: this._streamRecvQueue };
     this._streams.set(streamId, st);
     const openFrame = new Frame({
       frameType: FRAME_STREAM_OPEN, streamId, requestId: reqId, body,
@@ -349,6 +364,7 @@ class Client {
     const st = this._streams.get(Number(f.streamId));
     if (!st) return;
     if (f.frameType === FRAME_STREAM_DATA) {
+      if (st.ended) return;
       let msg;
       try { msg = st.newMsg().$type.decode(f.body); } catch (e) {
         st.ended = true;
@@ -358,7 +374,26 @@ class Client {
         return;
       }
       if (st.waiters.length) st.waiters.shift()(msg, null);
-      else st.queue.push(msg);
+      else if (st.queueLimit > 0 && st.queue.length >= st.queueLimit) {
+        // 业务迟迟不 recv 时不能无界缓存：结束该流并回 RST，读循环继续服务
+        // 同连接上的 unary、心跳和其他流。已缓存消息仍可先被读完。
+        const err = new Error('LIMIT: bidi receive queue full, stream reset');
+        st.ended = true;
+        st.error = err;
+        _settleDrains(st, err);
+        try {
+          const reset = new Frame({
+            frameType: FRAME_STREAM_RST, streamId: Number(f.streamId),
+            requestId: f.requestId,
+            attachments: { errorCode: 'LIMIT', error: 'bidi receive queue full, stream reset' },
+          });
+          this._sock.write(this._encode(reset));
+        } catch (_) {}
+        this._log('warn', 'rpc client bidi receive queue full',
+          { streamId: String(f.streamId), queueSize: st.queueLimit });
+      } else {
+        st.queue.push(msg);
+      }
     } else if (f.frameType === FRAME_STREAM_CLOSE) {
       st.ended = true;
       _settleDrains(st, new Error('stream closed while draining'));
