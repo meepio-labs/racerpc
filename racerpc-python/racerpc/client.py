@@ -648,8 +648,10 @@ class Client:
         elif ft == frame.FRAME_STREAM_CLOSE:
             state.finish(None)
         elif ft == frame.FRAME_STREAM_RST:
-            msg = (f.attachments or {}).get("error", "stream reset")
-            state.finish(RpcError("RST", msg))
+            attachments = f.attachments or {}
+            code = attachments.get("errorCode") or "RST"
+            msg = attachments.get("error", "stream reset")
+            state.finish(RpcError(code, msg))
 
     def _send_stream_reset(self, sock, stream_id, request_id, code, message):
         f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,

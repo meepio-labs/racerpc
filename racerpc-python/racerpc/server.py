@@ -184,16 +184,24 @@ class StreamSender:
             _abort_conn(self._conn)
 
     def error(self, err):
+        reset = self._claim_error_frame(err)
+        if reset is not None:
+            self._write_error_frame(reset)
+
+    def _claim_error_frame(self, err):
+        """原子占用终止权并构造 RST，调用方可在其他线程完成写。"""
         if self._cancelled.is_set():
-            return
+            return None
         if not self._claim_terminal():
-            return
+            return None
         code, msg = _reset_code(err)
-        f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
-                        serialize_type=frame.SERIALIZE_PROTOBUF,
-                        consistency_level=self._consistency,
-                        stream_id=self._stream_id, request_id=self._request_id,
-                        attachments=frame.reset_attachments(code, msg))
+        return frame.Frame(frame_type=frame.FRAME_STREAM_RST,
+                           serialize_type=frame.SERIALIZE_PROTOBUF,
+                           consistency_level=self._consistency,
+                           stream_id=self._stream_id, request_id=self._request_id,
+                           attachments=frame.reset_attachments(code, msg))
+
+    def _write_error_frame(self, f):
         try:
             with self._lock:
                 self._conn.sendall(self._encode(f))
@@ -260,12 +268,13 @@ class _StreamSenders:
 class BidiReceiver:
     """服务端接收 client 推送。recv() 返回 proto.Message 或 None（EOF）。"""
 
-    def __init__(self, new_msg):
+    def __init__(self, new_msg, recv_queue_size):
         self._new_msg = new_msg
-        self._q = _BidiQueue()
+        self._q = _BidiQueue(recv_queue_size)
         self._once = threading.Lock()
         self._closed = False
         self._error = None
+        self._sender = None
 
     def recv(self, timeout=None):
         item = self._q.get(timeout)
@@ -276,23 +285,48 @@ class BidiReceiver:
         return item
 
     def _deliver(self, msg):
-        self._q.put(msg)
+        return self._q.put(msg)
+
+    def _bind_sender(self, sender):
+        self._sender = sender
 
     def _close(self):
         with self._once:
             if self._closed:
                 return
             self._closed = True
-        self._q.put(_EOF)
+        self._q.put(_EOF, force=True)
 
     def _fail(self, err):
         """对端 RST：唤醒 recv 并抛出该错误，handler 可区分取消与正常 CloseSend。"""
         with self._once:
             if self._closed:
-                return
+                return False
             self._closed = True
             self._error = err
-        self._q.put(_EOF)
+        self._q.put(_EOF, force=True)
+        return True
+
+    def _claim_reset(self, message):
+        sender = self._sender
+        if sender is None:
+            return None
+        return sender._claim_error_frame(message)
+
+    def _reset_sender(self, reset_frame):
+        """入站溢出：后台发送 LIMIT RST，并阻止业务继续推送该流。"""
+        sender = self._sender
+        if sender is None:
+            return
+        try:
+            sender._write_error_frame(reset_frame)
+        finally:
+            sender.cancel()
+
+    def _cancel_sender(self):
+        sender = self._sender
+        if sender is not None:
+            sender.cancel()
 
 
 _EOF = object()
@@ -301,19 +335,23 @@ _EOF = object()
 class _BidiQueue:
     """单条投递队列：waiters（等待者）优先于 backlog。"""
 
-    def __init__(self):
+    def __init__(self, max_size):
         self._lock = threading.Lock()
         self._items = []
         self._waiters = []
+        self._max_size = max_size
 
-    def put(self, item):
+    def put(self, item, force=False):
         with self._lock:
             if self._waiters:
                 w = self._waiters.pop(0)
                 w["item"] = item
                 w["event"].set()
-            else:
-                self._items.append(item)
+                return True
+            if not force and len(self._items) >= self._max_size:
+                return False
+            self._items.append(item)
+            return True
 
     def get(self, timeout):
         with self._lock:
@@ -344,6 +382,8 @@ class Server:
     DEFAULT_HANDLER_TIMEOUT = 10.0
     # 默认 server 侧单帧写超时，慢客户端不读时避免写线程无限阻塞。<=0 关闭。
     DEFAULT_WRITE_TIMEOUT = 10.0
+    # 单条 bidi 流入站队列上限，与 Java / Go 对齐。
+    DEFAULT_BIDI_RECV_QUEUE = 64
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None):
@@ -389,6 +429,7 @@ class Server:
         self._handler_timeout = self.DEFAULT_HANDLER_TIMEOUT
         # 单帧写超时（socket 级），连接准入时应用到该 socket
         self._write_timeout = self.DEFAULT_WRITE_TIMEOUT
+        self._bidi_recv_queue = self.DEFAULT_BIDI_RECV_QUEUE
         # 服务注册（可选）：start 成功后注册，shutdown 在摘流与排空之间注销。
         self._registry = None
         self._instance = None
@@ -576,6 +617,13 @@ class Server:
         超时或写失败会直接关闭连接：已经写出的半帧会让对端帧边界错位。
         修改对之后建立的连接生效，已建立的连接沿用各自 socket 的超时。"""
         self._write_timeout = float(seconds) if seconds else 0.0
+
+    def set_bidi_recv_queue(self, n):
+        """设置之后创建的 bidi 流入站队列上限，必须为正整数。"""
+        size = int(n)
+        if size <= 0:
+            raise ValueError("bidi_recv_queue must be a positive integer")
+        self._bidi_recv_queue = size
 
     def set_tls_config(self, tls_config):
         """配置 native 监听 TLS；需要在 start 前调用。None 保持明文。"""
@@ -1262,10 +1310,11 @@ class Server:
 
     def _run_bidi(self, conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
                   principal="", release=None):
-        recv = BidiReceiver(bidi_h.new_client_message)
+        recv = BidiReceiver(bidi_h.new_client_message, self._bidi_recv_queue)
+        sender = self._make_sender(conn, f, conn_lock)
+        recv._bind_sender(sender)
         with bidi_lock:
             bidi_streams[f.stream_id] = recv
-        sender = self._make_sender(conn, f, conn_lock)
         ctx = self._call_context(f, parsed, principal)
         start = time.time()
         metrics.server_request_start()
@@ -1288,7 +1337,8 @@ class Server:
                 except Exception:
                     pass
             else:
-                sender.close()
+                if not recv._closed:
+                    sender.close()
             finally:
                 with bidi_lock:
                     bidi_streams.pop(f.stream_id, None)
@@ -1311,7 +1361,21 @@ class Server:
             msg.ParseFromString(f.body)
         except Exception:
             return
-        recv._deliver(msg)
+        if recv._deliver(msg):
+            return
+        reason = "LIMIT: bidi receive queue full"
+        if not recv._fail(StreamClosedError(reason)):
+            return
+        reset_frame = recv._claim_reset(reason)
+        with bidi_lock:
+            if bidi_streams.get(f.stream_id) is recv:
+                bidi_streams.pop(f.stream_id, None)
+        self._log("warn", "rpc bidi receive queue full",
+                  streamId=f.stream_id, queueSize=self._bidi_recv_queue)
+        if reset_frame is not None:
+            threading.Thread(
+                target=recv._reset_sender,
+                args=(reset_frame,), daemon=True).start()
 
     def _close_bidi_recv(self, f, bidi_streams, bidi_lock):
         with bidi_lock:
@@ -1327,4 +1391,5 @@ class Server:
         if recv is None:
             return False
         recv._fail(StreamCancelledError(reason))
+        recv._cancel_sender()
         return True
