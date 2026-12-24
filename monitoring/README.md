@@ -16,6 +16,27 @@
 2. 访问 `curl http://127.0.0.1:9464/metrics`。将 [prometheus.yml](prometheus.yml) 的目标替换为真实的 Provider 和 Consumer 指标地址，保持 job 名为 `racerpc`。本机可运行 `prometheus --config.file=monitoring/prometheus.yml`。检查 Prometheus 中 `up{job="racerpc"}` 为 1。
 3. 在 Grafana 添加指向该 Prometheus 的数据源，将数据源的 scrape interval 设为对应的采集周期（示例为 5s）。在 Dashboards → Import 导入 [racerpc-methods.json](racerpc-methods.json)，从顶部选择数据源、采集实例、服务和方法。
 
+## 告警规则
+
+[alerts.yml](alerts.yml) 是可直接加载的告警规则，`prometheus.yml` 通过 `rule_files` 引用它。启动后在 Prometheus 的 Alerts 页面应能看到 5 个组、10 条规则处于 `inactive` 或 `pending`，出现 `inactive` 说明表达式已正确解析。
+
+| 告警 | 触发条件 | 级别 | 处置 |
+| --- | --- | --- | --- |
+| `RaceRpcTargetDown` | `up{job="racerpc"}` 连续 2 分钟为 0 | critical | 确认进程存活、`rpc.metrics.port` 与网络策略 |
+| `RaceRpcServerErrorRateHigh` | 服务端 5 分钟错误率 > 1% | critical | 灰度先停升档，5 分钟不收敛执行回滚 |
+| `RaceRpcClientErrorRateHigh` | 调用方 10 分钟错误率 > 2% | warning | 对比同一服务的服务端错误率，区分网络与业务原因 |
+| `RaceRpcServerP99Slow` | 服务端处理 P99 > 200ms 持续 10 分钟 | warning | 用 `rpc_server_method_inflight` 与 `rpc_server_queue_wait_seconds` 判断排队还是执行慢 |
+| `RaceRpcServerP99Drift` | P99 较昨日同窗口劣化 > 30% | warning | 灰度放行的核心判据，需保留 25 小时以上数据 |
+| `RaceRpcInflightHigh` | 单实例在途 > 900 持续 5 分钟 | warning | 阈值按 `maxInflight` 的 90% 设定，默认上限 1024 |
+| `RaceRpcAdmissionLimitSpike` | Java 准入拒绝速率 > 1/s | warning | 配额被打满，确认预期过载还是配额偏小 |
+| `RaceRpcRateLimitSpike` | 限流判定 `limit` 速率 > 1/s | warning | 先查规则是否误配，再判断下游容量 |
+| `RaceRpcCircuitOpen` | 某服务熔断状态 `open` 持续 2 分钟 | critical | 检查下游健康与阈值，避免长时间降级 |
+| `RaceRpcFallbackFailure` | 降级执行失败速率 > 0.1/s | warning | 降级兜底本身报错，用户拿到的是失败 |
+
+规则里的 200ms、900、1/s 是按默认配额与常见服务写的起点。上线前用 `ci/benchmark-baseline.sh` 采集目标机型基线，把 `RaceRpcServerP99Slow` 的阈值调成该服务目标延迟，把 `RaceRpcInflightHigh` 调成实际 `maxInflight` 的 90%。
+
+`rpc_server_admission_rejections_total` 只有 Java Provider 上报，其余指标四端一致。Go、Python、Node 的 Provider 过载看 `rpc_server_requests_total{result="error"}` 与 `rpc_governance_ratelimit_total`。告警表达式本身没有环境依赖，缺指标时对应规则保持 `inactive`。
+
 ## 排查慢接口
 
 在同一个服务端实例上同时选择导出和查询方法。先只发普通查询取得基线，再持续发慢导出并保持查询流量。如果导出的在途请求升高、查询的排队 P99 同时升高，而查询的服务端处理 P99 接近基线，时间主要花在等待业务线程。切换到调用方实例或选择全部实例可查看端到端耗时。不同 P99 来自不同分布，请分别对照趋势。
