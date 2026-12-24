@@ -123,4 +123,9 @@ Object.defineProperty(exported, 'ConsulRegistry', {
   get() { return require('./consul.js').ConsulRegistry; },
 });
 
+Object.defineProperty(exported, 'ZooKeeperRegistry', {
+  enumerable: true,
+  get() { return require('./zookeeper.js').ZooKeeperRegistry; },
+});
+
 module.exports = exported;
