@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from echo_pb2 import EchoReq, EchoResp
 from racerpc import client as cli_mod
+from racerpc import frame
 from racerpc import server as srv_mod
 from racerpc.client import RpcError
 
@@ -45,6 +46,49 @@ class _EchoHandler(srv_mod.Handler):
 
 
 class ClientPendingLimitTest(unittest.TestCase):
+    def test_unary_encode_failure_releases_pending_slot(self):
+        srv = srv_mod.Server(("127.0.0.1", 0))
+        srv.register(SERVICE_KEY, "echo", _EchoHandler())
+        srv.start()
+        try:
+            host, port = srv.actual_addr()
+            c = cli_mod.Client((host, port))
+            try:
+                c.set_max_pending(1)
+                with self.assertRaises(frame.FrameTooLargeError):
+                    c.call(SERVICE_KEY, "echo", [EchoReq(message="too-big")], EchoResp(),
+                           metadata={"blob": "x" * (frame.MAX_ATTACH_LENGTH + 1)})
+                self.assertFalse(c._pending, "encode failure leaked pending slot")
+
+                resp = c.call(SERVICE_KEY, "echo", [EchoReq(message="after")], EchoResp())
+                self.assertEqual("echo-ok", resp.message)
+            finally:
+                c.close()
+        finally:
+            srv.stop()
+
+    def test_stream_encode_failure_releases_stream_registry(self):
+        srv = srv_mod.Server(("127.0.0.1", 0))
+        srv.register(SERVICE_KEY, "echo", _EchoHandler())
+        srv.start()
+        try:
+            host, port = srv.actual_addr()
+            c = cli_mod.Client((host, port))
+            try:
+                c.set_max_pending(1)
+                with self.assertRaises(frame.FrameTooLargeError):
+                    c.invoke_bidi_stream(
+                        SERVICE_KEY, "echo", [EchoReq(message="too-big")], EchoResp,
+                        metadata={"blob": "x" * (frame.MAX_ATTACH_LENGTH + 1)})
+                self.assertFalse(c._streams, "encode failure leaked stream registration")
+
+                resp = c.call(SERVICE_KEY, "echo", [EchoReq(message="after")], EchoResp())
+                self.assertEqual("echo-ok", resp.message)
+            finally:
+                c.close()
+        finally:
+            srv.stop()
+
     def test_unary_rejects_over_pending_limit(self):
         entered = threading.Event()
         release = threading.Event()

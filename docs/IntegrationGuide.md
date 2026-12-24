@@ -270,6 +270,8 @@ Go、Python 和 Node.js 提供同一维度的并发隔离，通过启动前 API 
 
 单条出站连接的待响应数默认上限为 1024，unary 与进行中的流共享这个名额。溢出时调用方立即收到 `LIMIT: client connection pending limit reached`，请求不会写入连接，其余连接上的调用不受影响。Java 通过 `client-max-pending-per-connection` 或 `setConnectionLimits(maxConnections, pendingPerConnection)` 设置；Go 用 `SetMaxPendingPerConnection(n)`，Python 用 `set_max_pending(n)`，Node.js 用 `setMaxPending(n)`，小于等于 0 表示不限。流在收到 `STREAM_CLOSE` 或 `STREAM_RST` 后归还名额。
 
+出站编码在写连接前完成。正文超过 10 MiB 或编码后的附件超过 64 KiB 时，调用立即抛出 `FrameTooLargeError`，已占用的 unary 待响应名额或流注册同步归还，调用方修正载荷后可继续使用当前连接。
+
 | 扩展点 | 调用位置 | 可用信息和行为 |
 | --- | --- | --- |
 | `UnaryAdmission.check` | Provider 入业务队列前 | 完整服务键、方法、入口协议、该入口提供的元数据。抛出 `RpcException` 可立即拒绝。 |

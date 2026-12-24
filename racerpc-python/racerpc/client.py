@@ -331,8 +331,17 @@ class Client:
                     del self._pending[req_id]
                     raise RpcError("NETWORK", "connection unavailable: reconnecting")
                 try:
-                    sock.sendall(self._encode(f))
+                    payload = self._encode(f)
+                except Exception:
+                    # 编码失败（正文或附件超限等）必须立即归还在途名额，
+                    # 否则单连接上限会被一次失败调用永久占用。
+                    result = "error"
+                    self._pending.pop(req_id, None)
+                    raise
+                try:
+                    sock.sendall(payload)
                 except OSError as exc:
+                    result = "error"
                     self._pending.pop(req_id, None)
                     raise RpcError("NETWORK", "send failed") from exc
             if not cond.wait(timeout=timeout):
@@ -380,7 +389,21 @@ class Client:
                 with self._streams_lock:
                     self._streams.pop(stream_id, None)
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(self._encode(f))
+            try:
+                payload = self._encode(f)
+            except Exception:
+                # 同 unary：编码失败要摘掉流注册并结束状态，避免流名额泄漏。
+                with self._streams_lock:
+                    self._streams.pop(stream_id, None)
+                state.finish(RpcError("SERIALIZE", "encode stream open failed"))
+                raise
+            try:
+                sock.sendall(payload)
+            except OSError as exc:
+                with self._streams_lock:
+                    self._streams.pop(stream_id, None)
+                state.finish(RpcError("NETWORK", "send failed"))
+                raise RpcError("NETWORK", "send failed") from exc
         bs = BidiStream(self, stream_id, req_id, state, sock)
 
         if timeout_millis > 0:
