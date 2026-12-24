@@ -86,13 +86,26 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 	if timeoutMillis > 0 {
 		select {
 		case <-sh.done:
-			return nil
+			return sh.terminalError()
 		case <-time.After(time.Duration(timeoutMillis) * time.Millisecond):
-			return errors.New("stream timeout")
+			// 超时后主动 RST：Provider 据此取消会话、停止推送并尽快归还 inflight。
+			// 先摘掉本地注册，之后到达的 STREAM_DATA 直接丢弃，不再回调 handler。
+			c.streamMu.Lock()
+			delete(c.streams, streamID)
+			c.streamMu.Unlock()
+			_ = c.writeFrameTo(conn, &frame.Frame{
+				FrameType:        frame.FrameStreamRst,
+				SerializeType:    frame.SerializeProtobuf,
+				ConsistencyLevel: frame.ConsistencyAP,
+				StreamID:         streamID,
+				RequestID:        id,
+				Attachments:      map[string]string{"error": "client cancelled: stream timeout"},
+			})
+			return fmt.Errorf("stream timeout after %dms", timeoutMillis)
 		}
 	}
 	<-sh.done
-	return nil
+	return sh.terminalError()
 }
 
 type streamState struct {
@@ -116,6 +129,12 @@ func (s *streamState) finish(err error) {
 		s.terminalErr = err
 		close(s.done)
 	})
+}
+
+// terminalError 在 done 关闭后读取流终止原因。close(done) 与写入 terminalErr 之间
+// 有 channel 的 happens-before 保证，读端不会看到写了一半的状态。
+func (s *streamState) terminalError() error {
+	return s.terminalErr
 }
 
 // deliverStreamFrame 由 readLoop 调用，分发 STREAM_* 帧到对应 streamState。
@@ -155,8 +174,9 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 	case frame.FrameStreamData:
 		msg := sh.newMsg()
 		if err := proto.Unmarshal(f.Body, msg); err != nil {
-			sh.handler.OnError(fmt.Errorf("unmarshal stream data: %w", err))
-			sh.finish(nil)
+			unmarshalErr := fmt.Errorf("unmarshal stream data: %w", err)
+			sh.handler.OnError(unmarshalErr)
+			sh.finish(unmarshalErr)
 			return
 		}
 		sh.handler.OnData(int(f.Sequence), msg)
@@ -168,7 +188,9 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 		if msg == "" {
 			msg = "stream reset"
 		}
-		sh.handler.OnError(errors.New(msg))
-		sh.finish(nil)
+		err := errors.New(msg)
+		sh.handler.OnError(err)
+		// 与非流式调用一致：错误既回调给 handler，也作为 InvokeStream 的返回值。
+		sh.finish(err)
 	}
 }

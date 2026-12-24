@@ -30,8 +30,8 @@ func (h *gatedStreamHandler) Handle(paramTypes []string, paramBytes [][]byte, se
 	return sender.Close()
 }
 
-// recordingStreamHandler 记录 RST 错误：Go 客户端通过 OnError 回调交付流错误，
-// InvokeStream 返回 nil 只代表流已结束。
+// recordingStreamHandler 记录 RST 错误：Go 客户端既通过 OnError 回调交付流错误，
+// 也把同一个错误作为 InvokeStream 的返回值。
 type recordingStreamHandler struct{ err error }
 
 func (h *recordingStreamHandler) OnData(seq int, msg proto.Message) {}
@@ -83,8 +83,10 @@ func TestStreamMethodInflightIsolation(t *testing.T) {
 	}
 
 	second := &recordingStreamHandler{}
-	if err := invokeGatedStream(c, second); err != nil {
-		t.Fatalf("second stream transport err=%v", err)
+	if err := invokeGatedStream(c, second); err == nil {
+		t.Fatal("second stream should fail with LIMIT (method cap=1)")
+	} else if !containsAny(err.Error(), "server busy", "LIMIT") {
+		t.Fatalf("second stream err=%v want LIMIT (method cap=1)", err)
 	}
 	if second.err == nil || !containsAny(second.err.Error(), "server busy", "LIMIT") {
 		t.Fatalf("second stream err=%v want LIMIT (method cap=1)", second.err)
