@@ -674,12 +674,12 @@ cli, err := client.DialWithConfig(addr, client.Config{WriteTimeout: 10 * time.Se
 cli.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
 
-### 双向流入站队列（Go 全链路与 Python Consumer）
+### 双向流入站队列（Go 与 Python 全链路）
 
-Go Consumer 的 `BidiStream`、Go Provider 的 `BidiReceiver` 以及 Python Consumer 的 `BidiStream` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
+Go 与 Python 的 Consumer `BidiStream` 和 Provider `BidiReceiver` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
 
-- Consumer 侧队列满，`Recv` 排空已缓存消息后返回 `LIMIT`（`bidi receive queue full, stream reset`），框架同时回 `STREAM_RST`，Provider 的 `sender.Send` 随即拿到 `ErrStreamCancelled`。
-- Provider 侧队列满，框架以 `LIMIT: bidi receive queue full` 重置该流，业务 `Recv` 返回该错误。
+- Consumer 侧队列满，`Recv` 排空已缓存消息后返回 `LIMIT`（`bidi receive queue full, stream reset`），框架同时回 `STREAM_RST`，Provider 停止继续推送该流。
+- Provider 侧队列满，框架以 `LIMIT: bidi receive queue full` 重置该流，业务读取入站消息时拿到该错误。
 - 两种情况都只终止单个流，读循环继续处理同连接上的 unary、心跳和其他流，内存占用以队列上限为界。
 
 `Config.StreamRecvQueueSize` 调整 Consumer 队列，`Server.SetBidiRecvQueueSize` 调整 Provider 队列，分别在 `DialWithConfig` 与 `Start` 之前设置。
@@ -689,16 +689,19 @@ cli, err := client.DialWithConfig(addr, client.Config{StreamRecvQueueSize: 64})
 srv.SetBidiRecvQueueSize(64) // 默认 64，传 <=0 会 panic
 ```
 
-Python Consumer 通过 `Client(stream_recv_queue=64)` 设置默认值，也可以在创建流之前调用 `set_stream_recv_queue(64)`。该值必须为正整数。队列溢出后，已缓存消息仍可依次读取，随后 `recv` 抛出 `RpcError(code="LIMIT")`。
+Python Consumer 通过 `Client(stream_recv_queue=64)` 设置默认值，也可以在创建流之前调用 `set_stream_recv_queue(64)`。Python Provider 在启动前调用 `Server.set_bidi_recv_queue(64)`。两个值都必须为正整数。队列溢出后，已缓存消息仍可依次读取，随后 Consumer `recv` 抛出 `RpcError(code="LIMIT")`，Provider `recv` 抛出带 `LIMIT` 文案的 `StreamClosedError`。
 
 ```python
 cli = Client(addr, stream_recv_queue=64)
 cli.set_stream_recv_queue(64)
+
+srv = server.Server(addr)
+srv.set_bidi_recv_queue(64)
 ```
 
-Python 的队列溢出处理在读循环中只记录并结束本地流，`STREAM_RST` 由后台线程发送，因此慢消费不会阻塞同连接上的 unary、心跳和其他流。
+Python 两侧的队列溢出处理在读循环中只记录并结束本地流，`STREAM_RST` 由后台线程发送并同时停止该流 sender，因此慢消费不会阻塞同连接上的 unary、心跳和其他流。
 
-Consumer 侧的流超时与入站溢出都会主动回 `STREAM_RST`，附件分别带 `errorCode=TIMEOUT` 与 `errorCode=LIMIT`。Provider 收到 RST 后取消该流 handler 的 `ctx`，并唤醒阻塞在 `Recv` 的 bidi handler，配额在 handler 返回后释放。
+Consumer 侧的流超时与入站溢出都会主动回 `STREAM_RST`，附件分别带 `errorCode=TIMEOUT` 与 `errorCode=LIMIT`。Provider 收到 RST 后取消该流 sender，并唤醒阻塞中的 bidi receiver，配额在 handler 返回后释放。
 
 ### 服务端写超时（Python）
 
