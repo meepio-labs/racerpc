@@ -1,0 +1,138 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+
+const racerpc = require('../index.js');
+const {
+  CP, InstanceInfo, RegisterOptions,
+} = require('../registry/registry.js');
+
+const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
+
+test('nacos registry is exported from the public entry', () => {
+  assert.strictEqual(racerpc.NacosRegistry, racerpc.NacosRegistry);
+  assert.strictEqual(typeof racerpc.NacosRegistry, 'function');
+});
+
+test('nacos register maps instance metadata and CP consistency', async () => {
+  const requests = [];
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    namespace: 'gray',
+    groupName: 'rpc',
+    transport: async (request) => {
+      requests.push(request);
+      return { statusCode: 200, body: 'ok', headers: {} };
+    },
+  });
+  await registry.register(new InstanceInfo({
+    serviceKey: SERVICE_KEY,
+    host: '10.0.0.8',
+    port: 18888,
+    weight: 2.5,
+    transportType: 'native',
+    metadata: { zone: 'az1' },
+  }), new RegisterOptions(CP, false));
+
+  assert.strictEqual(requests.length, 1);
+  assert.strictEqual(requests[0].method, 'POST');
+  const url = new URL(requests[0].url);
+  assert.strictEqual(url.origin, 'http://nacos.internal:8848');
+  assert.strictEqual(url.pathname, '/nacos/v1/ns/instance');
+  assert.strictEqual(url.searchParams.get('serviceName'), SERVICE_KEY);
+  assert.strictEqual(url.searchParams.get('namespaceId'), 'gray');
+  assert.strictEqual(url.searchParams.get('groupName'), 'rpc');
+  assert.strictEqual(url.searchParams.get('ip'), '10.0.0.8');
+  assert.strictEqual(url.searchParams.get('port'), '18888');
+  assert.strictEqual(url.searchParams.get('weight'), '2.5');
+  assert.strictEqual(url.searchParams.get('ephemeral'), 'false');
+  assert.deepStrictEqual(JSON.parse(url.searchParams.get('metadata')), {
+    zone: 'az1', transportType: 'native',
+  });
+  registry.close();
+});
+
+test('nacos login token is attached to naming requests', async () => {
+  const requests = [];
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'http://nacos.internal:8848',
+    username: 'nacos',
+    password: 'secret',
+    transport: async (request) => {
+      requests.push(request);
+      if (request.url.includes('/auth/login')) {
+        return { statusCode: 200, body: JSON.stringify({ accessToken: 'token-1' }) };
+      }
+      return { statusCode: 200, body: 'ok' };
+    },
+  });
+  await registry.register(new InstanceInfo({
+    serviceKey: SERVICE_KEY, host: '10.0.0.8', port: 18888,
+  }));
+
+  assert.strictEqual(requests.length, 2);
+  assert.ok(requests[0].url.endsWith('/nacos/v1/auth/login'));
+  assert.strictEqual(new URL(requests[1].url).searchParams.get('accessToken'), 'token-1');
+  registry.close();
+});
+
+test('nacos list converts metadata and falls back to cache', async () => {
+  let calls = 0;
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    transport: async () => {
+      calls++;
+      if (calls > 1) return { statusCode: 503, body: 'unavailable' };
+      return {
+        statusCode: 200,
+        body: JSON.stringify({
+          hosts: [{
+            ip: '10.0.0.9', port: 18889, weight: 1.5,
+            metadata: JSON.stringify({ transportType: 'native', zone: 'az2' }),
+          }],
+        }),
+      };
+    },
+  });
+
+  const first = await registry.list(SERVICE_KEY);
+  assert.strictEqual(first.length, 1);
+  assert.strictEqual(first[0].address(), '10.0.0.9:18889');
+  assert.strictEqual(first[0].transportType, 'native');
+  assert.strictEqual(first[0].metadata.zone, 'az2');
+
+  const cached = await registry.list(SERVICE_KEY);
+  assert.strictEqual(cached.length, 1);
+  assert.strictEqual(cached[0].address(), '10.0.0.9:18889');
+  registry.close();
+});
+
+test('nacos subscribe pushes the initial snapshot and stops after unsubscribe', async () => {
+  let calls = 0;
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    pollIntervalMs: 10,
+    transport: async () => {
+      calls++;
+      return {
+        statusCode: 200,
+        body: JSON.stringify({ hosts: [{ ip: '10.0.0.9', port: 18889, metadata: {} }] }),
+      };
+    },
+  });
+  const updates = [];
+  await registry.subscribe(SERVICE_KEY, null, (serviceKey, instances) => {
+    updates.push({ serviceKey, instances });
+  });
+  assert.strictEqual(updates.length, 1);
+  assert.strictEqual(updates[0].serviceKey, SERVICE_KEY);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.strictEqual(updates.length, 1, 'unchanged snapshots should not be repushed');
+
+  registry.unsubscribe(SERVICE_KEY);
+  const callsAtUnsubscribe = calls;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.strictEqual(calls, callsAtUnsubscribe);
+  registry.close();
+});

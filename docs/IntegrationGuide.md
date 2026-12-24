@@ -461,9 +461,9 @@ rpc:
 mvn -Pnacos-discovery-it -pl racerpc-example -am test -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false -Dracerpc.it.nacos.address=127.0.0.1:8848
 ```
 
-### Go / Python Provider 注册生命周期
+### Go / Python / Node Provider 注册生命周期
 
-Go 和 Python SDK 的 Provider 可以绑定 Registry。调用 `Start`/`start()` 时，服务端先完成端口监听，再登记实例，最后才开始接收连接。注册失败会让启动失败并关闭监听端口，避免 Consumer 发现一个实际不可用的地址。示例中的端口写 0 时，框架会用内核分配的实际端口登记。
+Go、Python 和 Node SDK 的 Provider 可以绑定 Registry。调用 `Start`/`start()` 时，服务端先完成端口监听，再登记实例，然后才向调用方报告启动成功。注册失败会让启动失败并关闭监听端口，避免 Consumer 发现一个实际不可用的地址。示例中的端口写 0 时，框架会用内核分配的实际端口登记。
 
 ```go
 reg := registry.NewStaticRegistry()
@@ -483,6 +483,34 @@ reg = registry.StaticRegistry()
 srv = Server(("0.0.0.0", 0))
 srv.publish(reg, registry.InstanceInfo(service_key="default/demo.Echo:1.0.0"))
 srv.start()
+```
+
+```javascript
+const { Server, StaticRegistry, InstanceInfo } = require('racerpc-node');
+
+const registry = new StaticRegistry();
+const server = new Server();
+server.publish(registry, new InstanceInfo({
+  serviceKey: 'default/demo.Echo:1.0.0',
+}));
+await server.start({ host: '0.0.0.0', port: 0 });
+process.on('SIGTERM', async () => {
+  await server.shutdown(10000);
+});
+```
+
+Node.js 的 `NacosRegistry` 通过 Nacos OpenAPI 工作，不需要额外 npm 依赖。它支持命名空间、group、用户名密码鉴权、AP/CP 注册、最近一次实例缓存和周期订阅。
+
+```javascript
+const { NacosRegistry } = require('racerpc-node');
+
+const registry = new NacosRegistry({
+  serverAddr: '127.0.0.1:8848',
+  namespace: 'gray',
+  groupName: 'DEFAULT_GROUP',
+  // username: 'nacos',
+  // password: '...',
+});
 ```
 
 实例未填写 `host`、`port` 或 `transport_type` 时，框架会补齐监听地址、实际端口和 `native`。监听通配地址时，注册的是本机非回环 IPv4 地址。停机时 `Shutdown(ctx)`/`shutdown(timeout)` 先进入摘流状态并注销实例，再等待在途请求排空，最后关闭监听器。直接调用 `Stop`/`stop()` 也会注销已登记实例。
@@ -769,7 +797,7 @@ mvn -o test                      # 全量测试
 9. **ConfigCenter（批次二新增）**：Apollo（racerpc-config-apollo）、Nacos（racerpc-config-nacos）适配已实现，独立 client 与 Registry 解耦。publish 仅 Nacos 支持，Apollo 需走 Portal/Open API。
 10. **配置中心联调**：Nacos 和 Apollo 的配置发布、监听与业务动态调参需要在相应环境另行验证。
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
-12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python 治理（限流/熔断/重试）对齐，Go/Python Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
+12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **Go/Python conformance 二进制需手动构建**：Java conformance 测试依赖 `/tmp/racerpc-conformance`（`cd racerpc-go && go build -o /tmp/racerpc-conformance ./cmd/conformance`）与 Python venv（`cd racerpc-python && python3 -m venv .venv && .venv/bin/pip install protobuf`）。CI 应集成此构建步骤。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
 
@@ -879,7 +907,7 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
 - ~~**批次六 ③：生产化加固（背压 + 优雅停机）**~~：✅ 已交付（Go/Python/Node 三端）
   - **盘点**：7 维度 × 4 语言生产化就绪度盘点（连接复用/超时分级/背压/资源回收/优雅停机/错误码/日志），Java 相对完整，Go/Python/Node 在背压、优雅停机、超时分级、日志四项空白。
   - **背压**：Go `Server.SetMaxInflight` + inflight semaphore（`acquireInflight`/`releaseInflight`，溢出回 `LIMIT: server busy`）；Python `set_max_inflight` + `_acquire_inflight`；Node `setMaxInflight` + `_acquireInflight`。三端 draining 时 acquire 一律拒绝。
-  - **优雅停机**：Go `Server.Shutdown(ctx)`（markDraining → unregister → 等 inflight 归零或 ctx 超时 → 关 listener）；Python `shutdown(timeout)` 同序；Node `async shutdown(timeoutMs)`。Go/Python 已与 Java `LifecycleManager.offline()` 的摘流、注销、排空顺序对齐。Node 目前仅提供 StaticRegistry，尚无 Nacos 接入，灰度阶段需要先在注册中心调权重置 0，再触发 Shutdown。
+  - **优雅停机**：Go `Server.Shutdown(ctx)`、Python `shutdown(timeout)` 与 Node `shutdown(timeoutMs)` 都按 markDraining → unregister → 等 inflight 归零或超时 → 关 listener 的顺序执行。Node 的 StaticRegistry 与 NacosRegistry 均可参与这一生命周期。
   - **测试**：Go `server/backpressure_test.go`（4）、Python `tests/test_backpressure.py`（4）、Node `test/backpressure.test.js`（4），全绿。Go 全包回归 ok，Python 25→29 pass，Node 13→17 pass。
   - **已知局限**：Go/Python server 当前 serve 串行 handle，背压端到端不生效（单 conn 内 handler 阻塞卡读循环），本轮以 inflight semaphore 单元级验证；handle 异步化属架构级改动，列入灰度方案下一步推进项。
   - **未覆盖**：Java 背压上限（已有 inflight 计数，缺上限）、超时分级、结构化日志、错误码跨语言对齐、连接重连——列为本批次后续推进项，详见 `docs/灰度上线方案.md` 第 9 节。
