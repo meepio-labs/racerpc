@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 服务发现
+
+- Java Consumer 首次解析服务键时订阅注册中心并缓存实例快照，注册中心推送变更时刷新，RPC 调用不再逐次查询注册中心。
+- 订阅失败时降级为每次调用直接查询，并每 30 秒重试订阅；Spring 容器关闭或手动调用 `RegistryDiscovery.close()` 时退订。
+
 ### 可观测性
 
 - 流式调用接入链路追踪：server-streaming 与 bidi/client-streaming 按“一条流一个 Span”采集，`STREAM_OPEN` 开启，`STREAM_CLOSE`、`STREAM_RST`、超时、取消或断连结束。

@@ -265,6 +265,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
     type: nacos
     address: 127.0.0.1:8848</code></pre>
 <p>两端使用相同的 namespace ID（默认空间可省略）、接口、group 和 version。启用鉴权时，通过 <code>RPC_REGISTRY_USERNAME</code> 和 <code>RPC_REGISTRY_PASSWORD</code> 提供凭据。Provider 使用 <code>@RpcService</code> 登记实际端口，Consumer 用 <code>@RpcReferenced</code> 注入接口。</p>
+<p>Consumer 首次调用某个服务键时订阅 Nacos 并缓存实例快照，Nacos 推送变更时刷新，后续调用不再查询注册中心。订阅失败时降级为每次调用直接查询，并每 30 秒重试订阅。</p>
 <h2>验证跨进程调用与摘除</h2><p>准备一台可达的专用测试 Nacos（已验证 2.3.2），把命令中的地址换为测试地址。该用例会启动独立 Provider JVM、验证包含本次实例标识的回包，再关闭 Provider 并等待实例列表清空。</p>
 <pre><code>mvn -Pnacos-discovery-it -pl racerpc-example -am test \
   -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false \
