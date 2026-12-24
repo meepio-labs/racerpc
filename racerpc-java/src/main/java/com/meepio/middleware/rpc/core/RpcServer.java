@@ -975,8 +975,14 @@ public class RpcServer {
         endProviderSpan(span, failure);
     }
 
-    /** handler 正常返回时用对端取消/断连原因收尾 Span，都没有则返回 null 表示正常结束。 */
+    /** 客户端取消时以 RST 原因收尾 Span；其余情况保留 handler 异常或对端断连原因。 */
     private static Throwable streamSpanFailure(Throwable handlerFailure, StreamSender sender) {
+        if (sender != null && sender.isCancelled()) {
+            RpcException cancelReason = sender.getCloseReason();
+            if (cancelReason != null) {
+                return cancelReason;
+            }
+        }
         if (handlerFailure != null) {
             return handlerFailure;
         }
