@@ -1,0 +1,98 @@
+README.md
+  h_3407f4a8b1f0e2 112-124
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 250-305,979
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 637
+docs/error-codes.md
+  h_3407f4a8b1f0e2 6,17-18
+docs/site/index.html
+  h_3407f4a8b1f0e2 23,308-334
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/AuthenticationTest.java
+  h_3407f4a8b1f0e2 1-158
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ErrorCodeConformanceTest.java
+  h_3407f4a8b1f0e2 24
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 58
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 52-54,107,169,176-205,283
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 61
+racerpc-go/errcode/errcode.go
+  h_3407f4a8b1f0e2 23-26,34
+racerpc-go/errcode/errcode_test.go
+  h_3407f4a8b1f0e2 10
+racerpc-go/server/auth.go
+  h_3407f4a8b1f0e2 1-107
+racerpc-go/server/auth_test.go
+  h_3407f4a8b1f0e2 1-162
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 70-75
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 74-76,672-690
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 97-102
+racerpc-java/src/main/java/com/meepio/middleware/rpc/RpcErrorCode.java
+  h_3407f4a8b1f0e2 15-16
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/DefaultContextMapper.java
+  h_3407f4a8b1f0e2 23,41
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 13-17,98-99,107-124,127,253-254,258-259,272-273,280-288,367-397,551-559
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/AccessPolicy.java
+  h_3407f4a8b1f0e2 1-11
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/AclAccessPolicy.java
+  h_3407f4a8b1f0e2 1-79
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/AuthRequest.java
+  h_3407f4a8b1f0e2 1-48
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/AuthenticationException.java
+  h_3407f4a8b1f0e2 1-13
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/Authenticator.java
+  h_3407f4a8b1f0e2 1-11
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/Principal.java
+  h_3407f4a8b1f0e2 1-33
+racerpc-java/src/main/java/com/meepio/middleware/rpc/security/StaticTokenAuthenticator.java
+  h_3407f4a8b1f0e2 1-48
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 38-39,112-125,134-137,203,262-263
+racerpc-node/errcode/errcode.js
+  h_3407f4a8b1f0e2 15-16,20-21,35-36
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 42-44,81-132,405-413,457-465
+racerpc-node/test/auth.test.js
+  h_3407f4a8b1f0e2 1-133
+racerpc-node/test/errcode.test.js
+  h_3407f4a8b1f0e2 11
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/InvocationContext.java
+  h_3407f4a8b1f0e2 21,43-46,90
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/ProtocolConstants.java
+  h_3407f4a8b1f0e2 39
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 170-171,173-175,183,223-237,284,331-332
+racerpc-python/racerpc/errcode.py
+  h_3407f4a8b1f0e2 15-16,27-28
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 217-219,262-311,748-759,837-843
+racerpc-python/tests/test_auth.py
+  h_3407f4a8b1f0e2 1-130
+racerpc-python/tests/test_errcode.py
+  h_3407f4a8b1f0e2 7
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 22-23,220-222,240-241
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcContextMapper.java
+  h_3407f4a8b1f0e2 30,45,67
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransport.java
+  h_3407f4a8b1f0e2 137-138
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/StandardGrpcListener.java
+  h_3407f4a8b1f0e2 163-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6a09f8c36cd88f3720c9a1f411b67619c38dc3da",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
