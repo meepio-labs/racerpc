@@ -72,6 +72,11 @@ class Server {
     // 背压与优雅停机
     this._maxInflight = DEFAULT_MAX_INFLIGHT; // <=0 表示不限
     this._inflight = 0;
+    // 服务/方法级并发上限（对齐 Java setServiceMaxInflight/setMethodMaxInflight）
+    this._serviceLimits = new Map();
+    this._methodLimits = new Map();
+    this._serviceInflight = new Map();
+    this._methodInflight = new Map();
     this._handlerTimeoutMs = DEFAULT_HANDLER_TIMEOUT_MS; // <=0 表示不限
     this._draining = false;
     this._drainWaiters = [];             // inflight 归零时的等待回调
@@ -190,6 +195,68 @@ class Server {
   }
 
   setMaxInflight(n) { this._maxInflight = n; }
+
+  /** 设置服务级 unary 并发上限；未配置方法级上限时按服务级配额判定。 */
+  setServiceMaxInflight(serviceKey, n) {
+    if (!serviceKey || !String(serviceKey).trim()) {
+      throw new TypeError('service limit requires a service key');
+    }
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new RangeError('service limit requires a positive max-inflight');
+    }
+    this._serviceLimits.set(serviceKey, n);
+  }
+
+  /** 设置单实例 unary 方法的并发上限，优先于服务级上限；同名重载共享配额。 */
+  setMethodMaxInflight(serviceKey, methodName, n) {
+    if (!serviceKey || !String(serviceKey).trim() || !methodName || methodName.includes('#')) {
+      throw new TypeError("method limit requires a service key and a method name without '#'");
+    }
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new RangeError('method limit requires a positive max-inflight');
+    }
+    this._methodLimits.set(serviceKey + '#' + methodName, n);
+  }
+
+  /** 占用方法级或服务级并发额度，返回 { scope, ok, release }。 */
+  _admitInflightLimits(serviceKey, methodName) {
+    const key = serviceKey + '#' + methodName;
+    const methodLimit = this._methodLimits.get(key);
+    if (methodLimit) {
+      if ((this._methodInflight.get(key) || 0) >= methodLimit) {
+        return { scope: 'method', ok: false };
+      }
+      const next = (this._methodInflight.get(key) || 0) + 1;
+      this._methodInflight.set(key, next);
+      metrics.methodInflight(serviceKey, methodName, next);
+      return { scope: 'method', ok: true, release: () => this._releaseInflightLimit(key, true) };
+    }
+    const serviceLimit = this._serviceLimits.get(serviceKey);
+    if (serviceLimit) {
+      if ((this._serviceInflight.get(serviceKey) || 0) >= serviceLimit) {
+        return { scope: 'service', ok: false };
+      }
+      const next = (this._serviceInflight.get(serviceKey) || 0) + 1;
+      this._serviceInflight.set(serviceKey, next);
+      metrics.serviceInflight(serviceKey, next);
+      return { scope: 'service', ok: true, release: () => this._releaseInflightLimit(serviceKey, false) };
+    }
+    return { scope: '', ok: true };
+  }
+
+  /** 归还服务/方法级额度，计数不会降到 0 以下。 */
+  _releaseInflightLimit(key, method) {
+    const counters = method ? this._methodInflight : this._serviceInflight;
+    const remaining = Math.max(0, (counters.get(key) || 0) - 1);
+    if (remaining === 0) counters.delete(key);
+    else counters.set(key, remaining);
+    if (method) {
+      const idx = key.lastIndexOf('#');
+      metrics.methodInflight(key.slice(0, idx), key.slice(idx + 1), remaining);
+      return;
+    }
+    metrics.serviceInflight(key, remaining);
+  }
 
   /**
    * 设置 handler 执行上限（毫秒）。超时返回 TIMEOUT，handler 仍会继续执行，
@@ -468,9 +535,15 @@ class Server {
     acquired = true;
     let timedOut = false;
     let inflightReleased = false;
+    let releaseLimit = null; // 服务/方法级并发额度，null 表示未配置上限
     const releaseInflightOnce = () => {
       if (!acquired || inflightReleased) return;
       inflightReleased = true;
+      if (releaseLimit) {
+        const release = releaseLimit;
+        releaseLimit = null;
+        release();
+      }
       this._releaseInflight();
     };
     let parsed;
@@ -482,6 +555,11 @@ class Server {
       mth = parsed.methodName;
       const key = parsed.serviceKey + '#' + parsed.methodName;
       const auth = this._authorize(f, parsed);
+      // 服务/方法级并发隔离：慢了只耗尽自己的配额，不挤占同进程其他方法。
+      const slot = auth.code
+        ? { ok: true, scope: '' }
+        : this._admitInflightLimits(parsed.serviceKey, parsed.methodName);
+      if (slot.release) releaseLimit = slot.release;
       if (auth.code) {
         result = 'error';
         this._log('warn', 'rpc auth rejected', {
@@ -489,6 +567,13 @@ class Server {
           method: parsed.methodName, code: auth.code,
         });
         body = wire.buildErrorResponse(auth.code, auth.message);
+      } else if (!slot.ok) {
+        result = 'error';
+        this._log('warn', 'rpc reject: inflight limit full', {
+          requestId: String(f.requestId), service: parsed.serviceKey,
+          method: parsed.methodName, scope: slot.scope,
+        });
+        body = wire.buildErrorResponse('LIMIT', 'server busy');
       } else if (!this._admitRateLimit(parsed)) {
         result = 'error';
         body = wire.buildErrorResponse('LIMIT', 'rate limit exceeded for ' + parsed.serviceKey);

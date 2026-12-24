@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,10 +66,17 @@ type Server struct {
 	rateLimiter    RateLimiter
 	rateLimitKey   RateLimitKeyResolver
 	// 背压：inflight 上限保护。maxInflight<=0 表示不限；inflightSem 为带缓冲 channel 作 semaphore。
-	maxInflight    int
-	inflightSem    chan struct{}
-	inflightCnt    int64
-	handlerTimeout time.Duration
+	maxInflight int
+	inflightSem chan struct{}
+	inflightCnt int64
+	// 服务/方法级并发上限（对齐 Java setServiceMaxInflight/setMethodMaxInflight）。
+	// key 分别是 serviceKey 与 serviceKey#methodName；limit<=0 或未配置表示不限。
+	limitMu         sync.Mutex
+	serviceLimits   map[string]int
+	methodLimits    map[string]int
+	serviceInflight map[string]int
+	methodInflight  map[string]int
+	handlerTimeout  time.Duration
 	// 优雅停机
 	draining  bool
 	drainCond *sync.Cond
@@ -112,6 +120,10 @@ func New(addr string) *Server {
 	s.drainCond = sync.NewCond(&s.drainMu)
 	s.logger = rpclog.DefaultLogger()
 	s.conns = map[net.Conn]*connState{}
+	s.serviceLimits = map[string]int{}
+	s.methodLimits = map[string]int{}
+	s.serviceInflight = map[string]int{}
+	s.methodInflight = map[string]int{}
 	// 默认开启背压上限（批次 6⑧）：端到端背压生效的前置。
 	s.SetMaxInflight(defaultMaxInflight)
 	return s
@@ -177,6 +189,90 @@ func (s *Server) SetMaxInflight(n int) {
 	if n > 0 {
 		s.inflightSem = make(chan struct{}, n)
 	}
+}
+
+// SetServiceMaxInflight 设置服务级 unary 并发上限，与全局 SetMaxInflight 同时生效。
+// 未配置方法级上限时按服务级配额判定，溢出回写 "LIMIT: server busy"。
+func (s *Server) SetServiceMaxInflight(serviceKey string, n int) {
+	if strings.TrimSpace(serviceKey) == "" {
+		panic("service limit requires a service key")
+	}
+	if n <= 0 {
+		panic("service limit requires a positive max-inflight")
+	}
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	s.serviceLimits[serviceKey] = n
+}
+
+// SetMethodMaxInflight 设置单实例 unary 方法的并发上限，优先于服务级上限。
+// 同一服务下的同名重载共享配额，溢出回写 "LIMIT: server busy"。
+func (s *Server) SetMethodMaxInflight(serviceKey, methodName string, n int) {
+	if strings.TrimSpace(serviceKey) == "" || strings.TrimSpace(methodName) == "" || strings.Contains(methodName, "#") {
+		panic("method limit requires a service key and a method name without '#'")
+	}
+	if n <= 0 {
+		panic("method limit requires a positive max-inflight")
+	}
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	s.methodLimits[serviceKey+"#"+methodName] = n
+}
+
+// admitInflightLimits 占用方法级或服务级并发额度。返回值依次为归还额度的函数
+// （未配置上限时为 nil）、命中的上限维度（"method"/"service"，未配置为 ""）、是否放行。
+func (s *Server) admitInflightLimits(serviceKey, methodName string) (func(), string, bool) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if key := serviceKey + "#" + methodName; s.methodLimits[key] > 0 {
+		if s.methodInflight[key] >= s.methodLimits[key] {
+			return nil, "method", false
+		}
+		s.methodInflight[key]++
+		metrics.MethodInflight(serviceKey, methodName, s.methodInflight[key])
+		return func() { s.releaseInflightLimit(key, true) }, "method", true
+	}
+	if s.serviceLimits[serviceKey] > 0 {
+		if s.serviceInflight[serviceKey] >= s.serviceLimits[serviceKey] {
+			return nil, "service", false
+		}
+		s.serviceInflight[serviceKey]++
+		metrics.ServiceInflight(serviceKey, s.serviceInflight[serviceKey])
+		return func() { s.releaseInflightLimit(serviceKey, false) }, "service", true
+	}
+	return nil, "", true
+}
+
+// releaseInflightLimit 归还服务/方法级额度，计数不会降到 0 以下。
+func (s *Server) releaseInflightLimit(key string, method bool) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	counters := s.serviceInflight
+	if method {
+		counters = s.methodInflight
+	}
+	remaining := counters[key] - 1
+	if remaining <= 0 {
+		remaining = 0
+		delete(counters, key)
+	} else {
+		counters[key] = remaining
+	}
+	if method {
+		service, name := splitMethodKey(key)
+		metrics.MethodInflight(service, name, remaining)
+		return
+	}
+	metrics.ServiceInflight(key, remaining)
+}
+
+// splitMethodKey 拆分 admitInflightLimits 拼出的 serviceKey#methodName。
+// serviceKey 自身可能含 '#'（group/interface:version 的约定不含），按最后一个 '#' 切分。
+func splitMethodKey(key string) (string, string) {
+	if i := strings.LastIndex(key, "#"); i >= 0 {
+		return key[:i], key[i+1:]
+	}
+	return key, ""
 }
 
 // SetMaxConnections caps concurrently accepted client connections. Values <=0
@@ -707,8 +803,12 @@ func (s *Server) rejectStreamSerializer(conn net.Conn, cs *connState, f *frame.F
 func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	var inflightReleased int32 // 0=未释放,1=已释放；atomic 防 double-release
 	handlerStarted := false    // 是否进入了内层 handler goroutine
+	var releaseLimit func()    // 服务/方法级并发额度，nil 表示未配置上限
 	releaseInflightOnce := func() {
 		if atomic.CompareAndSwapInt32(&inflightReleased, 0, 1) {
+			if releaseLimit != nil {
+				releaseLimit()
+			}
 			s.releaseInflight()
 		}
 	}
@@ -772,6 +872,25 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	if principal != "" {
 		s.log().Debug("rpc authenticated", "service", parsed.ServiceKey,
 			"method", parsed.MethodName, "principal", principal)
+	}
+
+	// 服务/方法级并发隔离：慢方法只耗尽自己的配额，不挤占同进程其他方法。
+	var scope string
+	var admitted bool
+	releaseLimit, scope, admitted = s.admitInflightLimits(parsed.ServiceKey, parsed.MethodName)
+	if !admitted {
+		result = "error"
+		s.log().Warn("rpc reject: inflight limit full", "service", parsed.ServiceKey,
+			"method", parsed.MethodName, "scope", scope, "requestId", f.RequestID)
+		body, _ := wire.BuildErrorResponse("LIMIT", "server busy")
+		s.writeFrame(conn, cs, &frame.Frame{
+			FrameType:        frame.FrameResponse,
+			SerializeType:    frame.SerializeProtobuf,
+			ConsistencyLevel: f.ConsistencyLevel,
+			RequestID:        f.RequestID,
+			Body:             body,
+		})
+		return
 	}
 
 	// 入站调用上下文：traceId/spanId/grayTag/tenantId + 其余 attachments。

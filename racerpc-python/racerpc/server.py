@@ -235,6 +235,12 @@ class Server:
         self._inflight = 0
         self._inflight_lock = threading.Lock()
         self._inflight_cond = threading.Condition(self._inflight_lock)
+        # 服务/方法级并发上限（对齐 Java set_service_max_inflight/set_method_max_inflight）
+        self._limit_lock = threading.Lock()
+        self._service_limits = {}
+        self._method_limits = {}
+        self._service_inflight = {}
+        self._method_inflight = {}
         self._draining = False
         self._stopped = False
         self._conns = set()
@@ -354,6 +360,65 @@ class Server:
     def set_max_inflight(self, n):
         """设置 Provider 端 inflight 并发上限（<=0 不限）。溢出回 LIMIT: server busy。"""
         self._max_inflight = n
+
+    def set_service_max_inflight(self, service_key, n):
+        """设置服务级 unary 并发上限，与全局 inflight 上限同时生效。
+        未配置方法级上限时按服务级配额判定，溢出回 LIMIT: server busy。"""
+        if not service_key or not str(service_key).strip():
+            raise ValueError("service limit requires a service key")
+        if n <= 0:
+            raise ValueError("service limit requires a positive max-inflight")
+        with self._limit_lock:
+            self._service_limits[service_key] = int(n)
+
+    def set_method_max_inflight(self, service_key, method_name, n):
+        """设置单实例 unary 方法的并发上限，优先于服务级上限。
+        同一服务下的同名重载共享配额，溢出回 LIMIT: server busy。"""
+        if (not service_key or not str(service_key).strip()
+                or not method_name or "#" in method_name):
+            raise ValueError(
+                "method limit requires a service key and a method name without '#'")
+        if n <= 0:
+            raise ValueError("method limit requires a positive max-inflight")
+        with self._limit_lock:
+            self._method_limits[service_key + "#" + method_name] = int(n)
+
+    def _admit_inflight_limits(self, service_key, method_name):
+        """占用方法级或服务级并发额度，返回 (scope, release, ok)。"""
+        key = service_key + "#" + method_name
+        with self._limit_lock:
+            limit = self._method_limits.get(key)
+            if limit:
+                if self._method_inflight.get(key, 0) >= limit:
+                    return "method", None, False
+                self._method_inflight[key] = self._method_inflight.get(key, 0) + 1
+                metrics.method_inflight(
+                    service_key, method_name, self._method_inflight[key])
+                return "method", (lambda: self._release_inflight_limit(key, True)), True
+            limit = self._service_limits.get(service_key)
+            if limit:
+                if self._service_inflight.get(service_key, 0) >= limit:
+                    return "service", None, False
+                self._service_inflight[service_key] = (
+                    self._service_inflight.get(service_key, 0) + 1)
+                metrics.service_inflight(service_key, self._service_inflight[service_key])
+                return "service", (lambda: self._release_inflight_limit(service_key, False)), True
+        return "", None, True
+
+    def _release_inflight_limit(self, key, method):
+        """归还服务/方法级额度，计数不会降到 0 以下。"""
+        with self._limit_lock:
+            counters = self._method_inflight if method else self._service_inflight
+            remaining = max(0, counters.get(key, 0) - 1)
+            if remaining == 0:
+                counters.pop(key, None)
+            else:
+                counters[key] = remaining
+        if method:
+            service, name = key.rsplit("#", 1) if "#" in key else (key, "")
+            metrics.method_inflight(service, name, remaining)
+            return
+        metrics.service_inflight(key, remaining)
 
     def set_max_connections(self, n):
         """设置入站连接上限（<=0 不限）。超过上限的新连接会被立即关闭。"""
@@ -757,12 +822,16 @@ class Server:
         released = [False]
         rel_lock = threading.Lock()
         handler_started = False
+        # 服务/方法级额度归还函数；未配置上限时保持 None。
+        limit_release = [None]
 
         def _release_once():
             with rel_lock:
                 if released[0]:
                     return
                 released[0] = True
+            if limit_release[0] is not None:
+                limit_release[0]()
             self._release_inflight()
 
         try:
@@ -787,6 +856,18 @@ class Server:
             if principal:
                 self._log("debug", "rpc authenticated", service=parsed.service_key,
                           method=parsed.method_name, principal=principal)
+            # 服务/方法级并发隔离：慢方法只耗尽自己的配额，不挤占其他方法
+            scope, release, admitted = self._admit_inflight_limits(
+                parsed.service_key, parsed.method_name)
+            if not admitted:
+                result = "error"
+                self._log("warn", "rpc reject: inflight limit full",
+                          service=parsed.service_key, method=parsed.method_name,
+                          scope=scope, requestId=f.request_id)
+                body = wire.build_error_response("LIMIT", "server busy")
+                self._send_unary_resp(conn, f, conn_lock, body)
+                return
+            limit_release[0] = release
             # 限流：命中回 LIMIT，不进 handler
             if not self._admit_rate_limit(parsed):
                 result = "error"
