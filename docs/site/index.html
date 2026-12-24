@@ -271,7 +271,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
   -Dracerpc.it.nacos.address=127.0.0.1:8848</code></pre>
 <pre data-label="验收结果"><code>Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre>
 <h2>ZooKeeper 与 Consul</h2>
-<p>Java 侧另有 <code>racerpc-registry-zookeeper</code> 与 <code>racerpc-registry-consul</code> 适配器，改 <code>rpc.registry.type</code> 即可切换，<code>@RpcService</code> 与 <code>@RpcReferenced</code> 的用法不变。Go、Python 和 Node.js 提供 Static、Nacos 与 Consul 适配，Consul 直接走 Agent HTTP API，只依赖语言标准库。ZooKeeper 提供 Java、Go 与 Python 适配，Go 侧用 <code>registry.NewZooKeeperRegistry</code>，Python 侧用 <code>racerpc.registry.ZooKeeperRegistry</code>（依赖 <code>kazoo</code>），三者路径与节点数据格式一致。</p>
+<p>Java 侧另有 <code>racerpc-registry-zookeeper</code> 与 <code>racerpc-registry-consul</code> 适配器，改 <code>rpc.registry.type</code> 即可切换，<code>@RpcService</code> 与 <code>@RpcReferenced</code> 的用法不变。Go、Python 和 Node.js 提供 Static、Nacos、ZooKeeper 与 Consul 适配，Consul 直接走 Agent HTTP API，只依赖语言标准库。ZooKeeper 提供 Java、Go、Python 与 Node.js 四端适配，Go 侧用 <code>registry.NewZooKeeperRegistry</code>，Python 侧用 <code>racerpc.registry.ZooKeeperRegistry</code>（依赖 <code>kazoo</code>），Node 侧用 <code>ZooKeeperRegistry</code>（依赖 <code>node-zookeeper-client</code>），四端路径与节点数据格式一致。</p>
 <pre data-label="application-zookeeper.yml"><code>rpc:
   registry:
     type: zookeeper
@@ -283,7 +283,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
     address: 127.0.0.1:8500
     extra:
       ttlSeconds: "30"</code></pre>
-<p>ZooKeeper 使用临时顺序节点，路径为 <code>&lt;basePath&gt;/&lt;base64url(服务键)&gt;/&lt;host&gt;_&lt;port&gt;-&lt;sequence&gt;</code>，会话断开后自动摘除；Go 与 Python 适配在会话过期后重建会话、重新登记实例并重挂子节点 watch。Consul 走 Agent HTTP API，临时实例附带 TTL check 并按 TTL/3 续约，订阅按 <code>pollIntervalMs</code> 轮询健康接口。ZooKeeper 的 <code>extra</code> 支持 <code>basePath</code>、<code>sessionTimeoutMs</code>、<code>connectionTimeoutMs</code>，Consul 支持 <code>token</code>、<code>ttlSeconds</code>、<code>pollIntervalMs</code>、<code>connectTimeoutMs</code> 和 <code>readTimeoutMs</code>。</p>
+<p>ZooKeeper 使用临时顺序节点，路径为 <code>&lt;basePath&gt;/&lt;base64url(服务键)&gt;/&lt;host&gt;_&lt;port&gt;-&lt;sequence&gt;</code>，会话断开后自动摘除；Go、Python 与 Node.js 适配在会话过期后重建会话、重新登记实例并重挂子节点 watch。Consul 走 Agent HTTP API，临时实例附带 TTL check 并按 TTL/3 续约，订阅按 <code>pollIntervalMs</code> 轮询健康接口。ZooKeeper 的 <code>extra</code> 支持 <code>basePath</code>、<code>sessionTimeoutMs</code>、<code>connectionTimeoutMs</code>，Consul 支持 <code>token</code>、<code>ttlSeconds</code>、<code>pollIntervalMs</code>、<code>connectTimeoutMs</code> 和 <code>readTimeoutMs</code>。</p>
 <p class="source"><a href="../../racerpc-example/src/test/java/com/meepio/middleware/rpc/example/NacosDiscoveryIT.java">验证用例 ↗</a> <a href="#errors">排查 NO_PROVIDER →</a></p>
 </section>
 <section data-page id="limits"><div class="crumb">发现与运维 / 服务治理</div><h1>超时与并发配额</h1>

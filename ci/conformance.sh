@@ -71,9 +71,10 @@ build_go_nacos_runner() {
 
 # ---------- 2. Node 依赖 ----------
 setup_node() {
-  log "ensuring node dependencies (protobufjs)"
+  log "ensuring node dependencies (protobufjs, node-zookeeper-client)"
   ( cd racerpc-node && npm install --no-audit --no-fund >/dev/null )
   test -d racerpc-node/node_modules/protobufjs || fail "protobufjs not installed"
+  test -d racerpc-node/node_modules/node-zookeeper-client || fail "node-zookeeper-client not installed"
   log "  -> racerpc-node/node_modules ready"
 }
 
@@ -108,7 +109,7 @@ run_go_nacos() {
 }
 
 run_node_unit() {
-  log "node --test (racerpc-node)"
+  log "node --test (racerpc-node) [zookeeper=${RACERPC_ZK_ADDR:-skipped}]"
   ( cd racerpc-node && npm test )
 }
 

@@ -1055,6 +1055,31 @@ registry.close()
 
 Python 适配构造时等待会话建立，建连超时抛 `RuntimeError`。会话过期（`KazooState.LOST`）后恢复线程重新创建临时节点并重挂所有子节点 watch；`list` 在会话不可用或读取失败时回退最近一次缓存，`subscribe` 的回调只在实例列表变化时触发。
 
+Node.js 侧对应 `ZooKeeperRegistry`，`node-zookeeper-client` 是可选依赖，装 `npm install node-zookeeper-client`。路径布局、节点命名、节点数据字段和订阅语义与 Java / Go / Python 一致，同一套 ZooKeeper 上的四端进程可以互相发现。
+
+```js
+const { ZooKeeperRegistry, InstanceInfo } = require('racerpc-node');
+
+const registry = new ZooKeeperRegistry({
+  address: '127.0.0.1:2181',
+  namespace: 'racerpc-dev',
+  extra: { sessionTimeoutMs: '30000', connectionTimeoutMs: '15000' },
+});
+
+await registry.ready();
+await registry.register(new InstanceInfo({
+  serviceKey: 'default/demo.EchoService:1.0.0',
+  host: '10.0.0.8',
+  port: 20880,
+  transportType: 'native',
+  weight: 1,
+}));
+await registry.subscribe('default/demo.EchoService:1.0.0', null,
+  (serviceKey, instances) => console.log(serviceKey, instances.length));
+```
+
+Node.js 适配构造时不阻塞，`ready()` 等待会话建立，默认连接超时 15 秒，超时或鉴权失败时 reject。`node-zookeeper-client` 在会话过期后不复用原会话，适配器收到 `expired` 事件后关闭旧客户端，按 1 秒起步、上限 30 秒的指数退避重建会话，再重新创建临时节点并重挂所有子节点 watch。`list` 在会话不可用或读取失败时回退最近一次缓存，`subscribe` 首次即使空列表也回调，之后列表变化才回调。
+
 ### Consul 注册中心
 
 引入 `com.meepio.middleware:racerpc-registry-consul`，`rpc.registry.type` 设为 `consul`，`address` 填 Agent HTTP 地址，可写 `host:port`，也可写带 scheme 的 `http://host:port`。
@@ -1076,7 +1101,7 @@ rpc:
 
 ### Go / Python / Node 的 Consul 适配
 
-Go、Python 和 Node.js 各自提供 `ConsulRegistry`，语义与 Java 适配一致：临时实例附带 TTL check 并按 TTL/3 续约，订阅按 `pollIntervalMs` 轮询健康接口且实例列表变化才回调，查询失败回退最近一次缓存，`close` 时尽力注销。三者只使用语言标准库，不需要额外的第三方依赖。ZooKeeper 目前提供 Java、Go 与 Python 适配，Python 版依赖 `kazoo`，Node.js 尚未提供。
+Go、Python 和 Node.js 各自提供 `ConsulRegistry`，语义与 Java 适配一致：临时实例附带 TTL check 并按 TTL/3 续约，订阅按 `pollIntervalMs` 轮询健康接口且实例列表变化才回调，查询失败回退最近一次缓存，`close` 时尽力注销。三者只使用语言标准库，不需要额外的第三方依赖。ZooKeeper 四端都有适配，Python 版依赖 `kazoo`，Node.js 版依赖 `node-zookeeper-client`，都是可选依赖。
 
 ```go
 reg, err := registry.NewConsulRegistry(registry.RegistryConfig{
@@ -1493,7 +1518,7 @@ mvn -o test                      # 全量测试
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
-15. **ZooKeeper 尚无 Node.js 适配**：`racerpc-registry-zookeeper` 是 Java 模块，`racerpc-go/registry/zookeeper.go` 与 `racerpc-python/racerpc/registry/zookeeper.py` 分别提供 Go、Python 版本，三者路径与节点数据一致。Node.js 目前支持 Static、Nacos 和 Consul，跨语言使用 ZooKeeper 需要先补 Node 适配器。
+15. **ZooKeeper 四端适配齐全**：`racerpc-registry-zookeeper`（Java）、`racerpc-go/registry/zookeeper.go`、`racerpc-python/racerpc/registry/zookeeper.py` 与 `racerpc-node/registry/zookeeper.js` 使用同一套路径布局与节点数据，可以互相发现。Python 依赖 `kazoo`，Node.js 依赖 `node-zookeeper-client`，两者都是可选依赖，未安装时 SDK 仍可导入，只有构造对应适配器才报错。
 
 ---
 
