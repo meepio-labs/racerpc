@@ -80,7 +80,7 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 | --- | --- |
 | 直连已知地址 | 直接传入 `host:port` 发起 RPC，可独立启动 Provider 和 Consumer。命令行 Echo 的客户端演示了这条路径。 |
 | 单进程开发或测试 | Java Starter 默认 `rpc.registry.type=static`。每个进程各自保存实例表，跨进程演示需像 Hello 示例一样显式提供 Provider 地址。 |
-| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry`，Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
+| 跨进程服务发现 | Java 引入 `racerpc-registry-nacos`，设置 `rpc.registry.type=nacos` 和 `rpc.registry.address`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry`，Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。四端都支持 group 与 cluster，注销时沿用注册时的临时实例语义。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
 | 接收外部配置 | `ConfigCenter` SPI 独立于注册中心。Nacos 适配器支持读、订阅和发布。Apollo 适配器支持读和订阅，发布走 Apollo 自身的入口。应用可通过监听回调应用配置变更。下文的 Starter 治理规则在进程启动时加载。 |
 | 优雅下线 | Java、Go、Python、Node.js Provider 先进入摘流状态并拒绝新请求，再注销已发布的端点，等待在途请求完成或达到排空时限，最后关闭传输层。 |
 
@@ -145,6 +145,7 @@ Java 自带 `StaticTokenAuthenticator` 和 `AclAccessPolicy`，后者支持接�
 - **看方法耗时。** Java Starter 设置 `rpc.metrics.enabled=true` 后在默认 `9464` 端口提供 `/metrics`。服务端可查看各方法的在途数、排队耗时和过载拒绝。调用方分别统计逻辑调用与单次尝试，还可查看熔断和降级结果。同机启动两个采集端时，分别配置 `rpc.metrics.port`。[Prometheus 示例配置](monitoring/prometheus.yml) · [Grafana 面板](monitoring/racerpc-methods.json)
 - **跟踪一次调用。** Hello 示例已将 `com.meepio.middleware.rpc.transport.nativec` 的日志级别设为 `DEBUG`。RACE 附件可透传 `traceId`、`spanId` 等上下文。Java 另提供 `TracingClusterInvoker` 和 SkyWalking 适配器，供需要链路追踪的应用组合使用。[追踪实现](racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/trace/TracingClusterInvoker.java) · [RPC 错误码](docs/error-codes.md)
 - **验证跨语言互通。** 在仓库根目录运行 `bash ci/conformance.sh`。脚本构建 Go 互通测试程序，准备 Node.js 和 Python 依赖，运行各 SDK 单测和 Maven 集成测试。Java 分别与 Go、Node.js、Python 的双向 unary 调用有独立测试。[验证脚本](ci/conformance.sh) · [集成测试目录](racerpc-example/src/test/java/com/meepio/middleware/rpc/example)
+- **验证真实 Nacos 联通。** 设置 `RACERPC_NACOS_ADDR`、`RACERPC_NACOS_NAMESPACE`、`RACERPC_NACOS_GROUP` 后运行 `bash ci/nacos-smoke.sh`。脚本让 Java、Go、Python、Node 四种 SDK 在同一 group 下互相发现，覆盖注销、重启、权重、metadata、group 隔离和鉴权失败，并解析 surefire 报告确认用例真的执行过。[验收说明](docs/NacosAcceptance.md)
 - **本地浏览接入指南。** 在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，浏览器访问 `http://127.0.0.1:8000/docs/site/`。也可以直接打开 HTML 文件。[网页版接入指南](docs/site/index.html) · [技术手册](docs/IntegrationGuide.md) · [协议与架构设计](docs/TRD.md)
 
 ## 许可证

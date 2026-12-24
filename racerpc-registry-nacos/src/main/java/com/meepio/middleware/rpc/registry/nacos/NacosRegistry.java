@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,16 +38,28 @@ public class NacosRegistry implements Registry {
 
     private static final Logger log = LoggerFactory.getLogger(NacosRegistry.class);
 
+    static final String DEFAULT_GROUP = "DEFAULT_GROUP";
+    static final String DEFAULT_CLUSTER = "DEFAULT";
+
     private final NamingService namingService;
+    private final String groupName;
+    private final String clusterName;
     /** serviceKey -> 最近一次缓存实例列表，注册中心故障时兜底 */
     private final ConcurrentMap<String, List<InstanceInfo>> cache = new ConcurrentHashMap<String, List<InstanceInfo>>();
     /** serviceKey -> Nacos EventListener（subscribe 注册的，unsubscribe 时反注册） */
     private final ConcurrentMap<String, EventListener> listeners = new ConcurrentHashMap<String, EventListener>();
+    /** serviceKey@host:port -> 注册时的临时实例语义，注销时必须保持一致 */
+    private final ConcurrentMap<String, Boolean> ephemeralByInstance = new ConcurrentHashMap<String, Boolean>();
 
     public NacosRegistry(RegistryConfig config) {
         try {
             java.util.Properties props = new java.util.Properties();
             if (config.getExtra() != null) props.putAll(config.getExtra());
+            // group / cluster 是 RaceRPC 的适配层语义，不交给 Nacos client 解析。
+            props.remove("group");
+            props.remove("groupName");
+            props.remove("cluster");
+            props.remove("clusterName");
             props.setProperty("serverAddr", config.getAddress());
             if (config.getNamespace() != null) {
                 props.setProperty("namespace", config.getNamespace());
@@ -57,11 +70,23 @@ public class NacosRegistry implements Registry {
             if (config.getPassword() != null) {
                 props.setProperty("password", config.getPassword());
             }
+            this.groupName = resolveGroup(config);
+            this.clusterName = resolveCluster(config);
             this.namingService = NamingFactory.createNamingService(props);
-            log.info("nacos registry connected: {}", config.getAddress());
+            log.info("nacos registry connected: {} group={} cluster={}",
+                    config.getAddress(), groupName, clusterName);
         } catch (NacosException e) {
             throw new RegistryException("init nacos namingService failed: " + config.getAddress(), e);
         }
+    }
+
+    NacosRegistry(NamingService namingService, String groupName, String clusterName) {
+        if (namingService == null) {
+            throw new IllegalArgumentException("namingService required");
+        }
+        this.namingService = namingService;
+        this.groupName = normalize(groupName, DEFAULT_GROUP);
+        this.clusterName = normalize(clusterName, DEFAULT_CLUSTER);
     }
 
     @Override
@@ -70,7 +95,8 @@ public class NacosRegistry implements Registry {
             Instance nacosInstance = toNacosInstance(instance, opts);
             // AP=临时实例(ephemeral=true)，CP=持久实例(ephemeral=false)
             nacosInstance.setEphemeral(opts.getConsistencyLevel() != ConsistencyLevel.CP);
-            namingService.registerInstance(instance.getServiceKey(), nacosInstance);
+            namingService.registerInstance(instance.getServiceKey(), groupName, nacosInstance);
+            ephemeralByInstance.put(instanceKey(instance), nacosInstance.isEphemeral());
             log.info("nacos registered: {} @ {}", instance.getServiceKey(), instance.address());
         } catch (NacosException e) {
             throw new RegistryException("nacos register failed: " + instance.getServiceKey(), e);
@@ -80,7 +106,13 @@ public class NacosRegistry implements Registry {
     @Override
     public void unregister(InstanceInfo instance) throws RegistryException {
         try {
-            namingService.deregisterInstance(instance.getServiceKey(), instance.getHost(), instance.getPort());
+            Boolean registered = ephemeralByInstance.remove(instanceKey(instance));
+            Instance nacosInstance = new Instance();
+            nacosInstance.setIp(instance.getHost());
+            nacosInstance.setPort(instance.getPort());
+            nacosInstance.setClusterName(clusterName);
+            nacosInstance.setEphemeral(registered == null || registered.booleanValue());
+            namingService.deregisterInstance(instance.getServiceKey(), groupName, nacosInstance);
             cache.remove(instance.getServiceKey());
         } catch (NacosException e) {
             throw new RegistryException("nacos unregister failed: " + instance.getServiceKey(), e);
@@ -101,7 +133,7 @@ public class NacosRegistry implements Registry {
                     }
                 }
             };
-            namingService.subscribe(serviceKey, el);
+            namingService.subscribe(serviceKey, groupName, Collections.singletonList(clusterName), el);
             listeners.put(serviceKey, el);
             log.info("nacos subscribed: {}", serviceKey);
         } catch (NacosException e) {
@@ -114,7 +146,7 @@ public class NacosRegistry implements Registry {
         EventListener el = listeners.remove(serviceKey);
         if (el != null) {
             try {
-                namingService.unsubscribe(serviceKey, el);
+                namingService.unsubscribe(serviceKey, groupName, Collections.singletonList(clusterName), el);
             } catch (NacosException e) {
                 log.warn("nacos unsubscribe failed: {}", serviceKey, e);
             }
@@ -124,7 +156,8 @@ public class NacosRegistry implements Registry {
     @Override
     public List<InstanceInfo> list(String serviceKey) {
         try {
-            List<Instance> instances = namingService.selectInstances(serviceKey, true);
+            List<Instance> instances = namingService.selectInstances(
+                    serviceKey, groupName, Collections.singletonList(clusterName), true);
             List<InstanceInfo> list = convert(instances, serviceKey);
             cache.put(serviceKey, list);
             return list;
@@ -137,6 +170,7 @@ public class NacosRegistry implements Registry {
 
     @Override
     public void close() {
+        ephemeralByInstance.clear();
         try {
             namingService.shutDown();
         } catch (NacosException e) {
@@ -148,6 +182,7 @@ public class NacosRegistry implements Registry {
         Instance ins = new Instance();
         ins.setIp(info.getHost());
         ins.setPort(info.getPort());
+        ins.setClusterName(clusterName);
         ins.setWeight(info.getWeight());
         Map<String, String> meta = new HashMap<String, String>();
         if (info.getTransportType() != null) {
@@ -179,5 +214,35 @@ public class NacosRegistry implements Registry {
             result.add(info);
         }
         return result;
+    }
+
+    static String resolveGroup(RegistryConfig config) {
+        return normalize(resolveExtra(config, "group", "groupName"), DEFAULT_GROUP);
+    }
+
+    static String resolveCluster(RegistryConfig config) {
+        return normalize(resolveExtra(config, "cluster", "clusterName"), DEFAULT_CLUSTER);
+    }
+
+    private static String resolveExtra(RegistryConfig config, String first, String second) {
+        if (config == null || config.getExtra() == null) {
+            return "";
+        }
+        String value = config.getExtra().get(first);
+        if (value == null || value.trim().isEmpty()) {
+            value = config.getExtra().get(second);
+        }
+        return value;
+    }
+
+    private static String normalize(String value, String fallback) {
+        if (value == null || value.trim().isEmpty()) {
+            return fallback;
+        }
+        return value.trim();
+    }
+
+    private static String instanceKey(InstanceInfo instance) {
+        return instance.getServiceKey() + "@" + instance.address();
     }
 }
