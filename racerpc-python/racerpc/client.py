@@ -23,44 +23,51 @@ class _StreamEOF(Exception):
 class _StreamState:
     """readLoop 与 BidiStream 之间的桥接。bidi 模式走 queue，不走回调。"""
 
-    def __init__(self, new_msg):
+    def __init__(self, new_msg, recv_queue_size):
         self.new_msg = new_msg
         self.done = threading.Event()
         self._once = threading.Lock()
         self._closed = False
-        self.recv_q = _BidiQueue()
+        self.recv_q = _BidiQueue(recv_queue_size)
         self.recv_err = None  # 异常结束时的 error
 
     def finish(self, err=None):
         with self._once:
             if self._closed:
-                return
+                return False
             self._closed = True
             self.recv_err = err
-        self.recv_q.put(_EOF)
+        self.recv_q.put(_EOF, force=True)
         self.done.set()
+        return True
 
     def deliver(self, msg):
-        self.recv_q.put(msg)
+        return self.recv_q.put(msg)
 
 
 _EOF = object()
 
 
 class _BidiQueue:
-    def __init__(self):
+    """单条投递队列：waiters（等待者）优先于 backlog。"""
+
+    def __init__(self, max_size):
         self._lock = threading.Lock()
         self._items = []
         self._waiters = []
+        self._max_size = max_size
 
-    def put(self, item):
+    def put(self, item, force=False):
         with self._lock:
             if self._waiters:
                 w = self._waiters.pop(0)
                 w["item"] = item
                 w["event"].set()
-            else:
-                self._items.append(item)
+                return True
+            if not force and len(self._items) >= self._max_size:
+                return False
+            self._items.append(item)
+            return True
 
     def get(self, timeout):
         with self._lock:
@@ -159,6 +166,8 @@ DEFAULT_HEARTBEAT_TIMEOUT = 5.0
 DEFAULT_WRITE_TIMEOUT = 10.0
 # 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
 DEFAULT_MAX_PENDING = 1024
+# 单条 bidi 流入站队列上限，与 Java / Go 对齐。
+DEFAULT_STREAM_RECV_QUEUE = 64
 
 
 class Client:
@@ -168,7 +177,8 @@ class Client:
                  heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None,
                  metadata=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES,
-                 write_timeout=DEFAULT_WRITE_TIMEOUT):
+                 write_timeout=DEFAULT_WRITE_TIMEOUT,
+                 stream_recv_queue=DEFAULT_STREAM_RECV_QUEUE):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连，默认开启。
         显式传 False 可关闭。logger=None 使用写入 stderr 的默认结构化 logger。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
@@ -177,15 +187,19 @@ class Client:
         compress_type: COMPRESS_NONE | COMPRESS_GZIP，仅压缩请求/流数据 body。
         compress_min_bytes: body 达到该字节数才压缩，0 表示所有非空 body 都压缩，
         负数回落到 DEFAULT_COMPRESS_MIN_BYTES。
-        write_timeout: 单帧写超时秒数，默认 10 秒，<=0 关闭。"""
+        write_timeout: 单帧写超时秒数，默认 10 秒，<=0 关闭。
+        stream_recv_queue: 每条 bidi 流入站队列上限，默认 64。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
         if not math.isfinite(write_timeout) or write_timeout < 0:
             raise ValueError("write_timeout must be finite and >= 0 (seconds)")
+        if int(stream_recv_queue) <= 0:
+            raise ValueError("stream_recv_queue must be a positive integer")
         self._heartbeat_interval = heartbeat_interval
         self._heartbeat_timeout = heartbeat_timeout
         self._write_timeout = float(write_timeout)
+        self._stream_recv_queue = int(stream_recv_queue)
         if compress_type not in (frame.COMPRESS_NONE, frame.COMPRESS_GZIP):
             raise ValueError("compress_type must be COMPRESS_NONE or COMPRESS_GZIP")
         self._compress_type = compress_type
@@ -261,6 +275,13 @@ class Client:
         if not math.isfinite(seconds):
             raise ValueError("write_timeout must be finite (seconds)")
         self._write_timeout = seconds
+
+    def set_stream_recv_queue(self, n):
+        """设置之后创建的 bidi 流入站队列上限，必须为正整数。"""
+        size = int(n)
+        if size <= 0:
+            raise ValueError("stream_recv_queue must be a positive integer")
+        self._stream_recv_queue = size
 
     def _has_capacity_locked(self):
         """判断单连接是否还有在途名额。调用方必须持有 self._lock，
@@ -427,7 +448,7 @@ class Client:
             req_id = self._next_id
             self._next_id += 1
             stream_id = req_id & 0x7FFFFFFF
-            state = _StreamState(new_msg)
+            state = _StreamState(new_msg, self._stream_recv_queue)
             with self._streams_lock:
                 self._streams[stream_id] = state
         f = frame.Frame(frame_type=frame.FRAME_STREAM_OPEN,
@@ -520,7 +541,7 @@ class Client:
                         watchdog = None
                     if selector is not None and watchdog is None:
                         next_probe = time.monotonic() + self._heartbeat_interval
-                    self._dispatch(f)
+                    self._dispatch(f, sock)
         except (OSError, ValueError, frame.MagicMismatchError, frame.FrameTooLargeError,
                 frame.UnsupportedHeaderError, frame.CompressionError):
             pass
@@ -588,7 +609,7 @@ class Client:
         self._reader = threading.Thread(target=self._read_loop, args=(sock,), daemon=True)
         self._reader.start()
 
-    def _dispatch(self, f):
+    def _dispatch(self, f, sock):
         ft = f.frame_type
         if ft == frame.FRAME_RESPONSE:
             entry = self._pending.get(f.request_id)
@@ -597,9 +618,9 @@ class Client:
                 entry[1].set()
             return
         if ft in (frame.FRAME_STREAM_DATA, frame.FRAME_STREAM_CLOSE, frame.FRAME_STREAM_RST):
-            self._deliver_stream(f)
+            self._deliver_stream(f, sock)
 
-    def _deliver_stream(self, f):
+    def _deliver_stream(self, f, sock):
         with self._streams_lock:
             state = self._streams.get(f.stream_id)
         if state is None:
@@ -612,12 +633,34 @@ class Client:
             except Exception as e:
                 state.finish(RpcError("PARSE", "unmarshal stream data: " + str(e)))
                 return
-            state.deliver(msg)
+            if state.deliver(msg):
+                return
+            err = RpcError("LIMIT", "bidi receive queue full, stream reset")
+            if not state.finish(err):
+                return
+            self._log("warn", "rpc client bidi receive queue full",
+                      streamId=f.stream_id, queueSize=self._stream_recv_queue)
+            threading.Thread(
+                target=self._send_stream_reset,
+                args=(sock, f.stream_id, f.request_id, "LIMIT",
+                      "bidi receive queue full, stream reset"),
+                daemon=True).start()
         elif ft == frame.FRAME_STREAM_CLOSE:
             state.finish(None)
         elif ft == frame.FRAME_STREAM_RST:
             msg = (f.attachments or {}).get("error", "stream reset")
             state.finish(RpcError("RST", msg))
+
+    def _send_stream_reset(self, sock, stream_id, request_id, code, message):
+        f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
+                        serialize_type=frame.SERIALIZE_PROTOBUF,
+                        consistency_level=frame.CONSISTENCY_AP,
+                        stream_id=stream_id, request_id=request_id,
+                        attachments=frame.reset_attachments(code, message))
+        try:
+            self._write_frame(sock, f)
+        except (OSError, frame.FrameTooLargeError, frame.UnsupportedHeaderError):
+            pass
 
     def _fail_all(self, reason):
         with self._streams_lock:

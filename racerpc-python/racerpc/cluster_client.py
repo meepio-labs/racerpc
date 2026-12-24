@@ -16,12 +16,14 @@ class ClusterClient:
                  heartbeat_timeout=cli_mod.DEFAULT_HEARTBEAT_TIMEOUT,
                  dial_timeout=3.0, tls_config=None, logger=None,
                  load_balance="random", retries=0, idempotent=False,
-                 write_timeout=cli_mod.DEFAULT_WRITE_TIMEOUT):
+                 write_timeout=cli_mod.DEFAULT_WRITE_TIMEOUT,
+                 stream_recv_queue=cli_mod.DEFAULT_STREAM_RECV_QUEUE):
         self._registry = registry
         self._heartbeat_interval = heartbeat_interval
         self._heartbeat_timeout = heartbeat_timeout
         self._dial_timeout = dial_timeout
         self._write_timeout = write_timeout
+        self._stream_recv_queue = stream_recv_queue
         self._tls_config = tls_config
         self._logger = logger if logger is not None else default_logger()
         self._balancer = new_load_balancer(load_balance, self._logger)
@@ -78,7 +80,8 @@ class ClusterClient:
                             heartbeat_interval=self._heartbeat_interval,
                             heartbeat_timeout=self._heartbeat_timeout,
                             tls_config=self._tls_config,
-                            write_timeout=self._write_timeout)
+                            write_timeout=self._write_timeout,
+                            stream_recv_queue=self._stream_recv_queue)
                     except Exception:
                         continue
                 new_pool.append(Endpoint(instance, client))
