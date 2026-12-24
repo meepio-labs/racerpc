@@ -842,17 +842,25 @@ public class RpcServer {
             Object value = invoker.invoke(request.getArguments());
             byte[] body = serializer.serialize(RpcResponse.success(value));
             ProtocolConstants.checkBodyLength(body.length);
-            if (outcome.complete(value)) {
-                recordServerOutcome(route, "success");
-                write(frame.response(FrameType.RESPONSE).setBody(body));
-            } else {
+            if (!outcome.complete(value)) {
                 result = "error";
+                endProviderSpan(span, new RpcException(RpcErrorCode.TIMEOUT, "handler completed after timeout"));
+                span = null;
+                return;
             }
+            recordServerOutcome(route, "success");
+            // Span 先收尾再回写：调用方收到响应时 Provider Span 已结束，追踪耗时不含网络写回。
+            endProviderSpan(span, null);
+            span = null;
+            write(frame.response(FrameType.RESPONSE).setBody(body));
         } catch (Throwable t) {
             failure = t;
             result = "error";
             log.error("handle request failed, reqId={}", frame.getRequestId(), t);
             if (outcome.completeExceptionally(t)) {
+                // 同样先收尾 Span 再回写错误响应。
+                endProviderSpan(span, t);
+                span = null;
                 sendError(frame, route, RpcErrorCode.fromWire(UnaryHooks.outcome(t)), t.getMessage());
             }
         } finally {
