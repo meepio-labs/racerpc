@@ -1,7 +1,8 @@
 """注册中心 SPI，与 Java racerpc-registry-api / Go registry 语义对齐。
 
 接口：Registry / RegistryFactory
-实现：StaticRegistry（进程内，联调用）、NacosRegistry（惰性导入 nacos-sdk）
+实现：StaticRegistry（进程内，联调用）、NacosRegistry（惰性导入 nacos-sdk）、
+      ConsulRegistry（Agent HTTP API，标准库实现）
 """
 from .base import (
     ConsistencyLevel,
@@ -17,6 +18,7 @@ from .base import (
 )
 from .static import StaticRegistry
 from .nacos import NacosRegistry, NacosRegistryFactory, create_nacos_client
+from .consul import ConsulRegistry, ConsulRegistryFactory
 
 __all__ = [
     "ConsistencyLevel",
@@ -33,4 +35,6 @@ __all__ = [
     "NacosRegistry",
     "NacosRegistryFactory",
     "create_nacos_client",
+    "ConsulRegistry",
+    "ConsulRegistryFactory",
 ]

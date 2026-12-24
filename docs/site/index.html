@@ -271,7 +271,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
   -Dracerpc.it.nacos.address=127.0.0.1:8848</code></pre>
 <pre data-label="验收结果"><code>Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre>
 <h2>ZooKeeper 与 Consul</h2>
-<p>Java 侧另有 <code>racerpc-registry-zookeeper</code> 与 <code>racerpc-registry-consul</code> 适配器，改 <code>rpc.registry.type</code> 即可切换，<code>@RpcService</code> 与 <code>@RpcReferenced</code> 的用法不变。Go、Python、Node.js 目前只有 Static 与 Nacos。</p>
+<p>Java 侧另有 <code>racerpc-registry-zookeeper</code> 与 <code>racerpc-registry-consul</code> 适配器，改 <code>rpc.registry.type</code> 即可切换，<code>@RpcService</code> 与 <code>@RpcReferenced</code> 的用法不变。Go、Python 和 Node.js 提供 Static、Nacos 与 Consul 适配，Consul 直接走 Agent HTTP API，只依赖语言标准库；ZooKeeper 目前只在 Java 侧提供。</p>
 <pre data-label="application-zookeeper.yml"><code>rpc:
   registry:
     type: zookeeper
