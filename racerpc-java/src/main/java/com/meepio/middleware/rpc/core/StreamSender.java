@@ -53,6 +53,8 @@ public class StreamSender {
     private final ReentrantLock sendLock = new ReentrantLock();
 
     private volatile RpcException writeFailure;
+    /** 对端取消/连接断开的原因。业务后续 send 直接抛出该错误，便于区分 LIMIT、NETWORK 等场景。 */
+    private volatile RpcException closeReason;
 
     public StreamSender(TransportServer server, Consumer<Frame> sendBackHook, int streamId,
                         SerializeType serializeType, ConsistencyLevel cl,
@@ -164,6 +166,14 @@ public class StreamSender {
         terminal.set(true);
     }
 
+    /** 与 {@link #abort()} 相同，并记录对端给出的终止原因。 */
+    synchronized void abort(RpcException reason) {
+        if (reason != null) {
+            closeReason = reason;
+        }
+        abort();
+    }
+
     /** 当前流是否已发送 CLOSE/RST，或已被对端终止、写失败。 */
     public boolean isClosed() {
         return terminal.get();
@@ -188,15 +198,24 @@ public class StreamSender {
 
     private void ensureOpen() {
         if (cancelled.get()) {
-            throw new RpcException(RpcErrorCode.BAD_REQUEST, "stream cancelled by client");
+            throw closedReason("stream cancelled by client");
         }
         RpcException failed = writeFailure;
         if (failed != null) {
             throw failed;
         }
         if (terminal.get()) {
-            throw new RpcException(RpcErrorCode.BAD_REQUEST, "stream already closed");
+            throw closedReason("stream already closed");
         }
+    }
+
+    /** 对流已终止的 send 抛出对端原因；没有原因时回落到 BAD_REQUEST。 */
+    private RpcException closedReason(String fallbackMessage) {
+        RpcException reason = closeReason;
+        if (reason != null) {
+            return reason;
+        }
+        return new RpcException(RpcErrorCode.BAD_REQUEST, fallbackMessage);
     }
 
     /**
