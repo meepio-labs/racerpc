@@ -1,0 +1,38 @@
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/GovernanceIntegrationTest.java
+  h_3407f4a8b1f0e2 49-50,61,64,103-104,109,112
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/GracefulShutdownTest.java
+  h_3407f4a8b1f0e2 45-46,67,72
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaBenchmarkTest.java
+  h_3407f4a8b1f0e2 58
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoConformanceTest.java
+  h_3407f4a8b1f0e2 62,91,146,175,228
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoStreamConformanceTest.java
+  h_3407f4a8b1f0e2 53
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaNodeConformanceTest.java
+  h_3407f4a8b1f0e2 56,84
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaPythonConformanceTest.java
+  h_3407f4a8b1f0e2 56,84
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaPythonStreamConformanceTest.java
+  h_3407f4a8b1f0e2 54
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcConcurrencyTest.java
+  h_3407f4a8b1f0e2 48-49,55,58
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java
+  h_3407f4a8b1f0e2 37-38,48,52
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcStreamTest.java
+  h_3407f4a8b1f0e2 43-44,59,62
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/TestPorts.java
+  h_3407f4a8b1f0e2 1-20
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/TracingIntegrationTest.java
+  h_3407f4a8b1f0e2 24,39-43,46-47,55-56,68,71,96-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d954f33761e9351cccbc9b17b79f8cd3f1e0e869",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
