@@ -1,0 +1,30 @@
+README.md
+  h_3407f4a8b1f0e2 71-72
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 998-999
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 105,135
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 44-47,49-51,160,185
+racerpc-go/client/reconnect_test.go
+  h_3407f4a8b1f0e2 12,65-110
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 53-54,354,359
+racerpc-node/test/reconnect.test.js
+  h_3407f4a8b1f0e2 17,60-96
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 167,173-174
+racerpc-python/tests/test_reconnect.py
+  h_3407f4a8b1f0e2 1,31,70-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7ad0cc1e5d2d0a4dabedda2640111ec7ef9bf088",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
