@@ -743,10 +743,13 @@ Node.js Consumer 通过 `new Client(addr, { streamRecvQueue: 64 })` 设置默认
 ```js
 const c = new Client([host, port], { streamRecvQueue: 64 });
 c.setStreamRecvQueue(64);
+c.setStreamRecvBufferBytes(32 * 1024 * 1024);
 
 const srv = new Server();
 srv.setBidiRecvQueue(64);
 ```
+
+Node.js Consumer 的入站队列同样有 32 MiB 累计正文字节预算，`new Client(addr, { streamRecvBufferBytes: 32 * 1024 * 1024 })` 或 `Client.setStreamRecvBufferBytes` 可调，`ClusterClient` 的构造参数同样接受 `streamRecvBufferBytes`，非正整数抛 `RangeError`。条数没到但累计字节超限时，已缓存消息仍可读完，随后 `recv()` 以 `LIMIT: bidi receive buffer full, stream reset` 结束该流并回 `STREAM_RST`。
 
 Consumer 侧的流超时与入站溢出都会主动回 `STREAM_RST`，附件分别带 `errorCode=TIMEOUT` 与 `errorCode=LIMIT`。Provider 收到 RST 后取消该流 sender，并唤醒阻塞中的 bidi receiver，配额在 handler 返回后释放。
 
