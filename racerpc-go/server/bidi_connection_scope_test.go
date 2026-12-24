@@ -164,6 +164,12 @@ func TestBidiHandlerWakesOnConnectionClose(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("bidi handler did not wake after connection close")
 	}
+	// handler 从 Recv 返回后才会走到配额释放，这里等释放完成再断言，
+	// 否则读 finished 与 defer release 之间会随机抢跑。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && srv.InFlight() != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if srv.InFlight() != 0 {
 		t.Fatalf("inflight = %d after bidi connection close, want 0", srv.InFlight())
 	}
