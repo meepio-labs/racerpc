@@ -97,9 +97,6 @@ public final class NativeTlsConfig {
         } else if (trustCert != null) {
             builder.trustManager(new File(trustCert));
         }
-        if (!insecureSkipVerify) {
-            builder.endpointIdentificationAlgorithm("HTTPS");
-        }
         if (hasServerCertificate()) {
             builder.keyManager(new File(certChain), new File(privateKey));
         }

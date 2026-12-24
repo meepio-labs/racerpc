@@ -13,6 +13,7 @@ import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLParameters;
 import java.util.function.Consumer;
 
 /**
@@ -43,6 +45,7 @@ public class NativeTransport implements Transport {
     private final long timeoutMillis;
     private final SslContext sslContext;
     private final String tlsServerName;
+    private final boolean verifyTlsPeer;
 
     public NativeTransport(InstanceInfo instance) {
         this(instance, NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS,
@@ -59,11 +62,17 @@ public class NativeTransport implements Transport {
 
     NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis,
                     SslContext sslContext, String tlsServerName) {
+        this(instance, intervalMillis, timeoutMillis, sslContext, tlsServerName, true);
+    }
+
+    NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis,
+                    SslContext sslContext, String tlsServerName, boolean verifyTlsPeer) {
         this.instance = instance;
         this.intervalMillis = intervalMillis;
         this.timeoutMillis = timeoutMillis;
         this.sslContext = sslContext;
         this.tlsServerName = tlsServerName;
+        this.verifyTlsPeer = verifyTlsPeer;
     }
 
     public int getReconnectCount() {
@@ -78,9 +87,17 @@ public class NativeTransport implements Transport {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
                         if (sslContext != null) {
-                            ch.pipeline().addLast(sslContext.newHandler(ch.alloc(),
+                            SslHandler handler = sslContext.newHandler(ch.alloc(),
                                     tlsServerName == null ? instance.getHost() : tlsServerName,
-                                    instance.getPort()));
+                                    instance.getPort());
+                            if (verifyTlsPeer) {
+                                // Netty 4.1.108 的 SslContextBuilder 尚无 endpointIdentificationAlgorithm。
+                                // 直接配置 SSLEngine，既兼容当前依赖版本，也覆盖 JDK8 的 HTTPS 主机名校验。
+                                SSLParameters parameters = handler.engine().getSSLParameters();
+                                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                                handler.engine().setSSLParameters(parameters);
+                            }
+                            ch.pipeline().addLast(handler);
                         }
                         ch.pipeline().addLast(new FrameDecoder());
                         ch.pipeline().addLast(new FrameEncoder());
