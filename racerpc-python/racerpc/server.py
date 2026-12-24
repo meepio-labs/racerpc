@@ -1125,6 +1125,17 @@ class Server:
         # 链路追踪：service/method 解析成功后开启 span，由 handler 线程或早退路径结束一次。
         span = [None]
         span_error = [None]
+        # 拒绝路径要在回写错误之前结束 span，客户端拿到拒绝响应时 span 必然已关闭。
+        # 结束动作做成一次性：早退路径与 finally 兜底不会重复上报。
+        span_ended = [False]
+        span_end_lock = threading.Lock()
+
+        def _end_span_once(error):
+            with span_end_lock:
+                if span_ended[0]:
+                    return
+                span_ended[0] = True
+            self._end_span(span[0], error)
 
         def _release_once():
             with rel_lock:
@@ -1159,6 +1170,7 @@ class Server:
                 self._log("warn", "rpc auth rejected", service=parsed.service_key,
                           method=parsed.method_name, requestId=f.request_id, code=code)
                 body = wire.build_error_response(code, message)
+                _end_span_once(tracing.RejectedError())
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
             if principal:
@@ -1173,6 +1185,7 @@ class Server:
                           service=parsed.service_key, method=parsed.method_name,
                           scope=scope, requestId=f.request_id)
                 body = wire.build_error_response("LIMIT", "server busy")
+                _end_span_once(tracing.RejectedError())
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
             limit_release[0] = release
@@ -1181,6 +1194,7 @@ class Server:
                 result = "error"
                 body = wire.build_error_response(
                     "LIMIT", "rate limit exceeded for " + parsed.service_key)
+                _end_span_once(tracing.RejectedError())
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
             with self._lock:
@@ -1189,6 +1203,7 @@ class Server:
                 result = "error"
                 body = wire.build_error_response(
                     "BAD_REQUEST", f"no method {parsed.method_name} on {parsed.service_key}")
+                _end_span_once(tracing.RejectedError())
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
             result = "success"
@@ -1211,7 +1226,7 @@ class Server:
                               panic=str(e))
                 finally:
                     _release_once()  # handler 真正结束（含超时后跑完）才释放 inflight
-                    self._end_span(span[0], span_error[0])
+                    _end_span_once(span_error[0])
                 done.set()
 
             worker = threading.Thread(target=_run, daemon=True)
@@ -1246,8 +1261,8 @@ class Server:
             # 兜底：仅早退路径（未进内层线程）在此释放；进入内层线程的由 _run 的 finally 释放。
             if not handler_started:
                 _release_once()
-                self._end_span(
-                    span[0], None if result == "success" else tracing.RejectedError())
+                _end_span_once(
+                    None if result == "success" else tracing.RejectedError())
 
     def _handle_stream_open(self, conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders):
         if f.serialize_type != frame.SERIALIZE_PROTOBUF:

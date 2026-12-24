@@ -1050,6 +1050,8 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Warn("rpc auth rejected", "service", parsed.ServiceKey, "method", parsed.MethodName,
 			"requestId", f.RequestID, "code", code)
 		body, _ := wire.BuildErrorResponse(code, message)
+		// 先收尾再回写：客户端拿到拒绝响应时 span 必然已经关闭。
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1073,6 +1075,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Warn("rpc reject: inflight limit full", "service", parsed.ServiceKey,
 			"method", parsed.MethodName, "scope", scope, "requestId", f.RequestID)
 		body, _ := wire.BuildErrorResponse("LIMIT", "server busy")
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1105,6 +1108,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
 		result = "error"
 		body, _ := wire.BuildErrorResponse("LIMIT", "rate limited for "+parsed.ServiceKey)
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1118,6 +1122,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		result = "error"
 		body, _ := wire.BuildErrorResponse("BAD_REQUEST",
 			fmt.Sprintf("no method %s on %s", parsed.MethodName, parsed.ServiceKey))
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
