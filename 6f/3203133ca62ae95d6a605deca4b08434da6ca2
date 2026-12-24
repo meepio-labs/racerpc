@@ -1,0 +1,22 @@
+README.md
+  h_3407f4a8b1f0e2 145
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 113
+monitoring/README.md
+  h_3407f4a8b1f0e2 19-39
+monitoring/alerts.yml
+  h_3407f4a8b1f0e2 1-129
+monitoring/prometheus.yml
+  h_3407f4a8b1f0e2 4-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6f3203133ca62ae95d6a605deca4b08434da6ca2",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
