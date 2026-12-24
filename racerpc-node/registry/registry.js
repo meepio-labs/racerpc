@@ -102,7 +102,7 @@ class StaticRegistry extends Registry {
   }
 }
 
-module.exports = {
+const exported = {
   AP,
   CP,
   InstanceInfo,
@@ -112,3 +112,10 @@ module.exports = {
   Registry,
   StaticRegistry,
 };
+
+Object.defineProperty(exported, 'NacosRegistry', {
+  enumerable: true,
+  get() { return require('./nacos.js').NacosRegistry; },
+});
+
+module.exports = exported;

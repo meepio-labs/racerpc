@@ -4,6 +4,7 @@
 
 const net = require('node:net');
 const tls = require('node:tls');
+const os = require('node:os');
 
 const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
@@ -12,6 +13,7 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   ShortReadError, MagicMismatchError, UnsupportedHeaderError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
+const { defaultRegisterOptions } = require('../registry/registry.js');
 
 function _peerAddr(sock) {
   try { return sock.remoteAddress + ':' + sock.remotePort; }
@@ -50,6 +52,11 @@ class Server {
     this._conns = new Set();             // 活跃 client 连接
     this._maxConnections = 10000;        // 入站连接上限，<=0 不限
     this._admitted = new Set();          // 已占位的原始连接（含 TLS 握手中的连接）
+    // 可选服务注册：publish 绑定注册中心与实例，start 成功后注册，停机时先摘流再注销。
+    this._registry = null;
+    this._instance = null;
+    this._published = false;
+    this._shutdownPromise = null;
   }
 
   register(serviceKey, methodName, handler) {
@@ -71,6 +78,18 @@ class Server {
   setMaxInflight(n) { this._maxInflight = n; }
 
   setMaxConnections(n) { this._maxConnections = n; }
+
+  /** 绑定注册中心与自身实例；必须在 start 前调用。host/port 留空时由实际监听地址补齐。 */
+  publish(registry, instance) {
+    if (!registry || typeof registry.register !== 'function') {
+      throw new TypeError('registry with register() is required');
+    }
+    if (!instance) throw new TypeError('instance is required');
+    if (this._actualAddr) throw new Error('publish must be called before start');
+    this._registry = registry;
+    this._instance = instance;
+    this._published = false;
+  }
 
   // 注入结构化 logger：fn(level, msg, fields)。默认 no-op（对齐 Go io.Discard）。
   setLogger(fn) { this._log = fn; }
@@ -95,13 +114,20 @@ class Server {
     }
   }
 
-  /** 优雅停机：markDraining 拒新请求 → 等 inflight 归零或超时 → 关 listener。返回是否归零。 */
-  async shutdown(timeoutMs = 10000) {
+  /** 优雅停机：摘流 → 注销实例 → 等 inflight 归零或超时 → 关 listener。返回是否归零。 */
+  shutdown(timeoutMs = 10000) {
+    if (this._shutdownPromise) return this._shutdownPromise;
+    this._shutdownPromise = this._shutdown(timeoutMs);
+    return this._shutdownPromise;
+  }
+
+  async _shutdown(timeoutMs) {
     this._draining = true;
     this._log('info', 'rpc shutdown: draining started',
       { addr: this._actualAddr, inflight: this._inflight });
+    await this._unregisterSelf();
     const drained = await this._waitInflight(timeoutMs);
-    this.stop();
+    await this.stop();
     this._log('info', 'rpc shutdown: done',
       { addr: this._actualAddr, drained, inflight: this._inflight });
     return drained;
@@ -136,19 +162,82 @@ class Server {
         this._log('error', 'rpc listen failed', { addr, err: String(e && e.message || e) });
         reject(e);
       });
-      this._ln.listen(addr.port, addr.host, () => {
+      this._ln.listen(addr.port, addr.host, async () => {
         const actual = this._ln.address();
         this._actualAddr = { host: actual.address, port: actual.port };
         this._log('info', 'rpc listening', { addr: this._actualAddr });
-        resolve(this._actualAddr);
+        try {
+          await this._registerSelf();
+          resolve(this._actualAddr);
+        } catch (e) {
+          this._log('error', 'rpc registration failed',
+            { addr: this._actualAddr, err: String(e && e.message || e) });
+          await this._closeListener();
+          reject(e);
+        }
       });
     });
   }
 
   actualAddr() { return this._actualAddr; }
 
-  stop() {
-    if (this._ln) this._ln.close(() => {});
+  async stop() {
+    this._draining = true;
+    this._stopped = true;
+    await this._unregisterSelf();
+    await this._closeListener();
+  }
+
+  async _registerSelf() {
+    if (!this._registry) return;
+    const instance = this._advertised(this._instance);
+    await this._registry.register(instance, defaultRegisterOptions());
+    this._instance = instance;
+    this._published = true;
+    this._log('info', 'rpc registered',
+      { service: instance.serviceKey, addr: instance.address() });
+  }
+
+  async _unregisterSelf() {
+    if (!this._registry || !this._published) return;
+    const instance = this._instance;
+    this._published = false;
+    try {
+      await this._registry.unregister(instance);
+      this._log('info', 'rpc unregistered',
+        { service: instance.serviceKey, addr: instance.address() });
+    } catch (e) {
+      this._log('warn', 'rpc unregister failed',
+        { service: instance.serviceKey, addr: instance.address(), err: String(e && e.message || e) });
+    }
+  }
+
+  _advertised(instance) {
+    if ((!instance.host || instance.port === 0) && this._actualAddr) {
+      if (!instance.host) instance.host = this._actualAddr.host;
+      if (instance.port === 0) instance.port = this._actualAddr.port;
+    }
+    if (!instance.host || ['0.0.0.0', '::', '[::]'].includes(instance.host)) {
+      instance.host = _localAdvertiseHost();
+    }
+    if (!instance.transportType) instance.transportType = 'native';
+    return instance;
+  }
+
+  _closeListener() {
+    const listener = this._ln;
+    if (!listener) return Promise.resolve();
+    this._ln = null;
+    return new Promise((resolve) => {
+      listener.close(() => resolve());
+      if (typeof listener.closeAllConnections === 'function') {
+        listener.closeAllConnections();
+      } else {
+        for (const sock of this._admitted) {
+          try { sock.destroy(); } catch (_) {}
+        }
+      }
+    });
   }
 
   // 强制关闭所有活跃 client 连接（测试/运维用）。
@@ -389,6 +478,21 @@ function recvAsync(recv) {
   if (recv.queue.length) return Promise.resolve(recv.queue.shift());
   if (recv.closed) return Promise.resolve(null);
   return new Promise((resolve) => recv.waiters.push(resolve));
+}
+
+function _localAdvertiseHost() {
+  const interfaces = os.networkInterfaces();
+  for (const addresses of Object.values(interfaces)) {
+    for (const item of addresses || []) {
+      if (!item.internal && item.family === 'IPv4') return item.address;
+    }
+  }
+  for (const addresses of Object.values(interfaces)) {
+    for (const item of addresses || []) {
+      if (!item.internal && item.family === 'IPv6') return item.address;
+    }
+  }
+  return '127.0.0.1';
 }
 
 module.exports = { Server, recvAsync };
