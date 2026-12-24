@@ -73,6 +73,9 @@ const DEFAULT_MAX_INFLIGHT = 1024;
 const DEFAULT_HANDLER_TIMEOUT_MS = 10000;
 // 每条双向流入站队列默认上限，与 Java BidiStream / Go / Python 的 64 条对齐。
 const DEFAULT_BIDI_RECV_QUEUE = 64;
+// 每条双向流入站队列的累计字节上限，与 Java / Go / Python 的 32 MiB 对齐。
+// 单帧正文上限 10 MiB，只限条数时一条不消费的流最多可缓存约 640 MiB。
+const DEFAULT_BIDI_RECV_BUFFER_BYTES = 32 * 1024 * 1024;
 // 单条流允许在 socket 里排队的字节数。超过后 send() 立即失败并回 RST，
 // 防止忽略 write() 背压的生产者把进程内存堆满；0 表示不限制。
 const DEFAULT_MAX_STREAM_BUFFERED_BYTES = 32 * 1024 * 1024;
@@ -123,6 +126,8 @@ class Server {
     this._maxStreamBufferedBytes = DEFAULT_MAX_STREAM_BUFFERED_BYTES;
     // 每条双向流入站队列的消息条数上限，必须为正整数。
     this._bidiRecvQueue = DEFAULT_BIDI_RECV_QUEUE;
+    // 每条双向流入站队列的累计字节上限，必须为正整数。
+    this._bidiRecvBufferBytes = DEFAULT_BIDI_RECV_BUFFER_BYTES;
     this._draining = false;
     this._drainWaiters = [];             // inflight 归零时的等待回调
     this._stopped = false;
@@ -339,6 +344,19 @@ class Server {
       throw new RangeError('bidi recv queue size requires a positive integer');
     }
     this._bidiRecvQueue = n;
+  }
+
+  /**
+   * 设置每条双向流入站队列的累计字节上限，必须为正整数。
+   * 条数上限与字节上限同时生效，先到者拒绝：超限只以 LIMIT 结束该流，
+   * 同连接上的 unary、心跳和其他流继续由读循环处理。
+   * 修改只对之后打开的流生效。
+   */
+  setBidiRecvBufferBytes(n) {
+    if (!Number.isInteger(n) || n < 1) {
+      throw new RangeError('bidi recv buffer bytes requires a positive integer');
+    }
+    this._bidiRecvBufferBytes = n;
   }
 
   /** 绑定注册中心与自身实例；必须在 start 前调用。host/port 留空时由实际监听地址补齐。 */
@@ -850,7 +868,8 @@ class Server {
       if (bidiOpts) {
         const recv = {
           newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false,
-          queueLimit: this._bidiRecvQueue,
+          queueLimit: this._bidiRecvQueue, queueBytes: 0,
+          bufferLimit: this._bidiRecvBufferBytes,
         };
         bidiStreams.set(Number(f.streamId), recv);
         const sender = this._makeSender(sock, f);
@@ -901,18 +920,30 @@ class Server {
     else if (recv.queueLimit > 0 && recv.queue.length >= recv.queueLimit) {
       // 业务迟迟不 recv 时不能阻塞读循环，也不能无界缓存：结束该流并回 LIMIT，
       // 同连接上的 unary、心跳和其他流继续由读循环处理。
-      const err = new Error('LIMIT: bidi receive queue full');
-      recv.closed = true;
-      recv.error = err;
-      bidiStreams.delete(id);
-      while (recv.waiters.length) recv.waiters.shift()(null, err);
-      const sender = streamSenders.get(id);
-      if (sender) sender.error(err);
-      this._log('warn', 'rpc bidi receive queue full',
-        { streamId: String(id), queueSize: recv.queueLimit });
+      this._failBidiRecv(recv, id, bidiStreams, streamSenders,
+        'rpc bidi receive queue full', 'LIMIT: bidi receive queue full');
+    } else if (recv.bufferLimit > 0 && recv.queueBytes + f.body.length > recv.bufferLimit) {
+      // 条数没满但累计字节超限：单个大帧或一批中等帧同样会顶满进程内存。
+      this._failBidiRecv(recv, id, bidiStreams, streamSenders,
+        'rpc bidi receive buffer full', 'LIMIT: bidi receive buffer full');
     } else {
-      recv.queue.push(msg);
+      recv.queue.push({ msg, size: f.body.length });
+      recv.queueBytes += f.body.length;
     }
+  }
+
+  _failBidiRecv(recv, id, bidiStreams, streamSenders, logMsg, reason) {
+    const err = new Error(reason);
+    recv.closed = true;
+    recv.error = err;
+    bidiStreams.delete(id);
+    while (recv.waiters.length) recv.waiters.shift()(null, err);
+    const sender = streamSenders.get(id);
+    if (sender) sender.error(err);
+    this._log('warn', logMsg, {
+      streamId: String(id), queueSize: recv.queueLimit,
+      bufferBytes: recv.bufferLimit,
+    });
   }
 
   _closeBidiRecv(f, bidiStreams) {
@@ -1118,7 +1149,11 @@ class Server {
 
 // recv 的异步取消息：返回 Promise，resolve 一条 msg 或 null（EOF）。
 function recvAsync(recv) {
-  if (recv.queue.length) return Promise.resolve(recv.queue.shift());
+  if (recv.queue.length) {
+    const entry = recv.queue.shift();
+    recv.queueBytes -= entry.size;
+    return Promise.resolve(entry.msg);
+  }
   if (recv.error) return Promise.reject(recv.error);
   if (recv.closed) return Promise.resolve(null);
   return new Promise((resolve, reject) => recv.waiters.push((msg, err) => {

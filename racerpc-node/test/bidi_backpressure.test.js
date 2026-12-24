@@ -137,3 +137,63 @@ test('node consumer bidi receive queue overflow resets only that stream', async 
     srv.stop();
   }
 });
+
+// 条数上限没到但累计字节超限时，同样只重置该流，同连接 unary 不受影响。
+test('node provider bidi receive buffer overflow resets only that stream', async () => {
+  const srv = new Server();
+  assert.throws(() => srv.setBidiRecvBufferBytes(0), /positive integer/);
+  assert.throws(() => srv.setBidiRecvBufferBytes(-1), /positive integer/);
+  // 默认 64 条上限不动，只把字节预算收到约两个报文。
+  srv.setBidiRecvBufferBytes(120);
+  const entered = deferred();
+  const release = deferred();
+  const observed = [];
+  srv.registerBidiStream(SERVICE_KEY, 'slowRecvBytes', {
+    newMsg: () => EchoReq.create(),
+    handle: async (recv, sender) => {
+      entered.resolve();
+      await release.promise;
+      while (true) {
+        try {
+          const msg = await recvAsync(recv);
+          if (msg === null) break;
+          observed.push(msg.message);
+        } catch (e) {
+          observed.push(String(e && e.message || e));
+          break;
+        }
+      }
+      sender.close();
+    },
+  });
+  srv.register(SERVICE_KEY, 'echo', async () =>
+    EchoResp.create({ message: 'echo-ok', from: 'node' }));
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port]);
+    const bs = await c.invokeBidiStream(SERVICE_KEY, 'slowRecvBytes', [],
+      () => EchoResp.create());
+    await entered.promise;
+    const payload = 'x'.repeat(40);
+    for (let i = 0; i < 20; i++) {
+      bs.send(EchoReq.create({ message: payload }));
+    }
+
+    const resp = await c.call(SERVICE_KEY, 'echo',
+      [EchoReq.create({ message: 'alive' })], EchoResp);
+    assert.strictEqual(resp.message, 'echo-ok');
+
+    await assert.rejects(
+      bs.recv(),
+      (err) => /LIMIT/.test(err.message) && /bidi receive buffer full/.test(err.message)
+    );
+
+    release.resolve();
+    await waitFor(
+      () => observed.some((v) => /bidi receive buffer full/.test(v)), 3000);
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
