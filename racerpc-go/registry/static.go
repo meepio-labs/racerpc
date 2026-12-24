@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"sync"
 )
 
@@ -9,14 +10,14 @@ import (
 type StaticRegistry struct {
 	mu        sync.RWMutex
 	store     map[string][]InstanceInfo
-	listeners map[string][]NotifyListener
+	listeners map[string]*listenerGroup
 }
 
 // NewStaticRegistry 构造进程内注册中心。
 func NewStaticRegistry() *StaticRegistry {
 	return &StaticRegistry{
 		store:     make(map[string][]InstanceInfo),
-		listeners: make(map[string][]NotifyListener),
+		listeners: make(map[string]*listenerGroup),
 	}
 }
 
@@ -51,19 +52,46 @@ func (r *StaticRegistry) Unregister(instance InstanceInfo) error {
 }
 
 func (r *StaticRegistry) Subscribe(serviceKey string, opts SubscribeOptions, listener NotifyListener) error {
+	_, err := r.SubscribeWithHandle(serviceKey, opts, listener)
+	return err
+}
+
+// SubscribeWithHandle 挂载监听器并返回精确退订句柄。同一服务键的多个监听器
+// 共享一份本地实例列表，退订一个监听器不影响其他监听器。
+func (r *StaticRegistry) SubscribeWithHandle(serviceKey string, opts SubscribeOptions, listener NotifyListener) (Subscription, error) {
+	if listener == nil {
+		return nil, fmt.Errorf("static subscribe listener required")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.listeners[serviceKey] = append(r.listeners[serviceKey], listener)
-	if current := r.store[serviceKey]; current != nil {
-		listener(serviceKey, copyInstances(current))
+	group := r.listeners[serviceKey]
+	if group == nil {
+		group = newListenerGroup()
+		r.listeners[serviceKey] = group
 	}
-	return nil
+	id, _, _ := group.add(listener)
+	if current := r.store[serviceKey]; current != nil {
+		notifyListener(listener, serviceKey, current)
+	}
+	return newSubscription(func() { r.unsubscribeListener(serviceKey, id) }), nil
 }
 
 func (r *StaticRegistry) Unsubscribe(serviceKey string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	delete(r.listeners, serviceKey)
+	r.mu.Unlock()
+}
+
+func (r *StaticRegistry) unsubscribeListener(serviceKey string, id uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	group := r.listeners[serviceKey]
+	if group == nil {
+		return
+	}
+	if group.remove(id) == 0 {
+		delete(r.listeners, serviceKey)
+	}
 }
 
 func (r *StaticRegistry) List(serviceKey string) []InstanceInfo {
@@ -80,27 +108,15 @@ func (r *StaticRegistry) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.store = make(map[string][]InstanceInfo)
-	r.listeners = make(map[string][]NotifyListener)
+	r.listeners = make(map[string]*listenerGroup)
 }
 
 func (r *StaticRegistry) notifyLocked(serviceKey string, instances []InstanceInfo) {
-	ls := r.listeners[serviceKey]
-	if len(ls) == 0 {
+	group := r.listeners[serviceKey]
+	if group == nil {
 		return
 	}
-	snapshot := copyInstances(instances)
-	// 释放锁前拷贝监听器列表，避免回调中操作 r.listeners 死锁
-	listeners := make([]NotifyListener, len(ls))
-	copy(listeners, ls)
-	// 解锁后回调，允许回调内再次操作 registry
-	// 但此处持锁，回调内若再 Lock 会死锁；采用先释放再回调
-	// 为简化，回调在锁内执行（与 Java 同步语义一致，回调应轻量）
-	for _, l := range listeners {
-		func(l NotifyListener) {
-			defer func() { _ = recover() }()
-			l(serviceKey, snapshot)
-		}(l)
-	}
+	group.publish(serviceKey, instances)
 }
 
 func contains(list []InstanceInfo, instance InstanceInfo) bool {

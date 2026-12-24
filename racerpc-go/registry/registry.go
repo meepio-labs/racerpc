@@ -15,11 +15,11 @@ const (
 
 // InstanceInfo 注册实例信息。
 type InstanceInfo struct {
-	ServiceKey    string            // group/interface:version
+	ServiceKey    string // group/interface:version
 	Host          string
 	Port          int
-	TransportType string            // native | grpc
-	Weight        float64           // 默认 1，支持小数
+	TransportType string  // native | grpc
+	Weight        float64 // 默认 1，支持小数
 	Metadata      map[string]string
 }
 
@@ -49,8 +49,8 @@ type NotifyListener func(serviceKey string, instances []InstanceInfo)
 
 // RegistryConfig 注册中心配置。
 type RegistryConfig struct {
-	Type      string            // nacos | zk | etcd | consul
-	Address   string            // 注册中心地址
+	Type      string // nacos | zk | etcd | consul
+	Address   string // 注册中心地址
 	Namespace string
 	Username  string
 	Password  string
@@ -66,6 +66,33 @@ type Registry interface {
 	// List 当前实例列表（含本地缓存兜底）
 	List(serviceKey string) []InstanceInfo
 	Close()
+}
+
+// Subscription 表示一次订阅。Unsubscribe 只移除本次订阅，同一服务键上的
+// 其他监听器与底层注册中心订阅不受影响。
+type Subscription interface {
+	Unsubscribe()
+}
+
+// SubscriptionRegistry 是 Registry 的可选扩展：订阅返回句柄，支持同一服务键
+// 挂多个监听器并按句柄精确退订。未实现该接口的注册中心仍可使用
+// Registry.Subscribe，退化为 Unsubscribe(serviceKey) 整键退订。
+type SubscriptionRegistry interface {
+	SubscribeWithHandle(serviceKey string, opts SubscribeOptions, listener NotifyListener) (Subscription, error)
+}
+
+type registrySubscription struct {
+	unsubscribe func()
+}
+
+func (s *registrySubscription) Unsubscribe() {
+	if s != nil && s.unsubscribe != nil {
+		s.unsubscribe()
+	}
+}
+
+func newSubscription(unsubscribe func()) Subscription {
+	return &registrySubscription{unsubscribe: unsubscribe}
 }
 
 // RegistryFactory Registry SPI 工厂。

@@ -8,6 +8,7 @@ const {
   AP, CP, InstanceInfo, RegisterOptions, SubscribeOptions, defaultRegisterOptions,
   Registry,
 } = require('./registry.js');
+const { ListenerGroup, notify } = require('./listeners.js');
 
 const DEFAULT_GROUP = 'DEFAULT_GROUP';
 
@@ -81,9 +82,22 @@ class NacosRegistry extends Registry {
   subscribe(serviceKey, options, listener) {
     this._assertOpen();
     if (typeof listener !== 'function') throw new TypeError('registry listener is required');
-    this.unsubscribe(serviceKey);
 
-    const subscription = { listener, timer: null, running: false, closed: false, fingerprint: '' };
+    const existing = this._subscriptions.get(serviceKey);
+    if (existing && !existing.closed) {
+      const joined = existing.group.add(listener);
+      if (joined.hasSnapshot) notify(serviceKey, joined.snapshot, listener);
+      return Promise.resolve();
+    }
+
+    const subscription = {
+      group: new ListenerGroup(),
+      timer: null,
+      running: false,
+      closed: false,
+      fingerprint: '',
+    };
+    subscription.group.add(listener);
     this._subscriptions.set(serviceKey, subscription);
     const poll = async () => {
       if (subscription.closed || subscription.running) return;
@@ -94,7 +108,7 @@ class NacosRegistry extends Registry {
         const fingerprint = instanceFingerprint(instances);
         if (fingerprint === subscription.fingerprint) return;
         subscription.fingerprint = fingerprint;
-        listener(serviceKey, instances);
+        subscription.group.publish(serviceKey, instances);
       } catch (_) {
         // list 自身已有缓存兜底；网络持续不可用时保留最后一次成功推送。
       } finally {
@@ -109,9 +123,16 @@ class NacosRegistry extends Registry {
   unsubscribe(serviceKey) {
     const subscription = this._subscriptions.get(serviceKey);
     if (!subscription) return;
-    subscription.closed = true;
-    if (subscription.timer) clearInterval(subscription.timer);
-    this._subscriptions.delete(serviceKey);
+    this._release(serviceKey, subscription);
+  }
+
+  unsubscribeListener(serviceKey, listener) {
+    const subscription = this._subscriptions.get(serviceKey);
+    if (!subscription) return false;
+    if (!subscription.group.remove(listener)) return false;
+    if (subscription.group.size > 0) return true;
+    this._release(serviceKey, subscription);
+    return true;
   }
 
   async list(serviceKey) {
@@ -145,6 +166,14 @@ class NacosRegistry extends Registry {
     this._subscriptions.clear();
     this._cache.clear();
     this._ephemeral.clear();
+  }
+
+  _release(serviceKey, subscription) {
+    subscription.closed = true;
+    if (subscription.timer) clearInterval(subscription.timer);
+    if (this._subscriptions.get(serviceKey) === subscription) {
+      this._subscriptions.delete(serviceKey);
+    }
   }
 
   // 同一个 host:port 可能注册到不同 serviceKey，注销时需要按服务区分持久化语义。

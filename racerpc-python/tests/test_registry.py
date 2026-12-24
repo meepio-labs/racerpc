@@ -1,5 +1,6 @@
 """StaticRegistry 测试，对齐 Go registry/static_test.go。"""
 import types
+import threading
 import unittest
 
 from racerpc.registry import (
@@ -76,6 +77,46 @@ class StaticRegistryTest(unittest.TestCase):
         finally:
             r.close()
 
+    def test_multiple_listeners_unsubscribe_individually(self):
+        r = StaticRegistry()
+        try:
+            first_events, second_events = [], []
+            first = lambda svc, insts: first_events.append(list(insts))
+            second = lambda svc, insts: second_events.append(list(insts))
+            r.subscribe("svc", SubscribeOptions(), first)
+            r.subscribe("svc", SubscribeOptions(), second)
+            r.register(InstanceInfo(service_key="svc", host="h1", port=1))
+            self.assertEqual(1, len(first_events))
+            self.assertEqual(1, len(second_events))
+
+            r.unsubscribe_listener("svc", first)
+            r.register(InstanceInfo(service_key="svc", host="h2", port=2))
+            self.assertEqual(1, len(first_events))
+            self.assertEqual(2, len(second_events))
+
+            r.unsubscribe_listener("svc", second)
+            r.register(InstanceInfo(service_key="svc", host="h3", port=3))
+            self.assertEqual(1, len(first_events))
+            self.assertEqual(2, len(second_events))
+        finally:
+            r.close()
+
+    def test_listener_exception_does_not_block_other_listeners(self):
+        r = StaticRegistry()
+        try:
+            received = []
+
+            def broken(svc, insts):
+                raise RuntimeError("boom")
+
+            r.subscribe("svc", SubscribeOptions(), broken)
+            r.subscribe("svc", SubscribeOptions(),
+                        lambda svc, insts: received.append(list(insts)))
+            r.register(InstanceInfo(service_key="svc", host="h1", port=1))
+            self.assertEqual(1, len(received))
+        finally:
+            r.close()
+
 
 class NacosConvertTest(unittest.TestCase):
     """Nacos 小数权重不能被截断，与 Java / Go 的 double 权重对齐。"""
@@ -143,6 +184,21 @@ class FakeNaming(object):
 
     def close(self):
         self.closed = True
+
+
+class BlockingSubscribeNaming(FakeNaming):
+    """模拟 Nacos SDK 订阅调用阻塞，用于验证 close 能唤醒并发订阅者。"""
+
+    def __init__(self):
+        super(BlockingSubscribeNaming, self).__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def subscribe(self, listener_fn, listener_interval=7, *args, **kwargs):
+        self.calls.append(("subscribe", (listener_fn, listener_interval) + args, kwargs))
+        self.listener = listener_fn
+        self.entered.set()
+        self.release.wait(5)
 
 
 class NacosRegistryTest(unittest.TestCase):
@@ -225,6 +281,80 @@ class NacosRegistryTest(unittest.TestCase):
         registry.close()
         unsubscribe_call = [call for call in naming.calls if call[0] == "unsubscribe"][0]
         self.assertEqual(("svc", event_listener.listener_name), unsubscribe_call[1])
+
+    def test_multiple_listeners_share_one_native_subscription(self):
+        naming = FakeNaming()
+        naming.instances = [types.SimpleNamespace(
+            ip="10.0.0.11", port=18890, weight=1.0, metadata={})]
+        registry = NacosRegistry(naming)
+        first_events, second_events = [], []
+        first = lambda svc, insts: first_events.append(list(insts))
+        second = lambda svc, insts: second_events.append(list(insts))
+        try:
+            registry.subscribe("svc", None, first)
+            registry.subscribe("svc", None, second)
+            subscribes = [call for call in naming.calls if call[0] == "subscribe"]
+            self.assertEqual(1, len(subscribes))
+
+            naming.listener.launch("ADDED", naming.instances[0])
+            self.assertEqual(1, len(first_events))
+            self.assertEqual(1, len(second_events))
+
+            registry.unsubscribe_listener("svc", first)
+            self.assertEqual(
+                0, len([call for call in naming.calls if call[0] == "unsubscribe"]))
+
+            naming.instances = naming.instances + [types.SimpleNamespace(
+                ip="10.0.0.12", port=18891, weight=1.0, metadata={})]
+            naming.listener.launch("ADDED", naming.instances[1])
+            self.assertEqual(1, len(first_events))
+            self.assertEqual(2, len(second_events))
+
+            registry.unsubscribe_listener("svc", second)
+            unsubscribes = [call for call in naming.calls if call[0] == "unsubscribe"]
+            self.assertEqual(1, len(unsubscribes))
+            self.assertEqual(
+                ("svc", naming.listener.listener_name), unsubscribes[0][1])
+        finally:
+            registry.close()
+
+    def test_new_listener_receives_cached_snapshot(self):
+        naming = FakeNaming()
+        naming.instances = [types.SimpleNamespace(
+            ip="10.0.0.13", port=18892, weight=1.0, metadata={})]
+        registry = NacosRegistry(naming)
+        first_events, late_events = [], []
+        registry.subscribe("svc", None, lambda svc, insts: first_events.append(insts))
+        naming.listener.launch("ADDED", naming.instances[0])
+        registry.subscribe("svc", None, lambda svc, insts: late_events.append(insts))
+        self.assertEqual(1, len(late_events))
+        self.assertEqual("10.0.0.13:18892", late_events[0][0].address())
+        registry.close()
+
+    def test_close_wakes_blocked_subscribe_and_rejects_new_subscribe(self):
+        naming = BlockingSubscribeNaming()
+        registry = NacosRegistry(naming)
+        errors = []
+
+        def subscribe():
+            try:
+                registry.subscribe("svc", None, lambda svc, insts: None)
+            except Exception as exc:  # noqa: BLE001 - 测试需要捕获具体关闭错误
+                errors.append(exc)
+
+        worker = threading.Thread(target=subscribe)
+        worker.start()
+        self.assertTrue(naming.entered.wait(5))
+        registry.close()
+        naming.release.set()
+        worker.join(5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(1, len(errors))
+        self.assertIn("nacos registry closed", str(errors[0]))
+        self.assertTrue(any(call[0] == "unsubscribe" for call in naming.calls))
+        with self.assertRaisesRegex(RuntimeError, "nacos registry closed"):
+            registry.subscribe("svc2", None, lambda svc, insts: None)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,8 @@ type ZooKeeperRegistry struct {
 	registrationMu sync.Mutex
 	// maintenanceMu 保证会话恢复后的重注册与重挂 watch 串行执行。
 	maintenanceMu sync.Mutex
+	// subMu 串行化订阅与退订，避免同一服务键并发创建出多个 watch。
+	subMu sync.Mutex
 }
 
 // zookeeperInstanceData Provider 节点数据，字段名与 Java InstanceData 保持一致。
@@ -163,23 +165,40 @@ func (r *ZooKeeperRegistry) Unregister(instance InstanceInfo) error {
 
 // Subscribe 挂载子节点 watch，首次立即回调一次当前实例列表。
 func (r *ZooKeeperRegistry) Subscribe(serviceKey string, opts SubscribeOptions, listener NotifyListener) error {
+	_, err := r.SubscribeWithHandle(serviceKey, opts, listener)
+	return err
+}
+
+// SubscribeWithHandle 挂载监听器并返回精确退订句柄。同一服务键只保留一个
+// 子节点 watch，事件扇出给全部本地监听器。
+func (r *ZooKeeperRegistry) SubscribeWithHandle(serviceKey string, opts SubscribeOptions, listener NotifyListener) (Subscription, error) {
 	if strings.TrimSpace(serviceKey) == "" {
-		return fmt.Errorf("zookeeper subscribe serviceKey required")
+		return nil, fmt.Errorf("zookeeper subscribe serviceKey required")
 	}
 	if listener == nil {
-		return fmt.Errorf("zookeeper subscribe listener required")
+		return nil, fmt.Errorf("zookeeper subscribe listener required")
 	}
-	watch := &zookeeperWatch{registry: r, serviceKey: serviceKey, listener: listener}
+	r.subMu.Lock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return fmt.Errorf("zookeeper registry closed")
+		r.subMu.Unlock()
+		return nil, fmt.Errorf("zookeeper registry closed")
 	}
-	previous := r.watches[serviceKey]
-	r.watches[serviceKey] = watch
+	watch := r.watches[serviceKey]
+	first := watch == nil
+	if first {
+		watch = newZookeeperWatch(r, serviceKey)
+		r.watches[serviceKey] = watch
+	}
+	id, snapshot, hasSnapshot := watch.group.add(listener)
 	r.mu.Unlock()
-	if previous != nil {
-		previous.close()
+	if !first {
+		r.subMu.Unlock()
+		if hasSnapshot {
+			notifyListener(listener, serviceKey, snapshot)
+		}
+		return newSubscription(func() { r.unsubscribeOne(serviceKey, id) }), nil
 	}
 
 	conn, err := r.currentConn()
@@ -187,20 +206,58 @@ func (r *ZooKeeperRegistry) Subscribe(serviceKey string, opts SubscribeOptions, 
 		err = zookeeperEnsurePath(conn, r.servicePath(serviceKey))
 	}
 	if err != nil {
-		r.removeWatch(serviceKey, watch)
-		return fmt.Errorf("zookeeper subscribe %s: %w", serviceKey, err)
+		r.dropWatchListener(serviceKey, watch, id)
+		r.subMu.Unlock()
+		return nil, fmt.Errorf("zookeeper subscribe %s: %w", serviceKey, err)
 	}
+	r.subMu.Unlock()
 	watch.refresh()
-	return nil
+	if hasSnapshot {
+		notifyListener(listener, serviceKey, snapshot)
+	}
+	return newSubscription(func() { r.unsubscribeOne(serviceKey, id) }), nil
 }
 
 // Unsubscribe 停止服务键的订阅。
 func (r *ZooKeeperRegistry) Unsubscribe(serviceKey string) {
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
 	r.mu.Lock()
 	watch := r.watches[serviceKey]
 	delete(r.watches, serviceKey)
 	r.mu.Unlock()
 	if watch != nil {
+		watch.close()
+	}
+}
+
+// unsubscribeOne 只移除一个监听器；最后一个监听器移除后才停止 watch。
+func (r *ZooKeeperRegistry) unsubscribeOne(serviceKey string, id uint64) {
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
+	r.mu.Lock()
+	watch := r.watches[serviceKey]
+	if watch == nil {
+		r.mu.Unlock()
+		return
+	}
+	if watch.group.remove(id) > 0 {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.watches, serviceKey)
+	r.mu.Unlock()
+	watch.close()
+}
+
+func (r *ZooKeeperRegistry) dropWatchListener(serviceKey string, watch *zookeeperWatch, id uint64) {
+	r.mu.Lock()
+	remaining := watch.group.remove(id)
+	if r.watches[serviceKey] == watch && remaining == 0 {
+		delete(r.watches, serviceKey)
+	}
+	r.mu.Unlock()
+	if remaining == 0 {
 		watch.close()
 	}
 }
@@ -467,14 +524,6 @@ func (r *ZooKeeperRegistry) isClosed() bool {
 	return r.closed
 }
 
-func (r *ZooKeeperRegistry) removeWatch(serviceKey string, watch *zookeeperWatch) {
-	r.mu.Lock()
-	if r.watches[serviceKey] == watch {
-		delete(r.watches, serviceKey)
-	}
-	r.mu.Unlock()
-}
-
 func (r *ZooKeeperRegistry) storeCache(serviceKey string, instances []InstanceInfo) {
 	r.mu.Lock()
 	r.cache[serviceKey] = instances
@@ -508,12 +557,14 @@ func (r *ZooKeeperRegistry) servicePath(serviceKey string) string {
 type zookeeperWatch struct {
 	registry   *ZooKeeperRegistry
 	serviceKey string
-	listener   NotifyListener
+	group      *listenerGroup
 
-	mu           sync.Mutex
-	closed       bool
-	notified     bool
-	lastNotified []InstanceInfo
+	mu     sync.Mutex
+	closed bool
+}
+
+func newZookeeperWatch(registry *ZooKeeperRegistry, serviceKey string) *zookeeperWatch {
+	return &zookeeperWatch{registry: registry, serviceKey: serviceKey, group: newListenerGroup()}
 }
 
 func (w *zookeeperWatch) close() {
@@ -549,19 +600,11 @@ func (w *zookeeperWatch) refresh() {
 		w.mu.Unlock()
 		return
 	}
-	// 首次回调即使为空列表也要通知，调用方据此建立空视图。
-	changed := !w.notified || !sameZooKeeperInstances(w.lastNotified, instances)
-	if changed {
-		w.lastNotified = instances
-		w.notified = true
-	}
 	w.mu.Unlock()
 
 	// 一次性 watch：拿到事件后回到 refresh 重新挂载。
 	go w.waitForEvent(events)
-	if changed {
-		w.notify(instances)
-	}
+	w.group.publish(w.serviceKey, instances)
 }
 
 func (w *zookeeperWatch) waitForEvent(events <-chan zk.Event) {
@@ -581,19 +624,12 @@ func (w *zookeeperWatch) fallbackToCache() {
 		return
 	}
 	w.mu.Lock()
-	if w.closed || (w.notified && sameZooKeeperInstances(w.lastNotified, cached)) {
+	if w.closed {
 		w.mu.Unlock()
 		return
 	}
-	w.lastNotified = cached
-	w.notified = true
 	w.mu.Unlock()
-	w.notify(cached)
-}
-
-func (w *zookeeperWatch) notify(instances []InstanceInfo) {
-	defer func() { _ = recover() }()
-	w.listener(w.serviceKey, copyInstances(instances))
+	w.group.publish(w.serviceKey, cached)
 }
 
 func zookeeperEnsurePath(conn *zk.Conn, path string) error {

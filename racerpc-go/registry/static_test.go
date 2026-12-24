@@ -3,6 +3,7 @@ package registry
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestStaticRegisterAndList(t *testing.T) {
@@ -107,5 +108,52 @@ func TestStaticSubscribeExistingNotify(t *testing.T) {
 	defer mu.Unlock()
 	if len(received) != 1 || received[0].Host != "h1" {
 		t.Fatalf("expect immediate notify of existing 1 instance, got %v", received)
+	}
+}
+
+func TestStaticMultipleSubscribersAndPreciseUnsubscribe(t *testing.T) {
+	r := NewStaticRegistry()
+	defer r.Close()
+
+	first := make(chan int, 8)
+	second := make(chan int, 8)
+	firstSub, err := r.SubscribeWithHandle("svc", SubscribeOptions{AP},
+		func(_ string, instances []InstanceInfo) { first <- len(instances) })
+	if err != nil {
+		t.Fatalf("first subscribe: %v", err)
+	}
+	secondSub, err := r.SubscribeWithHandle("svc", SubscribeOptions{AP},
+		func(_ string, instances []InstanceInfo) { second <- len(instances) })
+	if err != nil {
+		t.Fatalf("second subscribe: %v", err)
+	}
+
+	_ = r.Register(InstanceInfo{ServiceKey: "svc", Host: "h1", Port: 1}, DefaultRegisterOptions())
+	if got := <-first; got != 1 {
+		t.Fatalf("first listener got %d instances, want 1", got)
+	}
+	if got := <-second; got != 1 {
+		t.Fatalf("second listener got %d instances, want 1", got)
+	}
+
+	// 只退订第一个监听器，第二个仍然收到后续变更。
+	firstSub.Unsubscribe()
+	_ = r.Register(InstanceInfo{ServiceKey: "svc", Host: "h2", Port: 2}, DefaultRegisterOptions())
+	if got := <-second; got != 2 {
+		t.Fatalf("second listener got %d instances after first unsubscribe, want 2", got)
+	}
+	select {
+	case got := <-first:
+		t.Fatalf("unsubscribed listener still notified with %d instances", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 最后一个监听器移除后整组释放。
+	secondSub.Unsubscribe()
+	_ = r.Register(InstanceInfo{ServiceKey: "svc", Host: "h3", Port: 3}, DefaultRegisterOptions())
+	select {
+	case got := <-second:
+		t.Fatalf("last listener still notified after unsubscribe: %d", got)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

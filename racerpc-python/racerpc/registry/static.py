@@ -7,13 +7,14 @@ from .base import (
     Registry, InstanceInfo, RegisterOptions, SubscribeOptions,
     default_register_options, AP,
 )
+from .listeners import ListenerGroup, notify
 
 
 class StaticRegistry(Registry):
     def __init__(self):
         self._mu = threading.RLock()
         self._store = {}          # service_key -> list[InstanceInfo]
-        self._listeners = {}      # service_key -> list[listener]
+        self._groups = {}         # service_key -> ListenerGroup
 
     def register(self, instance, opts=None):
         if opts is None:
@@ -34,15 +35,31 @@ class StaticRegistry(Registry):
             self._notify_locked(instance.service_key, filtered)
 
     def subscribe(self, service_key, opts, listener):
+        if listener is None:
+            raise ValueError("static subscribe listener required")
         with self._mu:
-            self._listeners.setdefault(service_key, []).append(listener)
+            group = self._groups.get(service_key)
+            if group is None:
+                group = ListenerGroup()
+                self._groups[service_key] = group
+            snapshot, has_snapshot = group.add(listener)
             current = self._store.get(service_key)
-            if current:
-                listener(service_key, list(current))
+        if has_snapshot:
+            notify(listener, service_key, snapshot)
+        elif current:
+            notify(listener, service_key, list(current))
 
     def unsubscribe(self, service_key):
         with self._mu:
-            self._listeners.pop(service_key, None)
+            self._groups.pop(service_key, None)
+
+    def unsubscribe_listener(self, service_key, listener):
+        with self._mu:
+            group = self._groups.get(service_key)
+            if group is None:
+                return
+            if group.remove(listener) == 0:
+                self._groups.pop(service_key, None)
 
     def list(self, service_key):
         with self._mu:
@@ -54,20 +71,14 @@ class StaticRegistry(Registry):
     def close(self):
         with self._mu:
             self._store.clear()
-            self._listeners.clear()
+            self._groups.clear()
 
     def _notify_locked(self, service_key, instances):
-        ls = self._listeners.get(service_key)
-        if not ls:
+        group = self._groups.get(service_key)
+        if group is None:
             return
-        snapshot = list(instances)
-        listeners = list(ls)
         # 回调在锁内执行（与 Java/Go 同步语义一致，回调应轻量）
-        for l in listeners:
-            try:
-                l(service_key, snapshot)
-            except Exception:
-                pass
+        group.publish(service_key, instances)
 
     @staticmethod
     def _contains(lst, instance):

@@ -17,6 +17,7 @@ import urllib.parse
 from .base import (
     Registry, RegistryFactory, InstanceInfo, RegisterOptions,
 )
+from .listeners import ListenerGroup, notify
 
 DEFAULT_TTL_SECONDS = 30
 DEFAULT_POLL_INTERVAL_MS = 5000
@@ -89,21 +90,11 @@ def _dedupe_and_sort(instances):
     return out
 
 
-def _same_instances(left, right):
-    if left is None or right is None or len(left) != len(right):
-        return False
-    for a, b in zip(left, right):
-        if (a.address() != b.address() or float(a.weight) != float(b.weight)
-                or (a.transport_type or "") != (b.transport_type or "")):
-            return False
-    return True
-
-
 class _Poller(object):
-    def __init__(self, registry, service_key, listener):
+    def __init__(self, registry, service_key):
         self._registry = registry
         self._service_key = service_key
-        self._listener = listener
+        self.group = ListenerGroup()
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="racerpc-consul-poll", daemon=True)
@@ -115,19 +106,11 @@ class _Poller(object):
         self._stop.set()
 
     def _run(self):
-        last = None
-        notified = False
         while not self._stop.is_set():
             try:
                 instances = self._registry.fetch(self._service_key)
                 self._registry.remember(self._service_key, instances)
-                if not notified or not _same_instances(last, instances):
-                    last = instances
-                    notified = True
-                    try:
-                        self._listener(self._service_key, list(instances))
-                    except Exception:  # 监听器异常不能中断轮询
-                        pass
+                self.group.publish(self._service_key, instances)
             except Exception:  # 注册中心抖动时保留缓存，下一轮重试
                 pass
             self._stop.wait(self._registry.poll_interval)
@@ -244,21 +227,35 @@ class ConsulRegistry(Registry):
             raise ValueError("consul subscribe service_key required")
         if listener is None:
             raise ValueError("consul subscribe listener required")
-        poller = _Poller(self, service_key, listener)
         with self._mu:
             if self.closed:
                 raise RuntimeError("consul registry closed")
-            previous = self._pollers.get(service_key)
-            self._pollers[service_key] = poller
-        if previous is not None:
-            previous.stop()
-        poller.start()
+            poller = self._pollers.get(service_key)
+            created = poller is None
+            if created:
+                poller = _Poller(self, service_key)
+                self._pollers[service_key] = poller
+            snapshot, has_snapshot = poller.group.add(listener)
+        if created:
+            poller.start()
+        elif has_snapshot:
+            notify(listener, service_key, snapshot)
 
     def unsubscribe(self, service_key):
         with self._mu:
             poller = self._pollers.pop(service_key, None)
         if poller is not None:
             poller.stop()
+
+    def unsubscribe_listener(self, service_key, listener):
+        with self._mu:
+            poller = self._pollers.get(service_key)
+            if poller is None:
+                return
+            if poller.group.remove(listener) > 0:
+                return
+            self._pollers.pop(service_key, None)
+        poller.stop()
 
     def list(self, service_key):
         try:

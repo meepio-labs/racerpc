@@ -8,6 +8,7 @@ const { URL } = require('node:url');
 const {
   InstanceInfo, Registry, defaultRegisterOptions,
 } = require('./registry.js');
+const { ListenerGroup, notify } = require('./listeners.js');
 
 const DEFAULT_TTL_SECONDS = 30;
 const DEFAULT_POLL_INTERVAL_MS = 5000;
@@ -96,21 +97,37 @@ class ConsulRegistry extends Registry {
     this._assertOpen();
     if (!String(serviceKey || '').trim()) throw new TypeError('consul serviceKey is required');
     if (typeof listener !== 'function') throw new TypeError('registry listener is required');
-    this.unsubscribe(serviceKey);
 
-    const subscription = { listener, timer: null, closed: false, fingerprint: null };
+    const existing = this._subscriptions.get(serviceKey);
+    if (existing && !existing.closed) {
+      const joined = existing.group.add(listener);
+      if (joined.hasSnapshot) notify(serviceKey, joined.snapshot, listener);
+      return Promise.resolve();
+    }
+
+    const subscription = {
+      group: new ListenerGroup(),
+      timer: null,
+      running: false,
+      closed: false,
+      fingerprint: null,
+    };
+    subscription.group.add(listener);
     this._subscriptions.set(serviceKey, subscription);
     const poll = async () => {
-      if (subscription.closed) return;
+      if (subscription.closed || subscription.running) return;
+      subscription.running = true;
       try {
         const instances = await this.list(serviceKey);
         if (subscription.closed) return;
         const fingerprint = instanceFingerprint(instances);
         if (fingerprint === subscription.fingerprint) return;
         subscription.fingerprint = fingerprint;
-        listener(serviceKey, instances);
+        subscription.group.publish(serviceKey, instances);
       } catch (_) {
         // list 自身有缓存兜底；持续不可用时保留最后一次成功推送。
+      } finally {
+        subscription.running = false;
       }
     };
     subscription.timer = setInterval(poll, this._pollIntervalMs);
@@ -121,9 +138,16 @@ class ConsulRegistry extends Registry {
   unsubscribe(serviceKey) {
     const subscription = this._subscriptions.get(serviceKey);
     if (!subscription) return;
-    subscription.closed = true;
-    if (subscription.timer) clearInterval(subscription.timer);
-    this._subscriptions.delete(serviceKey);
+    this._release(serviceKey, subscription);
+  }
+
+  unsubscribeListener(serviceKey, listener) {
+    const subscription = this._subscriptions.get(serviceKey);
+    if (!subscription) return false;
+    if (!subscription.group.remove(listener)) return false;
+    if (subscription.group.size > 0) return true;
+    this._release(serviceKey, subscription);
+    return true;
   }
 
   async list(serviceKey) {
@@ -158,6 +182,14 @@ class ConsulRegistry extends Registry {
       }
     }
     this._cache.clear();
+  }
+
+  _release(serviceKey, subscription) {
+    subscription.closed = true;
+    if (subscription.timer) clearInterval(subscription.timer);
+    if (this._subscriptions.get(serviceKey) === subscription) {
+      this._subscriptions.delete(serviceKey);
+    }
   }
 
   async _fetch(serviceKey) {

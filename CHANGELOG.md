@@ -9,6 +9,7 @@
 - Java Consumer 首次解析服务键时订阅注册中心并缓存实例快照，注册中心推送变更时刷新，RPC 调用不再逐次查询注册中心。
 - 订阅失败时降级为每次调用直接查询，并每 30 秒重试订阅；Spring 容器关闭或手动调用 `RegistryDiscovery.close()` 时退订。
 - 同一 `Registry` 实例支持多个 Consumer 并行订阅同一服务键；Nacos、ZooKeeper、Consul 与 `StaticRegistry` 复用底层监听资源，并按监听器精确退订，避免关闭一个 Consumer 时误摘其他 Consumer。
+- Java、Go、Python、Node.js 四套 SDK 对齐多监听器订阅语义：同一服务键只建立一份原生订阅、watch 或轮询器，事件扇出给全部本地监听器；后加入的监听器立即收到当前快照；最后一个监听器移除后才释放原生资源。`ClusterClient.close()` 只退订自身监听器。
 
 ### 可观测性
 
