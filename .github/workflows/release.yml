@@ -34,7 +34,7 @@ jobs:
       - name: Set up JDK 8
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '8'
           cache: maven
 
@@ -87,7 +87,7 @@ jobs:
         if: inputs.publish == 'maven-github'
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '8'
           cache: maven
 
