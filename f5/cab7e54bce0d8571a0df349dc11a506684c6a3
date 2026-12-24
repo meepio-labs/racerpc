@@ -1,0 +1,20 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 746,752-753
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 23-24,109-112,194-202,323-327,397,399-405,421-450,588-592
+racerpc-node/test/bidi_backpressure.test.js
+  h_3407f4a8b1f0e2 132-184
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f5cab7e54bce0d8571a0df349dc11a506684c6a3",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
