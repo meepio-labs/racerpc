@@ -1002,6 +1002,23 @@ rpc:
 
 启用鉴权的环境可通过 `RPC_REGISTRY_USERNAME`、`RPC_REGISTRY_PASSWORD` 提供凭据。启动 Provider 后，`@RpcService` 会登记实际监听端口；Consumer 通过 `@RpcReferenced` 按服务名选取实例并直接发送 RPC。关闭 Provider 的 Spring 容器时，它会摘除自己发布的服务并等待在途请求结束。选择 Nacos 时缺少适配器或地址会导致启动报错。应用自定义的 `Registry` Bean 优先。
 
+### Consumer 服务发现缓存与订阅
+
+Java Consumer 首次解析某个服务键时订阅注册中心，并保存一份本地实例快照。注册中心推送实例变更时刷新快照，后续 RPC 调用直接读内存，不再逐次查询注册中心。Spring Boot Starter 默认注入单例 `RegistryDiscovery`，容器关闭时自动退订。
+
+订阅失败时自动降级为每次调用直接查询注册中心，并每 30 秒重试一次订阅；订阅恢复后回到缓存模式。首次订阅成功后框架还会主动取一次实例列表，覆盖订阅不推送初始快照的注册中心实现。
+
+手动装配 `ReferFactory` 时复用同一个 `RegistryDiscovery`，退出前调用 `close()`：
+
+```java
+RegistryDiscovery discovery = new RegistryDiscovery(registry);
+ReferFactory factory = new ReferFactory(discovery, rpcClient);
+// ...
+discovery.close();
+```
+
+Go、Python 与 Node.js 的 `ClusterClient` 使用同一套订阅模型：首次 `Subscribe` 建立本地实例表，注册中心推送时重建连接池。
+
 ### ZooKeeper 注册中心
 
 引入 `com.meepio.middleware:racerpc-registry-zookeeper`，`rpc.registry.type` 设为 `zookeeper`，`address` 填 ConnectString，多节点用逗号分隔。
@@ -1523,7 +1540,7 @@ mvn -o test                      # 全量测试
 ## 10. 已知限制（首版）
 
 1. ~~**并发响应丢失**~~：**批次二已修复**。根因是 NativeTransport.send 触发非受控重连 + 多 EventLoopGroup 泄漏 + ChannelHolder.last() 串 channel。重构为 static 共享 EventLoopGroup + send 不重连 + ServerChannelRegistry 按 requestId→channel 精确映射 + 协议解码 magic 不匹配断连后，400 并发 0 丢失（见 RpcConcurrencyTest）。
-2. **进程内静态注册表**：StaticRegistry 仅同 JVM 可见。跨进程 Nacos 接入步骤见第 6 节。
+2. **进程内静态注册表**：StaticRegistry 仅同 JVM 可见。跨进程 Nacos 接入步骤见第 6 节。Java Consumer 使用订阅推送维护本地实例快照，订阅不可用时降级为逐次查询；Go、Python、Node 的 `ClusterClient` 行为一致。
 3. **流式调用**：Java 的 server-streaming 见 `StreamService` + `RpcClient.invokeStream`，client-streaming 与 bidi 见 `BidiStreamService` + `RpcClient.invokeBidiStream`。Java bidi 当前只支持 native RACE；Go、Node.js、Python 走各自的流式 API。
 4. ~~**仅自研协议栈**~~：**批次三已交付 gRPC 双栈**（racerpc-transport-grpc），见 `GrpcConformanceTest`。Transport SPI 协议无关，配置切换 `rpc.transport.type=grpc`。
 5. ~~**IDL codegen 未接入**~~：**批次三已交付 `RpcStubGenerator`，批次四已封装 protoc plugin + Maven 插件**。`RpcProtocPlugin` 实现标准 protoc 插件协议，`racerpc-codegen-maven-plugin` 提供 `racerpc-codegen:generate` goal（读 descriptorSet 或自动调起 protoc）。批次四已切 Protobuf 序列化（`rpc.serialize.type=PROTOBUF`），payload 走 protobuf wire format 打通跨语言互通前提。

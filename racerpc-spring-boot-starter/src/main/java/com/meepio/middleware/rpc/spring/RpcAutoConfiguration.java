@@ -188,7 +188,7 @@ public class RpcAutoConfiguration {
         implementations.add(builtIn);
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
     public RegistryDiscovery registryDiscovery(Registry registry) {
         return new RegistryDiscovery(registry);
