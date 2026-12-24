@@ -1,0 +1,22 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 746,752-753
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 23
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 23-24,109-112,194-202,323-327,397,399-405,421-450,588-592
+racerpc-node/test/bidi_backpressure.test.js
+  h_3407f4a8b1f0e2 132-184
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "00f0173ae4635b16ce18e6ba09d373fef0c6aa6c",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
