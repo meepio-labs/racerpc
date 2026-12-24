@@ -1,0 +1,22 @@
+README.md
+  h_3407f4a8b1f0e2 148
+ci/benchmark-baseline.sh
+  h_3407f4a8b1f0e2 1-195
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1439
+docs/性能基线.md
+  h_3407f4a8b1f0e2 1-73
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9b0936d785662cb61387c6c9fbe6c3943bc5bb50",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
