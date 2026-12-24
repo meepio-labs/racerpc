@@ -161,6 +161,9 @@ public class RpcServer {
     private volatile int maxBidiStreams = DEFAULT_MAX_BIDI_STREAMS;
     public static final int DEFAULT_BIDI_RECV_QUEUE_SIZE = BidiStreamReceiver.DEFAULT_QUEUE_CAPACITY;
     private volatile int bidiRecvQueueSize = DEFAULT_BIDI_RECV_QUEUE_SIZE;
+    public static final long DEFAULT_BIDI_RECV_BUFFER_BYTES =
+            BidiStreamReceiver.DEFAULT_MAX_QUEUED_BYTES;
+    private volatile long bidiRecvBufferBytes = DEFAULT_BIDI_RECV_BUFFER_BYTES;
     private final ThreadPoolExecutor bidiExecutor;
 
     public RpcServer(TransportServer transportServer, SerializerFactory serializerFactory,
@@ -466,7 +469,7 @@ public class RpcServer {
                 throw new IllegalArgumentException("bidi newClientMessage() returned null");
             }
             BidiStreamReceiver receiver = new BidiStreamReceiver(
-                    serializer, prototype.getClass(), bidiRecvQueueSize);
+                    serializer, prototype.getClass(), bidiRecvQueueSize, bidiRecvBufferBytes);
             StreamSender sender = new StreamSender(frame, this::write, serializer,
                     streamWriteTimeoutMillis, maxStreamPendingBytes);
             BidiSession session = new BidiSession(key, frame.getInboundConnection(), method,
@@ -553,9 +556,15 @@ public class RpcServer {
                 if (session.receiver.isInputClosed()) {
                     terminateBidiSession(session, new RpcException(RpcErrorCode.BAD_REQUEST,
                             "STREAM_DATA received after client CloseSend"), true);
-                } else if (!session.receiver.offer(frame.getBody())) {
-                    terminateBidiSessionAfterDrain(session, new RpcException(RpcErrorCode.LIMIT,
-                            "bidi receive queue full"));
+                } else {
+                    BidiStreamReceiver.OfferResult offered = session.receiver.offer(frame.getBody());
+                    if (offered != BidiStreamReceiver.OfferResult.ACCEPTED
+                            && offered != BidiStreamReceiver.OfferResult.CLOSED) {
+                        String reason = offered == BidiStreamReceiver.OfferResult.BUFFER_FULL
+                                ? "bidi receive buffer full" : "bidi receive queue full";
+                        terminateBidiSessionAfterDrain(session,
+                                new RpcException(RpcErrorCode.LIMIT, reason));
+                    }
                 }
                 break;
             case STREAM_CLOSE:
@@ -1051,6 +1060,18 @@ public class RpcServer {
 
     public int getBidiRecvQueue() {
         return bidiRecvQueueSize;
+    }
+
+    /** 设置 Provider 每条新 bidi 流未读消息的缓存字节上限（默认 32 MiB），必须为正数。 */
+    public void setBidiRecvBufferBytes(long bytes) {
+        if (bytes <= 0) {
+            throw new IllegalArgumentException("bidi receive buffer bytes must be positive");
+        }
+        bidiRecvBufferBytes = bytes;
+    }
+
+    public long getBidiRecvBufferBytes() {
+        return bidiRecvBufferBytes;
     }
 
     /** 标记进入摘流状态，在入队前拒绝新请求 */
