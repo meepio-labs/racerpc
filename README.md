@@ -65,7 +65,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | --- | --- | --- |
 | [Java](racerpc-java) | Maven 坐标 `com.meepio.middleware:racerpc-java`。Spring Boot 2.7 项目可使用 `com.meepio.middleware:racerpc-spring-boot-starter` | Starter 用 `@RpcService` 导出、`@RpcReferenced` 注入代理。普通 Java 可用 `RpcServer.export/start` 发布，使用 `RpcClient` 直连，或用 `ReferFactory` 建立带服务发现的代理。 |
 | [Go](racerpc-go) | 模块路径为 `github.com/meepio-labs/racerpc/racerpc-go`，客户端包为该模块的 `client`。本地接入可在调用方 `go.mod` 中用 `replace` 指向本仓库的 `racerpc-go` 目录 | 提供客户端、服务端、流式调用和集群客户端。注册适配包括 Static 和 Nacos，Nacos 使用 `-tags nacos` 编译；Provider 可绑定 Registry，启动成功后注册，停机摘流后注销。 |
-| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry`、`NacosRegistry`、`callWithGovernance`、`TokenBucketRateLimiter` | 支持地址直连、unary 和流式调用、断线重连，以及 Static/Nacos 注册中心。Nacos 适配直接使用 OpenAPI，无额外运行时依赖；Provider 启动成功后注册，停机先摘流和注销再排空。Provider 默认限制 1024 个在途请求，handler 默认 10 秒超时，可分别通过 `Server.setMaxInflight` 与 `Server.setHandlerTimeout` 调整；`callTimeoutMs` 控制单次调用的等待上限。`callWithGovernance` 提供超时、重试和滑动窗口熔断，令牌桶可接到 `Server.setRateLimiter`。 |
+| [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry`、`NacosRegistry`、`callWithGovernance`、`TokenBucketRateLimiter` | 支持地址直连、unary 和流式调用、断线重连，以及 Static/Nacos 注册中心。Nacos 适配直接使用 OpenAPI，无额外运行时依赖；Provider 启动成功后注册，停机先摘流和注销再排空。Provider 默认限制 1024 个在途请求，handler 默认 10 秒超时，可分别通过 `Server.setMaxInflight` 与 `Server.setHandlerTimeout` 调整；`Server.setServiceMaxInflight` 与 `Server.setMethodMaxInflight` 可再按服务和方法收窄 unary 并发。`callTimeoutMs` 控制单次调用的等待上限。`callWithGovernance` 提供超时、重试和滑动窗口熔断，令牌桶可接到 `Server.setRateLimiter`。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配；Provider 启动成功后注册，停机摘流后注销。 |
 
 Go、Python 和 Node.js 的直连客户端默认在异常断链后按指数退避自动重连，初始退避 100ms，最长 30s。主动 `Close` 不会触发重连。需要关闭时，Go 设置 `client.Config{DisableAutoReconnect: true}`，Python 传 `auto_reconnect=False`，Node.js 传 `autoReconnect: false`。
@@ -92,7 +92,7 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 
 | 生效位置 | 能力与行为 |
 | --- | --- |
-| Provider 并发与排队 | 支持实例、入站连接、接口、方法四个粒度的并发上限，并使用有界业务队列。实例和单连接默认各允许 1024 个在途请求，默认队列容量为 1024。接口与方法配额按需配置。单个协议监听器的入站连接数由 `rpc.transport.max-connections` 控制，默认 10000，超限连接立即关闭。达到任一适用上限或队列已满时快速拒绝。 |
+| Provider 并发与排队 | Java 支持实例、入站连接、接口、方法四个粒度的并发上限，并使用有界业务队列。实例和单连接默认各允许 1024 个在途请求，默认队列容量为 1024。接口与方法配额按需配置。单个协议监听器的入站连接数由 `rpc.transport.max-connections` 控制，默认 10000，超限连接立即关闭。达到任一适用上限或队列已满时快速拒绝。Go、Python 和 Node.js Provider 也支持接口与方法级在途上限，Go 用 `SetServiceMaxInflight`/`SetMethodMaxInflight`，Python 用 `set_service_max_inflight`/`set_method_max_inflight`，Node.js 用 `setServiceMaxInflight`/`setMethodMaxInflight`，与各自的全局在途上限同时生效，方法级优先于接口级。 |
 | Provider 执行超时 | 处理超时可以细化到接口和方法。方法配置优先于接口和实例配置。业务超时后，即使客户端已经收到超时结果，仍在运行的业务也要等到真正结束才释放并发名额。 |
 | Provider QPS | 可选模块 `racerpc-governance-sentinel` 通过 `rpc.governance.sentinel.enabled=true` 启用本地接口级、方法级 QPS 规则。原生、标准 gRPC 和 Thrift 入口在同一 Provider 进程内共享同一方法的规则。过载分别映射为 RACE `LIMIT`、gRPC `RESOURCE_EXHAUSTED`、Thrift 带 `LIMIT:` 前缀的应用异常。 |
 | Consumer 超时与重试 | Java 客户端限制连接总数（默认 256）和每条连接的待响应数（默认 1024）。Java 代理默认 `failfast`，重试次数为 0。启用 `failover` 并配置重试次数后，仅标记 `@RpcIdempotent` 的方法会在 `NETWORK` 或 `TIMEOUT` 时重试。 |

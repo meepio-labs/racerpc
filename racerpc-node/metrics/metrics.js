@@ -4,6 +4,8 @@
 //   rpc_server_requests_total{service,method,result}
 //   rpc_server_duration_seconds{service,method}
 //   rpc_server_inflight
+//   rpc_server_method_inflight{service,method}
+//   rpc_server_service_inflight{service}
 //   rpc_client_requests_total{service,method,result}
 //   rpc_client_duration_seconds{service,method}
 //   rpc_governance_ratelimit_total{service,result}
@@ -19,6 +21,7 @@ try {
 
 let initialized = false;
 let serverRequests, serverDuration, serverInflight;
+let serverMethodInflight, serverServiceInflight;
 let clientRequests, clientDuration;
 let ratelimitTotal, circuitState, fallbackTotal;
 
@@ -36,6 +39,14 @@ function init() {
   });
   serverInflight = new promClient.Gauge({
     name: 'rpc_server_inflight', help: 'RPC server in-flight requests', registers: [reg],
+  });
+  serverMethodInflight = new promClient.Gauge({
+    name: 'rpc_server_method_inflight', help: 'RPC server in-flight requests per method',
+    labelNames: ['service', 'method'], registers: [reg],
+  });
+  serverServiceInflight = new promClient.Gauge({
+    name: 'rpc_server_service_inflight', help: 'RPC server in-flight requests per service',
+    labelNames: ['service'], registers: [reg],
   });
   clientRequests = new promClient.Counter({
     name: 'rpc_client_requests_total', help: 'RPC client requests sent',
@@ -76,6 +87,18 @@ function serverRequestDone(service, method, result, startMs) {
   if (!serverRequests) return;
   serverRequests.labels(service, method, result).inc();
   serverDuration.labels(service, method).observe((Date.now() - startMs) / 1000);
+}
+
+// 方法级在途数量（对齐 Java rpc_server_method_inflight）。
+function methodInflight(service, method, value) {
+  init();
+  if (serverMethodInflight) serverMethodInflight.labels(service, method).set(value);
+}
+
+// 服务级在途数量（对齐 Java rpc_server_service_inflight）。
+function serviceInflight(service, value) {
+  init();
+  if (serverServiceInflight) serverServiceInflight.labels(service).set(value);
 }
 
 function clientRequestDone(service, method, result, startMs) {
@@ -128,6 +151,7 @@ async function render() {
 module.exports = {
   init,
   serverRequestStart, serverRequestEnd, serverRequestDone,
+  methodInflight, serviceInflight,
   clientRequestDone, ratelimitDecision, circuitState: circuitStateMetric,
   fallbackDecision,
   metricsHandler, render,

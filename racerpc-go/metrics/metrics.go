@@ -5,6 +5,8 @@
 //	rpc_server_requests_total{service,method,result}
 //	rpc_server_duration_seconds{service,method}
 //	rpc_server_inflight
+//	rpc_server_method_inflight{service,method}
+//	rpc_server_service_inflight{service}
 //	rpc_client_requests_total{service,method,result}
 //	rpc_client_duration_seconds{service,method}
 //	rpc_governance_ratelimit_total{service,result}
@@ -37,6 +39,16 @@ var (
 		Name: "rpc_server_inflight",
 		Help: "RPC server in-flight requests",
 	})
+
+	serverMethodInflight = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "rpc_server_method_inflight",
+		Help: "RPC server in-flight requests per method",
+	}, []string{"service", "method"})
+
+	serverServiceInflight = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "rpc_server_service_inflight",
+		Help: "RPC server in-flight requests per service",
+	}, []string{"service"})
 
 	clientRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "rpc_client_requests_total",
@@ -71,6 +83,7 @@ var registerOnce sync.Once
 func Init() {
 	registerOnce.Do(func() {
 		prometheus.MustRegister(serverRequests, serverDuration, serverInflight,
+			serverMethodInflight, serverServiceInflight,
 			clientRequests, clientDuration, ratelimitTotal, circuitState, fallbackTotal)
 	})
 }
@@ -93,6 +106,16 @@ func ServerRequestStart() func() {
 func ServerRequestDone(service, method, result string, start time.Time) {
 	serverRequests.WithLabelValues(service, method, result).Inc()
 	serverDuration.WithLabelValues(service, method).Observe(time.Since(start).Seconds())
+}
+
+// MethodInflight 上报方法级在途数量（对齐 Java rpc_server_method_inflight）。
+func MethodInflight(service, method string, value int) {
+	serverMethodInflight.WithLabelValues(service, method).Set(float64(value))
+}
+
+// ServiceInflight 上报服务级在途数量（对齐 Java rpc_server_service_inflight）。
+func ServiceInflight(service string, value int) {
+	serverServiceInflight.WithLabelValues(service).Set(float64(value))
 }
 
 // --- client side ---

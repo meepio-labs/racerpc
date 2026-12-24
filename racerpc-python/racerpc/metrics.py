@@ -4,6 +4,8 @@
   rpc_server_requests_total{service,method,result}
   rpc_server_duration_seconds{service,method}
   rpc_server_inflight
+  rpc_server_method_inflight{service,method}
+  rpc_server_service_inflight{service}
   rpc_client_requests_total{service,method,result}
   rpc_client_duration_seconds{service,method}
   rpc_governance_ratelimit_total{service,result}
@@ -37,6 +39,12 @@ if _HAS_PROM:
         ["service", "method"], registry=_REG)
     _server_inflight = _Gauge(
         "rpc_server_inflight", "RPC server in-flight requests", registry=_REG)
+    _server_method_inflight = _Gauge(
+        "rpc_server_method_inflight", "RPC server in-flight requests per method",
+        ["service", "method"], registry=_REG)
+    _server_service_inflight = _Gauge(
+        "rpc_server_service_inflight", "RPC server in-flight requests per service",
+        ["service"], registry=_REG)
     _client_requests = _Counter(
         "rpc_client_requests_total", "RPC client requests sent",
         ["service", "method", "result"], registry=_REG)
@@ -63,6 +71,12 @@ if _HAS_PROM:
     def server_request_done(service, method, result, start):
         _server_requests.labels(service=service, method=method, result=result).inc()
         _server_duration.labels(service=service, method=method).observe(time.time() - start)
+
+    def method_inflight(service, method, value):
+        _server_method_inflight.labels(service=service, method=method).set(value)
+
+    def service_inflight(service, value):
+        _server_service_inflight.labels(service=service).set(value)
 
     def client_request_done(service, method, result, start):
         _client_requests.labels(service=service, method=method, result=result).inc()
@@ -93,6 +107,8 @@ else:  # pragma: no cover
     server_request_start = _noop
     server_request_end = _noop
     server_request_done = _noop
+    method_inflight = _noop
+    service_inflight = _noop
     client_request_done = _noop
     ratelimit_decision = _noop
     circuit_state = _noop
