@@ -138,6 +138,59 @@ test('node consumer bidi receive queue overflow resets only that stream', async 
   }
 });
 
+// Consumer 条数没到但累计字节超限时回 RST，已缓存消息仍可读完，unary 继续可用。
+test('node consumer bidi receive buffer overflow resets only that stream', async () => {
+  const srv = new Server();
+  const flooded = deferred();
+  const payload = 'x'.repeat(40);
+  srv.registerBidiStream(SERVICE_KEY, 'floodBytes', {
+    newMsg: () => EchoReq.create(),
+    handle: async (recv, sender) => {
+      for (let i = 0; i < 20; i++) {
+        try {
+          sender.send(EchoResp.create({ message: payload, from: 'node' }));
+        } catch (_) {
+          break;
+        }
+      }
+      flooded.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    },
+  });
+  srv.register(SERVICE_KEY, 'echo', async () =>
+    EchoResp.create({ message: 'echo-ok', from: 'node' }));
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    // 默认 64 条上限不动，只把字节预算收到约两个报文。
+    const c = new Client([addr.host, addr.port], { streamRecvBufferBytes: 120 });
+    assert.throws(() => c.setStreamRecvBufferBytes(0), /invalid streamRecvBufferBytes/);
+    assert.throws(() => c.setStreamRecvBufferBytes(-1), /invalid streamRecvBufferBytes/);
+    const bs = await c.invokeBidiStream(SERVICE_KEY, 'floodBytes', [], () => EchoResp.create());
+    await flooded.promise;
+    await waitFor(() => {
+      const st = c._streams.get(bs._streamId);
+      return st && st.error;
+    }, 3000);
+
+    const first = await bs.recv();
+    const second = await bs.recv();
+    assert.strictEqual(first.message, payload);
+    assert.strictEqual(second.message, payload);
+    await assert.rejects(
+      bs.recv(),
+      (err) => /LIMIT/.test(err.message) && /bidi receive buffer full/.test(err.message)
+    );
+
+    const resp = await c.call(SERVICE_KEY, 'echo',
+      [EchoReq.create({ message: 'alive' })], EchoResp);
+    assert.strictEqual(resp.message, 'echo-ok');
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
+
 // 条数上限没到但累计字节超限时，同样只重置该流，同连接 unary 不受影响。
 test('node provider bidi receive buffer overflow resets only that stream', async () => {
   const srv = new Server();
