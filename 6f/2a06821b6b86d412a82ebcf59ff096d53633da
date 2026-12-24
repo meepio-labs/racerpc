@@ -1,0 +1,54 @@
+README.md
+  h_3407f4a8b1f0e2 43
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 230-233,650-665
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/BidiStream.java
+  h_3407f4a8b1f0e2 34-36,44,56-57,68,84,234-257
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/FrameSink.java
+  h_3407f4a8b1f0e2 1-11
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java
+  h_3407f4a8b1f0e2 61-72,485
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 467-468,834-835,840-841,869-876,878-900,906-908,911-915,917-918,990-1015
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 6,9,11,14-15,17,20-22,28-31,35-42,44-45,47-48,52-55,72-78,80-81,83-84,87-98,101-128,132-140,144-154,156-158,167,184-281
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/Transport.java
+  h_3407f4a8b1f0e2 22-29
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TransportServer.java
+  h_3407f4a8b1f0e2 25-30
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/StreamSenderBackpressureTest.java
+  h_3407f4a8b1f0e2 1-239
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/Frame.java
+  h_3407f4a8b1f0e2 52-63,67
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/ReplyChannel.java
+  h_3407f4a8b1f0e2 1-35
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/ProtocolListeners.java
+  h_3407f4a8b1f0e2 55-59
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 216,233-234,240-241
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 5,89-92,103-110
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeReplyChannel.java
+  h_3407f4a8b1f0e2 1-114
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 142-169
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportServer.java
+  h_3407f4a8b1f0e2 11,16,41-42,66-77,104-105,128-130
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/ServerFrameHandler.java
+  h_3407f4a8b1f0e2 17,23-31,34-35
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/WritabilitySignalHandler.java
+  h_3407f4a8b1f0e2 1-26
+racerpc-transport-native/src/test/java/com/meepio/middleware/rpc/transport/nativec/NativeReplyChannelTest.java
+  h_3407f4a8b1f0e2 1-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6f2a06821b6b86d412a82ebcf59ff096d53633da",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
