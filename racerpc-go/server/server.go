@@ -36,6 +36,10 @@ type RateLimiter interface {
 	TryAcquire(key string, permits int) bool
 }
 
+// RateLimitKeyResolver 生成 Provider 限流键。默认使用 serviceKey；返回空串时
+// 也回退到 serviceKey。需要方法级规则时可返回 serviceKey + "#" + methodName。
+type RateLimitKeyResolver func(serviceKey, methodName string) string
+
 // defaultMaxInflight 默认 inflight 并发上限。背压端到端生效的前置（批次 6⑧）。
 // <=0 表示不限；显式 SetMaxInflight 可覆盖。
 const defaultMaxInflight = 1024
@@ -58,6 +62,7 @@ type Server struct {
 	bidiHandlers   map[string]BidiStreamHandler
 	bidiStreams    map[int32]*BidiReceiver
 	rateLimiter    RateLimiter
+	rateLimitKey   RateLimitKeyResolver
 	// 背压：inflight 上限保护。maxInflight<=0 表示不限；inflightSem 为带缓冲 channel 作 semaphore。
 	maxInflight    int
 	inflightSem    chan struct{}
@@ -300,11 +305,44 @@ func (s *Server) RegisterWithContext(serviceKey, methodName string, h HandlerWit
 	s.mu.Unlock()
 }
 
-// SetRateLimiter 设置 Provider 端限流器（按 serviceKey 限流）。nil 表示不限流。
+// SetRateLimiter 设置 Provider 端限流器。nil 表示不限流。
+// 默认按 serviceKey 限流；可通过 SetRateLimitKeyResolver 改为方法级或其他维度。
 func (s *Server) SetRateLimiter(rl RateLimiter) {
 	s.mu.Lock()
 	s.rateLimiter = rl
 	s.mu.Unlock()
+}
+
+// SetRateLimitKeyResolver 设置 Provider 限流键生成器。nil 或返回空串时使用 serviceKey。
+func (s *Server) SetRateLimitKeyResolver(resolver RateLimitKeyResolver) {
+	s.mu.Lock()
+	s.rateLimitKey = resolver
+	s.mu.Unlock()
+}
+
+// admitRateLimit 对 unary REQUEST 和 STREAM_OPEN 执行一次准入并上报判定。
+// 未配置限流器时不产生 allow 指标，避免无规则服务出现虚假的放行计数。
+func (s *Server) admitRateLimit(serviceKey, methodName string) bool {
+	s.mu.RLock()
+	rl := s.rateLimiter
+	resolver := s.rateLimitKey
+	s.mu.RUnlock()
+	if rl == nil {
+		return true
+	}
+	key := serviceKey
+	if resolver != nil {
+		if resolved := resolver(serviceKey, methodName); resolved != "" {
+			key = resolved
+		}
+	}
+	allowed := rl.TryAcquire(key, 1)
+	result := "limit"
+	if allowed {
+		result = "allow"
+	}
+	metrics.RatelimitDecision(serviceKey, result)
+	return allowed
 }
 
 // Publish 绑定注册中心与自身实例：Start 成功后注册，Shutdown 在摘流与排空之间注销。
@@ -746,7 +784,6 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 
 	// Provider 端限流：命中回写 LIMIT，不进入 handler
 	s.mu.RLock()
-	rl := s.rateLimiter
 	handlerKey := parsed.ServiceKey + "#" + parsed.MethodName
 	h, hok := s.handlers[handlerKey]
 	hctx, hctxOk := s.ctxHandlers[handlerKey]
@@ -754,8 +791,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	if hctxOk {
 		hok = true
 	}
-	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
-		metrics.RatelimitDecision(parsed.ServiceKey, "limit")
+	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
 		result = "error"
 		body, _ := wire.BuildErrorResponse("LIMIT", "rate limited for "+parsed.ServiceKey)
 		s.writeFrame(conn, cs, &frame.Frame{
@@ -766,9 +802,6 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 			Body:             body,
 		})
 		return
-	}
-	if rl != nil {
-		metrics.RatelimitDecision(parsed.ServiceKey, "allow")
 	}
 	if !hok {
 		result = "error"

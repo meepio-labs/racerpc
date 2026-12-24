@@ -60,6 +60,7 @@ class Server {
     this._streamHandlers = new Map();    // serviceKey#methodName -> server-streaming handler
     this._bidiHandlers = new Map();      // serviceKey#methodName -> {newMsg, handle}
     this._rateLimiter = null;
+    this._rateLimitKeyResolver = null;
     // 调用方认证与授权（默认关闭）。
     this._authenticator = null;
     this._accessPolicy = null;
@@ -102,7 +103,26 @@ class Server {
     this._bidiHandlers.set(serviceKey + '#' + methodName, opts);
   }
 
-  setRateLimiter(fn) { this._rateLimiter = fn; }
+  /**
+   * Provider 限流准入。fn(key) 返回 false 时 REQUEST/STREAM_OPEN 收到 LIMIT。
+   * keyResolver(serviceKey, methodName) 可返回方法级或其他维度的限流键；
+   * 省略、非函数或返回空值时沿用 serviceKey。每次判定会记录 allow/limit 指标。
+   */
+  setRateLimiter(fn, keyResolver) {
+    this._rateLimiter = fn;
+    this._rateLimitKeyResolver = typeof keyResolver === 'function' ? keyResolver : null;
+  }
+
+  _admitRateLimit(parsed) {
+    if (!this._rateLimiter) return true;
+    let key = parsed.serviceKey;
+    if (this._rateLimitKeyResolver) {
+      key = this._rateLimitKeyResolver(parsed.serviceKey, parsed.methodName) || parsed.serviceKey;
+    }
+    const allowed = this._rateLimiter(key);
+    metrics.ratelimitDecision(parsed.serviceKey, allowed ? 'allow' : 'limit');
+    return allowed;
+  }
 
   /**
    * 启用调用方认证。fn(req) 返回可信 principal，返回空值或抛错即拒绝（UNAUTHORIZED）。
@@ -468,12 +488,10 @@ class Server {
           method: parsed.methodName, code: auth.code,
         });
         body = wire.buildErrorResponse(auth.code, auth.message);
-      } else if (this._rateLimiter && !this._rateLimiter(parsed.serviceKey)) {
-        metrics.ratelimitDecision(parsed.serviceKey, 'limit');
+      } else if (!this._admitRateLimit(parsed)) {
         result = 'error';
         body = wire.buildErrorResponse('LIMIT', 'rate limit exceeded for ' + parsed.serviceKey);
       } else {
-        if (this._rateLimiter) metrics.ratelimitDecision(parsed.serviceKey, 'allow');
         const h = this._handlers.get(key);
         if (!h) {
           result = 'error';
@@ -584,7 +602,7 @@ class Server {
       this._sendRst(sock, f, auth.code + ': ' + auth.message);
       return;
     }
-    if (this._rateLimiter && !this._rateLimiter(parsed.serviceKey)) {
+    if (!this._admitRateLimit(parsed)) {
       this._sendRst(sock, f, 'LIMIT: rate limited'); return;
     }
     const bidiOpts = this._bidiHandlers.get(key);

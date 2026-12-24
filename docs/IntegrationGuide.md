@@ -479,6 +479,36 @@ rpc:
 | 规则注册 | 适配器构造时把 RPC 规则合并进进程级 `FlowRuleManager`，并保留应用中其他 Sentinel 规则。应用之后再次调用 `loadRules` 时，需要把 RPC 资源一起加载，或重新创建适配器，否则已加载的 RPC 规则会被覆盖。 |
 | 作用范围 | 规则在启动时加载，作用于 Java Provider 的 unary 准入阶段。Sentinel 资源耗时只覆盖准入检查。排队和业务执行占用仍由 `max-inflight` 跟踪，Consumer 熔断和业务降级在调用端单独配置。 |
 
+### Go / Python / Node.js Provider 限流
+
+三个 SDK 在认证通过后执行限流准入。每个 unary `REQUEST` 和每个 `STREAM_OPEN` 消耗一个 permit，`STREAM_DATA`、`STREAM_CLOSE` 不再重复计数。server-streaming、bidi 和 client-streaming 都以一次 `STREAM_OPEN` 作为一次准入。
+
+限流键默认是 `serviceKey`。传入 key resolver 后可以用方法名、租户或其他路由维度组合键，返回空值时回退到 `serviceKey`。原有只传服务键的用法保持不变。
+
+```go
+limiter := governance.NewTokenBucketRateLimiter(1000, 500)
+srv.SetRateLimiter(limiter)
+srv.SetRateLimitKeyResolver(func(serviceKey, methodName string) string {
+    return serviceKey + "#" + methodName
+})
+```
+
+```python
+limiter = TokenBucketRateLimiter(capacity=1000, refill_per_sec=500)
+server.set_rate_limiter(
+    limiter, lambda service_key, method_name: f"{service_key}#{method_name}")
+```
+
+```javascript
+const limiter = new TokenBucketRateLimiter(1000, 500);
+server.setRateLimiter(
+  (key) => limiter.tryAcquire(key),
+  (serviceKey, methodName) => `${serviceKey}#${methodName}`,
+);
+```
+
+限流命中后 unary 返回 `LIMIT`，流式请求通过 `STREAM_RST` 返回带 `LIMIT:` 的错误文本。每次准入记录 `rpc_governance_ratelimit_total{service,result}`，`service` 始终保留原始服务键，`result` 为 `allow` 或 `limit`。未配置限流器时不产生判定指标。Node.js 的埋点会在首次调用时初始化指标注册表，先产生流量、后抓取 `/metrics` 也能看到计数。
+
 ### Java Consumer 方法级熔断与降级
 
 假设接口方法为 `Order queryOrder(String orderId)`。下面的配置让查询在依赖超时、网络故障或本地开路时读取上一次已知的订单。将配置放到 Consumer 的 Spring profile，重启后生效。
@@ -570,13 +600,6 @@ const response = await callWithGovernance(
 
 `SlidingWindowCircuitBreaker(errorRateThreshold, windowSize, cooldown, minRequests)` 的窗口和冷却时间单位是秒。冷却后只放行一个探测请求，探测成功恢复 `CLOSED`，失败重新进入 `OPEN`。熔断状态键和重试计数都由调用方划分，建议把服务键、接口或方法编码进同一个键。治理包装会重试 `call` 返回的所有失败，非幂等接口应保持 `retries` 为 0。
 
-Provider 端可以用令牌桶控制服务键的进入速率。`Server.setRateLimiter(fn)` 在业务处理前调用，函数返回 `false` 时 RACE 调用收到 `LIMIT`。
-
-```javascript
-const limiter = new TokenBucketRateLimiter(1000, 500);
-server.setRateLimiter((serviceKey) => limiter.tryAcquire(serviceKey));
-```
-
 ### Python Consumer 超时、重试与熔断
 
 Python `Client.call` 默认等待 10 秒，可用 `timeout=` 覆盖单次等待秒数。`racerpc.client_governance.call_with_governance` 在底层调用外增加重试、熔断和整体超时。`CallOptions.timeout` 表示整次逻辑调用的截止时间，重试间隔和每次尝试都消耗同一份预算，剩余预算会作为 `timeout` 传给 `Client.call`。
@@ -596,15 +619,6 @@ try:
                     circuit_breaker=breaker))
 finally:
     client.close()
-```
-
-Provider 端可以用 `Server.set_rate_limiter(fn)` 在业务处理前执行令牌桶检查，函数返回 `False` 时 RACE 调用收到 `LIMIT`。
-
-```python
-from racerpc.governance import TokenBucketRateLimiter
-
-limiter = TokenBucketRateLimiter(capacity=1000, refill_per_sec=500)
-server.set_rate_limiter(lambda service_key: limiter.try_acquire(service_key))
 ```
 
 ## 4.1 从 .proto 生成框架接入代码（批次 4）
@@ -1205,6 +1219,11 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
   - **实现**（`racerpc-node/server/server.js`）：默认 `DEFAULT_MAX_INFLIGHT=1024`、`DEFAULT_HANDLER_TIMEOUT_MS=10000`；新增 `setHandlerTimeout(ms)`（`<=0` 关闭）；handler 用 `Promise.race` 等待完成或定时器，超时回 `TIMEOUT: handler timeout after <ms>ms` 并记录 `rpc handler timeout`；`releaseInflightOnce` 保证释放幂等。
   - **关键语义**：超时只结束响应等待，原始 handler 继续运行并占用 inflight，结束后才释放；迟到结果不再写响应，迟到异常记录 `rpc handler panic after timeout`。同连接后续请求继续由事件循环分发，不等待慢 handler。Node 无法抢占同步 CPU 循环，CPU 密集逻辑仍应移到 `worker_threads` 或独立服务。
   - **测试**：`racerpc-node/test/backpressure.test.js` 8 项（新增默认值、畸形请求释放 inflight、超时后同连接快请求不被阻塞、超时后 inflight 保持到 handler 结束）；Node 全量 `npm test` 100 passed。
+- ~~**批次八 ①：Provider 限流准入一致性**~~：✅ 已交付（Go/Python/Node 的 unary 与流式准入统一）
+  - **统一行为**：认证通过后，每个 unary `REQUEST` 和每个 `STREAM_OPEN` 消耗一个 permit；server-streaming、bidi、client-streaming 共用同一准入点；未配置 limiter 时不产生 allow 判定。
+  - **指标**：Go/Python/Node 的 allow/limit 都写入 `rpc_governance_ratelimit_total{service,result}`。Python 修复了无 limiter 时误报 allow；Go 的 server-stream/bidi 与 Node/Python 的 `STREAM_OPEN` 补齐判定指标。Node 指标改为首次埋点时惰性初始化，避免 `/metrics` 首次抓取前丢失计数。
+  - **方法级扩展**：Go 新增 `SetRateLimitKeyResolver`，Python `set_rate_limiter(limiter, key_resolver)` 新增可选第二参数，Node `setRateLimiter(fn, keyResolver)` 新增可选第二参数。默认仍使用 `serviceKey`，resolver 返回空值时同样回退。
+  - **测试**：Go `server/ratelimit_test.go`、Node `test/rate_limit_consistency.test.js`、Python `tests/test_rate_limit_consistency.py` 覆盖方法级 key、unary allow/limit、流式 allow/limit、无 limiter 零判定和指标标签。
 
 ---
 

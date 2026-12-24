@@ -56,22 +56,32 @@ function init() {
   initialized = true;
 }
 
-function serverRequestStart() { if (serverInflight) serverInflight.inc(); }
-function serverRequestEnd() { if (serverInflight) serverInflight.dec(); }
+function serverRequestStart() {
+  init();
+  if (serverInflight) serverInflight.inc();
+}
+
+function serverRequestEnd() {
+  init();
+  if (serverInflight) serverInflight.dec();
+}
 
 function serverRequestDone(service, method, result, startMs) {
+  init();
   if (!serverRequests) return;
   serverRequests.labels(service, method, result).inc();
   serverDuration.labels(service, method).observe((Date.now() - startMs) / 1000);
 }
 
 function clientRequestDone(service, method, result, startMs) {
+  init();
   if (!clientRequests) return;
   clientRequests.labels(service, method, result).inc();
   clientDuration.labels(service, method).observe((Date.now() - startMs) / 1000);
 }
 
 function ratelimitDecision(service, result) {
+  init();
   if (ratelimitTotal) ratelimitTotal.labels(service, result).inc();
 }
 
@@ -79,6 +89,7 @@ const CIRCUIT_STATES = ['closed', 'open', 'half_open'];
 
 // 当前态置 1，其余态置 0，恢复后不会残留旧状态为 1。
 function circuitStateMetric(service, state) {
+  init();
   if (!circuitState) return;
   for (const candidate of CIRCUIT_STATES) {
     circuitState.labels(service, candidate).set(candidate === state ? 1 : 0);
