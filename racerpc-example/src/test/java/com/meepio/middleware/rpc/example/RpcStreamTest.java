@@ -107,9 +107,8 @@ public class RpcStreamTest {
         SerializerFactory sf = new SerializerFactory();
         DefaultContextMapper mapper = new DefaultContextMapper();
         NativeTransportFactory tf = new NativeTransportFactory();
-        int port = 19010;
 
-        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
+        RpcServer server = new RpcServer(tf.createServer(0), sf, mapper);
         server.setSendBackHook(new NativeResponseWriter());
 
         String serviceKey = ServiceKeyUtil.build("default", "stream.CancelHello", "1.0.0");
@@ -120,11 +119,13 @@ public class RpcStreamTest {
             public void handle(HelloService.HelloReq req, StreamSender sender) throws Exception {
                 for (int i = 0; i < 500; i++) {
                     if (sender.isCancelled()) {
-                        providerCancelled.countDown();
                         try {
                             sender.send("late");
                         } catch (RuntimeException e) {
                             afterCancel.set(e);
+                        } finally {
+                            // send 结果写入 afterCancel 后再放行，避免断言先于发送尝试执行。
+                            providerCancelled.countDown();
                         }
                         return;
                     }
@@ -135,11 +136,11 @@ public class RpcStreamTest {
             }
         });
 
+        server.start(0);
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(server.getTransportServer().boundPort())
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
-        server.start(port);
 
         RpcClient client = new RpcClient(tf, sf, mapper, SerializeType.HESSIAN2);
         RpcRequest req = new RpcRequest();
