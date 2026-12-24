@@ -1,0 +1,16 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 30
+.github/workflows/release.yml
+  h_3407f4a8b1f0e2 37,90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6cb29b9e461753c85b2e3a2dce96cc4bb8ebe8d5",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
