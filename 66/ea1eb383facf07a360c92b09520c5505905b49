@@ -1,0 +1,36 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 14-21
+README.md
+  h_3407f4a8b1f0e2 83,87
+ci/conformance.sh
+  h_3407f4a8b1f0e2 16-17,94
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1020-1038,1060,1477
+docs/site/index.html
+  h_3407f4a8b1f0e2 274,286
+racerpc-go/go.mod
+  h_3407f4a8b1f0e2 6
+racerpc-go/go.sum
+  h_3407f4a8b1f0e2 59-60
+racerpc-go/registry/registry.go
+  h_3407f4a8b1f0e2 4-5
+racerpc-go/registry/zookeeper.go
+  h_3407f4a8b1f0e2 1-721
+racerpc-go/registry/zookeeper_test.go
+  h_3407f4a8b1f0e2 1-312
+racerpc-registry-zookeeper/src/main/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistry.java
+  h_3407f4a8b1f0e2 391-403,407
+racerpc-registry-zookeeper/src/test/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistryTest.java
+  h_3407f4a8b1f0e2 9-10,12,17-18,111-134,148,150-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "66ea1eb383facf07a360c92b09520c5505905b49",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
