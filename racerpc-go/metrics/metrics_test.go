@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,23 @@ import (
 
 func nowMinusMs(ms int64) time.Time {
 	return time.Now().Add(-time.Duration(ms) * time.Millisecond)
+}
+
+func TestCircuitStateClearsPreviousStates(t *testing.T) {
+	CircuitState("svc.Z", "open")
+	CircuitState("svc.Z", "closed")
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, req)
+	body := rec.Body.String()
+
+	for state, want := range map[string]string{"closed": "1", "open": "0", "half_open": "0"} {
+		line := fmt.Sprintf(`rpc_governance_circuit_state{service="svc.Z",state="%s"} %s`, state, want)
+		if !strings.Contains(body, line) {
+			t.Fatalf("missing %q\nbody:\n%s", line, body)
+		}
+	}
 }
 
 func TestHandlerExposesAllMetrics(t *testing.T) {

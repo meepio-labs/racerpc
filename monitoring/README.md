@@ -51,7 +51,9 @@ rpc:
 | --- | --- |
 | `rpc_client_logical_calls_total{service,method,outcome}`、`rpc_client_logical_duration_seconds` | 在 Java Consumer 按用户看到的调用统计最终结果与总耗时。一次重试成功的操作记一次成功。 |
 | `rpc_client_attempts_total{service,method,outcome}` | 同一次操作重试一次会产生两个尝试。服务发现直接返回 NO_PROVIDER 时没有尝试。本地限额拒绝也会产生尝试。 |
-| `rpc_consumer_circuit_state{service,method,state}` | Java Consumer 规则当前状态为 1，其余状态为 0。接口级规则的 method 为 `*`，方法级规则使用方法名。 |
+| `rpc_governance_circuit_state{service,state}` | 四端统一的熔断状态，当前状态为 1，其余状态为 0。Java 方法级规则把方法编码进 service，形如 `服务键#方法名`。 |
+| `rpc_consumer_circuit_state{service,method,state}` | Java Consumer 规则的按方法明细，当前状态为 1，其余状态为 0。接口级规则的 method 为 `*`。 |
+| `rpc_governance_ratelimit_total{service,result}` | 四端统一的限流判定次数，result 为 `allow` 或 `limit`。Java 由 Sentinel 准入规则上报。 |
 | `rpc_consumer_circuit_rejections_total{service,method}` | 本地熔断短路次数。一次短路对应零次远端尝试。 |
 | `rpc_consumer_fallback_total{service,method,reason,outcome}` | 本地降级执行次数。reason 为触发的 RPC 错误码，outcome 为 success 或 failure。降级成功也计入逻辑调用成功。 |
 | `rpc_server_outcomes_total{service,method,outcome}` | Java Provider 生成的 unary 最终结果，含入队前拒绝和业务超时。成功为 success，错误使用 RPC 错误码。 |

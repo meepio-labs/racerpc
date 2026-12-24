@@ -62,6 +62,7 @@ func InvokeWithGovernance(ctx context.Context, key string, opts CallOptions, cal
 	}
 
 	var lastErr error
+	performed := 0
 	for i := 0; i < attempts; i++ {
 		// 熔断前置
 		if cb != nil && !cb.AllowRequest(key) {
@@ -69,6 +70,7 @@ func InvokeWithGovernance(ctx context.Context, key string, opts CallOptions, cal
 			return errors.New("circuit open for " + key)
 		}
 		start := time.Now()
+		performed++
 		err := call(ctx, out)
 		costMs := time.Since(start).Milliseconds()
 		if err == nil {
@@ -98,5 +100,5 @@ func InvokeWithGovernance(ctx context.Context, key string, opts CallOptions, cal
 	if lastErr == nil {
 		lastErr = errors.New("invoke failed")
 	}
-	return fmt.Errorf("invoke failed after %d attempts: %w", attempts, lastErr)
+	return fmt.Errorf("invoke failed after %d attempt(s): %w", performed, lastErr)
 }

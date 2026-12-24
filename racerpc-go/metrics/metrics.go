@@ -1,13 +1,14 @@
 // Package metrics 提供 Go 侧 Prometheus 指标，命名与标签与 Java/Python/Node 四端一致。
 //
 // 指标：
-//   rpc_server_requests_total{service,method,result}
-//   rpc_server_duration_seconds{service,method}
-//   rpc_server_inflight
-//   rpc_client_requests_total{service,method,result}
-//   rpc_client_duration_seconds{service,method}
-//   rpc_governance_ratelimit_total{service,result}
-//   rpc_governance_circuit_state{service,state}
+//
+//	rpc_server_requests_total{service,method,result}
+//	rpc_server_duration_seconds{service,method}
+//	rpc_server_inflight
+//	rpc_client_requests_total{service,method,result}
+//	rpc_client_duration_seconds{service,method}
+//	rpc_governance_ratelimit_total{service,result}
+//	rpc_governance_circuit_state{service,state}
 package metrics
 
 import (
@@ -103,7 +104,14 @@ func RatelimitDecision(service, result string) {
 	ratelimitTotal.WithLabelValues(service, result).Inc()
 }
 
-// CircuitState 上报熔断器状态（state = "closed" | "open" | "half_open"，当前态置 1）。
+// CircuitState 上报熔断器状态（state = "closed" | "open" | "half_open"）。
+// 当前态置 1，其余态置 0，恢复后不会残留旧状态为 1。
 func CircuitState(service, state string) {
-	circuitState.WithLabelValues(service, state).Set(1)
+	for _, candidate := range []string{"closed", "open", "half_open"} {
+		value := 0.0
+		if candidate == state {
+			value = 1
+		}
+		circuitState.WithLabelValues(service, candidate).Set(value)
+	}
 }

@@ -168,11 +168,24 @@ public final class ConsumerGovernance implements UnaryCallPolicy {
             CircuitState current = breaker.state(service);
             if (current == published) return;
             for (CircuitState state : CircuitState.values()) {
-                Map<String, String> tags = tags(scope);
-                tags.put("state", state.name().toLowerCase(Locale.ROOT));
+                String name = state.name().toLowerCase(Locale.ROOT);
+                // 方法级明细保留 method 维度，便于定位具体规则。
+                Map<String, String> tags = new HashMap<>();
+                tags.put("service", service);
+                tags.put("method", scope);
+                tags.put("state", name);
                 metrics.setGauge("rpc_consumer_circuit_state", current == state ? 1 : 0, tags);
+                // 跨语言统一指标：方法级规则把方法编码进 service，与 Go/Node/Python 的治理键一致。
+                Map<String, String> canonical = new HashMap<>();
+                canonical.put("service", governanceKey());
+                canonical.put("state", name);
+                metrics.setGauge("rpc_governance_circuit_state", current == state ? 1 : 0, canonical);
             }
             published = current;
+        }
+
+        private String governanceKey() {
+            return SERVICE_DEFAULT.equals(scope) ? service : service + "#" + scope;
         }
 
         Map<String, String> tags(String method) {

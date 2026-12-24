@@ -29,3 +29,13 @@ def test_all_metrics_present():
         'service="svc.B"',
     ]:
         assert want in out, f"missing {want!r} in metrics output:\n{out}"
+
+
+def test_circuit_state_clears_previous_states():
+    metrics.circuit_state("svc.Z", "open")
+    metrics.circuit_state("svc.Z", "closed")
+    out = metrics.render().decode("utf-8")
+    for state, want in (("closed", 1.0), ("open", 0.0), ("half_open", 0.0)):
+        line = 'rpc_governance_circuit_state{service="svc.Z",state="%s"} %s' % (
+            state, "1.0" if want == 1.0 else "0.0")
+        assert line in out, "missing %r in metrics output:\n%s" % (line, out)

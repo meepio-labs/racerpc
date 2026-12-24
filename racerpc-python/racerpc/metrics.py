@@ -68,7 +68,10 @@ if _HAS_PROM:
         _ratelimit_total.labels(service=service, result=result).inc()
 
     def circuit_state(service, state):
-        _circuit_state.labels(service=service, state=state).set(1)
+        # 当前态置 1，其余态置 0，恢复后不会残留旧状态为 1。
+        for candidate in ("closed", "open", "half_open"):
+            _circuit_state.labels(service=service, state=candidate).set(
+                1 if candidate == state else 0)
 
     def render():
         return generate_latest(_REG)

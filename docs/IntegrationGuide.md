@@ -475,7 +475,8 @@ rpc:
 | --- | --- |
 | 规则粒度 | 每项需要完整的 `service-key` 和非负整数 `qps`。省略 `method` 时为接口共享阈值。同名重载共享方法阈值。`qps: 0` 拒绝全部匹配请求。开启时至少配置一条规则。 |
 | 客户端结果 | 触发限流时请求在进入业务队列前被拒绝。RACE 返回 `LIMIT`，标准 gRPC 返回 `RESOURCE_EXHAUSTED`，Thrift 返回消息以 `LIMIT:` 开头的应用异常。其他语言客户端沿用原有协议。 |
-| 监控 | RaceRPC 的 `rpc_server_admission_rejections_total{reason="LIMIT"}` 包含 QPS 与并发拒绝。Sentinel 的方法资源名为 `racerpc:provider:method:<service-key>#<method>`，接口资源名为 `racerpc:provider:service:<service-key>`，可查看该资源的 block QPS。 |
+| 监控 | RaceRPC 的 `rpc_server_admission_rejections_total{reason="LIMIT"}` 包含 QPS 与并发拒绝。每次 Sentinel 判定同时更新 `rpc_governance_ratelimit_total{service,result}`，`result` 为 `allow` 或 `limit`。Sentinel 的方法资源名为 `racerpc:provider:method:<service-key>#<method>`，接口资源名为 `racerpc:provider:service:<service-key>`，可查看该资源的 block QPS。 |
+| 规则注册 | 适配器构造时把 RPC 规则合并进进程级 `FlowRuleManager`，并保留应用中其他 Sentinel 规则。应用之后再次调用 `loadRules` 时，需要把 RPC 资源一起加载，或重新创建适配器，否则已加载的 RPC 规则会被覆盖。 |
 | 作用范围 | 规则在启动时加载，作用于 Java Provider 的 unary 准入阶段。Sentinel 资源耗时只覆盖准入检查。排队和业务执行占用仍由 `max-inflight` 跟踪，Consumer 熔断和业务降级在调用端单独配置。 |
 
 ### Java Consumer 方法级熔断与降级
@@ -516,7 +517,7 @@ RpcFallback cachedOrder(OrderCache cache) {
 | 业务降级 | 配置 `fallback-bean` 即可启用，`fallback-on` 默认是 NETWORK、TIMEOUT、CIRCUIT。可显式加入 LIMIT 或 NO_PROVIDER。在调用线程执行本地回调，入参含反射方法、实参、原始 RPC 错误。返回值需符合方法签名，降级自身抛出的异常交给调用方。 |
 | 扩展 | 可声明自己的 `UnaryCallPolicy` Bean 接管代理策略，或向 `ReferFactory(discovery, client, policy)` 传入策略。策略绑定时获得服务键与接口类型，每次调用可执行本地逻辑或继续调用下游。 |
 
-例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。
+例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。跨语言监控读取 `rpc_governance_circuit_state{service,state}`，当前状态为 1，其余状态为 0。方法级规则的 service 形如 `服务键#方法名`。`rpc_consumer_circuit_state{service,method,state}` 保留 Java 侧的按方法明细。
 
 ### Node.js Consumer 超时、重试与熔断
 
