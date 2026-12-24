@@ -1,0 +1,22 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 692,698-701
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 170
+racerpc-go/server/bidi_buffer_test.go
+  h_3407f4a8b1f0e2 1-119
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 9,45,48-51,61-66,70-72,76-78,88-96,127,130-135,208-213,216,221,223,226,230-237
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 63-66,80-83,135-145,241-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d741faefb624b6073616d6ee59902792da5b2597",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
