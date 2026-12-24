@@ -29,7 +29,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 - **协议常量修正**（批次 5 扩展）：`ProtocolConstants.HEADER_LENGTH` 32→34 与实际编码一致（原声明与 DefaultFrameCodec 实写不符，decode 宽松无碍但误导），golden 测试三端双向断言（Java/Go/Python 同一 hex 常量）
 - 可观测 SPI（noop/default 实现，SkyWalking 反射接入）
 
-**后续批次**：配置中心真实实例端到端联调、gRPC 双栈跨语言。
+**待验证**：配置中心真实实例端到端联调；多协议跨语言互通按独立批次推进。
 
 ---
 
@@ -194,7 +194,7 @@ rpc:
   application:
     name: my-service
   transport:
-    type: native        # native | grpc（grpc 后续批次）
+    type: native        # native | grpc
     port: 18888         # provider 监听端口，consumer 设为 0
     compress:
       type: none        # none | gzip，仅 native RACE
@@ -204,7 +204,7 @@ rpc:
     address: 127.0.0.1:8848
     namespace:          # 可选，填写 Nacos 命名空间 ID
   config:
-    type:               # nacos | apollo（后续批次）
+    type:               # nacos | apollo
     address:
     namespace:
   governance:
@@ -213,7 +213,7 @@ rpc:
     cluster: failfast         # failfast | failover
     load-balance: random      # random | consistenthash | leastactive
   trace:
-    type: noop          # noop | skywalking（后续批次）
+    type: noop          # noop | skywalking
   serialize:
     type: HESSIAN2      # HESSIAN2(默认,Java内部高兼容) | PROTOBUF(跨语言互通) | JSON
 ```
