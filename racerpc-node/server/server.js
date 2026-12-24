@@ -598,6 +598,10 @@ class Server {
     if (f.frameType === FRAME_STREAM_RST) {
       this._cancelStream(f, bidiStreams, streamSenders); return;
     }
+    // 未知帧类型或方向不对的帧：帧边界已由 decode 保证，跳过并告警，不能关掉整条连接。
+    this._log('warn', 'ignoring unsupported RACE frame type', {
+      addr: sock.remoteAddress, frameType: f.frameType, requestId: f.requestId,
+    });
   }
 
   async _handleUnary(sock, f) {

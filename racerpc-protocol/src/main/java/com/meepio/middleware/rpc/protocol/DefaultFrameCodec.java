@@ -18,27 +18,42 @@ import java.util.Map;
  * compressType 描述 body 在线路上的编码方式，attachments 始终明文。encode 侧按
  * {@link CompressionConfig} 的阈值决定是否压缩，压缩无收益时回退 NONE；decode 侧按头部
  * 标识解压并限制解压后大小。Frame 对象内的 body 在解码后始终是明文。
+ * <p>
+ * 向前兼容：decode 遇到当前版本未定义的 frameType 时按头部长度跳过整帧并回调
+ * {@link UnknownFrameTypeListener}，连接继续可用，避免滚动升级期间新旧版本互相断连。
+ * magic、版本、长度、压缩算法非法仍视为协议污染并抛异常断连。
  */
 public class DefaultFrameCodec implements FrameCodec {
 
     private final AttachmentsCodec attachmentsCodec;
     private final CompressionConfig compression;
+    private final UnknownFrameTypeListener unknownFrameTypeListener;
 
     public DefaultFrameCodec() {
-        this(new DefaultAttachmentsCodec(), CompressionConfig.none());
+        this(new DefaultAttachmentsCodec(), CompressionConfig.none(), null);
     }
 
     public DefaultFrameCodec(AttachmentsCodec attachmentsCodec) {
-        this(attachmentsCodec, CompressionConfig.none());
+        this(attachmentsCodec, CompressionConfig.none(), null);
     }
 
     public DefaultFrameCodec(CompressionConfig compression) {
-        this(new DefaultAttachmentsCodec(), compression);
+        this(new DefaultAttachmentsCodec(), compression, null);
     }
 
     public DefaultFrameCodec(AttachmentsCodec attachmentsCodec, CompressionConfig compression) {
+        this(attachmentsCodec, compression, null);
+    }
+
+    public DefaultFrameCodec(CompressionConfig compression, UnknownFrameTypeListener unknownFrameTypeListener) {
+        this(new DefaultAttachmentsCodec(), compression, unknownFrameTypeListener);
+    }
+
+    public DefaultFrameCodec(AttachmentsCodec attachmentsCodec, CompressionConfig compression,
+                             UnknownFrameTypeListener unknownFrameTypeListener) {
         this.attachmentsCodec = attachmentsCodec;
         this.compression = compression == null ? CompressionConfig.none() : compression;
+        this.unknownFrameTypeListener = unknownFrameTypeListener;
     }
 
     @Override
@@ -100,69 +115,87 @@ public class DefaultFrameCodec implements FrameCodec {
 
     @Override
     public Frame decode(ByteBuf in) {
-        if (in.readableBytes() < ProtocolConstants.HEADER_LENGTH) {
-            return null;
-        }
+        while (true) {
+            if (in.readableBytes() < ProtocolConstants.HEADER_LENGTH) {
+                return null;
+            }
 
-        int startReader = in.readerIndex();
+            int startReader = in.readerIndex();
 
-        int magic = in.readInt();
-        if (magic != ProtocolConstants.MAGIC) {
-            // 协议错误：magic 不匹配说明帧边界错乱（前一帧 bodyLength 解析错误或流被污染）。
-            // 逐字节扫描找 magic 是错误策略——body 内可能含 0x52414345 字节导致误判、错位、丢帧。
-            // 正确做法：抛协议异常，由 Netty 关闭连接，触发上层重连/重试。
-            throw new FrameProtocolException(
-                    "protocol magic mismatch: expected 0x" + Integer.toHexString(ProtocolConstants.MAGIC)
-                            + " but got 0x" + Integer.toHexString(magic));
-        }
+            int magic = in.readInt();
+            if (magic != ProtocolConstants.MAGIC) {
+                // 协议错误：magic 不匹配说明帧边界错乱（前一帧 bodyLength 解析错误或流被污染）。
+                // 逐字节扫描找 magic 是错误策略——body 内可能含 0x52414345 字节导致误判、错位、丢帧。
+                // 正确做法：抛协议异常，由 Netty 关闭连接，触发上层重连/重试。
+                throw new FrameProtocolException(
+                        "protocol magic mismatch: expected 0x" + Integer.toHexString(ProtocolConstants.MAGIC)
+                                + " but got 0x" + Integer.toHexString(magic));
+            }
 
-        byte version = in.readByte();
-        checkVersion(version);
-        FrameType frameType = FrameType.of(in.readByte());
-        SerializeType serializeType = SerializeType.of(in.readByte());
-        CompressType compressType = CompressType.of(in.readByte());
-        if (compressType == CompressType.SNAPPY) {
-            throw new FrameProtocolException("unsupported RACE compressType: SNAPPY, reserved but not implemented");
-        }
-        ConsistencyLevel consistencyLevel = ConsistencyLevel.of(in.readByte());
-        in.readByte(); // reserved
-        int streamId = in.readInt();
-        long requestId = in.readLong();
-        int sequence = in.readInt();
-        int bodyLength = in.readInt();
-        int attachLength = in.readInt();
+            byte version = in.readByte();
+            checkVersion(version);
+            byte frameTypeCode = in.readByte();
+            byte serializeTypeCode = in.readByte();
+            byte compressTypeCode = in.readByte();
+            byte consistencyLevelCode = in.readByte();
+            in.readByte(); // reserved
+            int streamId = in.readInt();
+            long requestId = in.readLong();
+            int sequence = in.readInt();
+            int bodyLength = in.readInt();
+            int attachLength = in.readInt();
 
-        ProtocolConstants.checkBodyLength(bodyLength);
-        ProtocolConstants.checkAttachLength(attachLength);
-        if (in.readableBytes() < (long) bodyLength + attachLength) {
-            // 半包，回退读指针等待更多数据（此时 header 34B 已读，readableBytes 即剩余 body+attach）
-            in.readerIndex(startReader);
-            return null;
-        }
+            ProtocolConstants.checkBodyLength(bodyLength);
+            ProtocolConstants.checkAttachLength(attachLength);
+            int payloadLength = bodyLength + attachLength;
+            if (in.readableBytes() < payloadLength) {
+                // 半包，回退读指针等待更多数据（此时 header 34B 已读，readableBytes 即剩余 body+attach）
+                in.readerIndex(startReader);
+                return null;
+            }
 
-        byte[] body = new byte[bodyLength];
-        if (bodyLength > 0) {
-            in.readBytes(body);
-        }
-        if (compressType == CompressType.GZIP) {
-            body = FrameCompression.gunzip(body, ProtocolConstants.MAX_BODY_LENGTH);
-        }
-        byte[] attachments = new byte[attachLength];
-        if (attachLength > 0) {
-            in.readBytes(attachments);
-        }
-        Map<String, String> attachMap = attachmentsCodec.decode(attachments);
+            FrameType frameType = FrameType.find(frameTypeCode);
+            if (frameType == null) {
+                // 向前兼容：帧头自带长度，跳过整帧即可保持帧边界，连接继续服务后续请求。
+                // 未知帧类型不视为协议污染——滚动升级期间新旧版本会互相发送对方未定义的帧。
+                in.skipBytes(payloadLength);
+                if (unknownFrameTypeListener != null) {
+                    unknownFrameTypeListener.onUnknownFrameType(frameTypeCode & 0xFF, bodyLength, attachLength);
+                }
+                continue;
+            }
 
-        return new Frame()
-                .setVersion(version)
-                .setFrameType(frameType)
-                .setSerializeType(serializeType)
-                .setCompressType(compressType)
-                .setConsistencyLevel(consistencyLevel)
-                .setStreamId(streamId)
-                .setRequestId(requestId)
-                .setSequence(sequence)
-                .setBody(body)
-                .setAttachments(attachMap);
+            SerializeType serializeType = SerializeType.of(serializeTypeCode);
+            CompressType compressType = CompressType.of(compressTypeCode);
+            if (compressType == CompressType.SNAPPY) {
+                throw new FrameProtocolException("unsupported RACE compressType: SNAPPY, reserved but not implemented");
+            }
+            ConsistencyLevel consistencyLevel = ConsistencyLevel.of(consistencyLevelCode);
+
+            byte[] body = new byte[bodyLength];
+            if (bodyLength > 0) {
+                in.readBytes(body);
+            }
+            if (compressType == CompressType.GZIP) {
+                body = FrameCompression.gunzip(body, ProtocolConstants.MAX_BODY_LENGTH);
+            }
+            byte[] attachments = new byte[attachLength];
+            if (attachLength > 0) {
+                in.readBytes(attachments);
+            }
+            Map<String, String> attachMap = attachmentsCodec.decode(attachments);
+
+            return new Frame()
+                    .setVersion(version)
+                    .setFrameType(frameType)
+                    .setSerializeType(serializeType)
+                    .setCompressType(compressType)
+                    .setConsistencyLevel(consistencyLevel)
+                    .setStreamId(streamId)
+                    .setRequestId(requestId)
+                    .setSequence(sequence)
+                    .setBody(body)
+                    .setAttachments(attachMap);
+        }
     }
 }

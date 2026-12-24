@@ -73,12 +73,18 @@ public class FrameLimitsTest {
                 }
                 header.setInt(offset, 0);
             }
-            for (int offset : new int[]{0, 4, 5, 6, 7, 8}) {
+            // 偏移 5 是 frameType：未知类型按向前兼容跳过整帧，不当协议污染；
+            // 其余头部字段非法仍必须立即断连。
+            for (int offset : new int[]{0, 4, 6, 7, 8}) {
                 int original = header.getByte(offset);
                 header.setByte(offset, 127).readerIndex(0);
                 assertThrows(FrameProtocolException.class, () -> codec.decode(header));
                 header.setByte(offset, original);
             }
+            header.setByte(5, 127).readerIndex(0);
+            assertNull("unknown frameType is skipped, not rejected", codec.decode(header));
+            assertEquals("unknown frame consumed whole frame", 0, header.readableBytes());
+            header.setByte(5, FrameType.REQUEST.code());
         } finally {
             header.release();
         }

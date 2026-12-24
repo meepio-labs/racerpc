@@ -375,6 +375,11 @@ class Client {
                  f.frameType === FRAME_STREAM_CLOSE ||
                  f.frameType === FRAME_STREAM_RST) {
         this._deliverStream(f);
+      } else {
+        // 未知帧类型：新版本服务端可能引入新帧，decode 已按长度切好帧，跳过并告警即可。
+        this._log('warn', 'ignoring unsupported RACE frame type', {
+          frameType: f.frameType, requestId: f.requestId,
+        });
       }
     }
   }

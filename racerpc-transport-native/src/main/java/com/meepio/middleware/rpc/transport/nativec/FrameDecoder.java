@@ -4,6 +4,7 @@ import com.meepio.middleware.rpc.protocol.DefaultFrameCodec;
 import com.meepio.middleware.rpc.protocol.Frame;
 import com.meepio.middleware.rpc.protocol.FrameCodec;
 import com.meepio.middleware.rpc.protocol.FrameProtocolException;
+import com.meepio.middleware.rpc.protocol.UnknownFrameTypeListener;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
@@ -18,6 +19,14 @@ import java.util.List;
 public class FrameDecoder extends ByteToMessageDecoder {
 
     private static final Logger log = LoggerFactory.getLogger(FrameDecoder.class);
+
+    /**
+     * 未知帧类型的统一处理：跳过并告警，连接继续可用。
+     * 只在滚动升级、对端版本更新时触发，正常流量不会走到这里。
+     */
+    public static final UnknownFrameTypeListener UNKNOWN_FRAME_WARN = (code, bodyLength, attachLength) ->
+            log.warn("ignoring unknown RACE frame type {} (bodyLength={}, attachLength={})",
+                    code, bodyLength, attachLength);
 
     private final FrameCodec codec;
     private boolean failed;

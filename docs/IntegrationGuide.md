@@ -1109,6 +1109,8 @@ magic(4B,0x52414345) | version(1B) | frameType(1B) | serializeType(1B)
 
 帧类型：REQUEST(1) / RESPONSE(2) / STREAM_OPEN(3) / STREAM_DATA(4) / STREAM_CLOSE(5) / STREAM_RST(6) / HEARTBEAT(7,8) / CONTROL(9)。
 
+未知帧类型按头部长度跳过并记录 warn，连接继续服务后续请求，用于新旧版本混跑的滚动升级窗口。魔数、版本、长度越界和未知压缩仍按协议错误关闭连接。新增帧类型、附件、序列化或压缩的发布顺序见 [协议演进与兼容](协议演进与兼容.md)。
+
 序列化：PROTOBUF(1) / HESSIAN2(2,默认) / JSON(3)。
 
 压缩：NONE(0) / GZIP(1) / SNAPPY(2，保留未实现)。`compressType` 只描述 body 的线路编码，attachments 始终按明文格式读取。GZIP 解压后的 body 上限仍为 10 MiB；非法 gzip、未知压缩值和 SNAPPY 都按协议错误关闭连接。发送端在正文过小、压缩后不变小或压缩结果越界时回退 NONE，并同步写回帧头。

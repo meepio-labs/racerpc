@@ -731,8 +731,14 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 					s.deliverBidiData(cs, f)
 				case f.FrameType == frame.FrameStreamClose:
 					s.closeBidiRecv(cs, f)
-				default:
+				case f.FrameType == frame.FrameRequest:
 					s.dispatchUnary(conn, cs, f)
+				default:
+					// 未知帧类型（新版本客户端引入）或方向不对的帧：帧已按长度切好，
+					// 跳过并告警即可，不能因为一条不认识的帧关掉整条多路复用连接。
+					s.log().Warn("ignoring unsupported RACE frame type",
+						"addr", conn.RemoteAddr(), "frameType", byte(f.FrameType),
+						"requestId", f.RequestID, "bodyLength", len(f.Body))
 				}
 			}
 		}

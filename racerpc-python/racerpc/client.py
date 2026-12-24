@@ -657,6 +657,10 @@ class Client:
             return
         if ft in (frame.FRAME_STREAM_DATA, frame.FRAME_STREAM_CLOSE, frame.FRAME_STREAM_RST):
             self._deliver_stream(f, sock)
+            return
+        # 未知帧类型：新版本服务端可能引入新帧，decode 已按长度切好帧，跳过并告警即可。
+        self._log("warn", "ignoring unsupported RACE frame type",
+                  frameType=ft, requestId=f.request_id)
 
     def _deliver_stream(self, f, sock):
         with self._streams_lock:
