@@ -1,0 +1,26 @@
+README.md
+  h_3407f4a8b1f0e2 43,68
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 677,679,704-713
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 164
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 21-22,103-106,179-187,308,367,377-396
+racerpc-node/cluster/cluster.js
+  h_3407f4a8b1f0e2 22
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 74-75,124-125,332-343,567-569,842-845,885-888,892-906
+racerpc-node/test/bidi_backpressure.test.js
+  h_3407f4a8b1f0e2 1-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1e1cb27cd5aaab1ade47003afb0b88980688274b",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
