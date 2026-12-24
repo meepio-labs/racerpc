@@ -12,6 +12,8 @@ import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.transport.TransportServer;
 
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Provider 端流式推送器。业务方法收到此对象后，调用 send 推送数据分片，
@@ -22,7 +24,8 @@ public class StreamSender {
     private final Frame request;
     private final Consumer<Frame> sendBackHook;
     private final com.meepio.middleware.rpc.serialize.Serializer serializer;
-    private int sequence = 0;
+    private final AtomicInteger sequence = new AtomicInteger();
+    private final AtomicBoolean terminal = new AtomicBoolean();
 
     public StreamSender(TransportServer server, Consumer<Frame> sendBackHook, int streamId,
                         SerializeType serializeType, ConsistencyLevel cl,
@@ -44,31 +47,50 @@ public class StreamSender {
         this.serializer = serializer;
     }
 
-    public void send(Object data) {
+    public synchronized void send(Object data) {
+        if (terminal.get()) {
+            throw new RpcException(RpcErrorCode.BAD_REQUEST, "stream already closed");
+        }
         byte[] body = serializer.serialize(data);
         ProtocolConstants.checkBodyLength(body.length);
         Frame frame = request.response(FrameType.STREAM_DATA)
-                .setSequence(++sequence)
+                .setSequence(sequence.incrementAndGet())
                 .setBody(body);
         if (sendBackHook != null) {
             sendBackHook.accept(frame);
         }
     }
 
-    public void close() {
+    public synchronized void close() {
+        if (!terminal.compareAndSet(false, true)) {
+            return;
+        }
         Frame frame = request.response(FrameType.STREAM_CLOSE);
         if (sendBackHook != null) {
             sendBackHook.accept(frame);
         }
     }
 
-    public void error(Throwable cause) {
+    public synchronized void error(Throwable cause) {
+        if (!terminal.compareAndSet(false, true)) {
+            return;
+        }
         if (sendBackHook != null) {
             RpcErrorCode code = cause instanceof RpcException ? ((RpcException) cause).getCode() : RpcErrorCode.UNKNOWN;
             if (cause instanceof FrameProtocolException) code = RpcErrorCode.SERIALIZE;
             String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
             sendBackHook.accept(resetFrame(request, code, message));
         }
+    }
+
+    /** Provider 已从对端收到 RST 或连接已断开，不再尝试写终止帧。 */
+    synchronized void abort() {
+        terminal.set(true);
+    }
+
+    /** 当前流是否已发送 CLOSE/RST，或已被对端终止。 */
+    public boolean isClosed() {
+        return terminal.get();
     }
 
     static Frame resetFrame(Frame request, RpcErrorCode code, String message) {

@@ -39,7 +39,7 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | --- | --- |
 | 帧格式与边界 | RACE v1 采用大端编码和 34 字节定长头。头内含魔数 `RACE`、版本、帧类型、序列化与压缩标识、一致性标识、保留位、`streamId`、`requestId`、序号及正文和附件长度。四端编解码器限制单帧正文 **10 MiB**、附件 **64 KiB**，并拒绝非 1 的版本号与非 0 的压缩标识。合法半包等待后续字节，非法长度、版本、压缩或魔数触发协议错误。 |
 | 序列化选择 | Java Consumer 默认 `HESSIAN2`，可以通过 `rpc.serialize.type` 选择 `PROTOBUF` 或 `JSON`。Java Provider 按每一帧的 `serializeType` 解码，默认接收三种格式，可用 `rpc.serialize.allowed-types` 限定。四语言互通采用 `PROTOBUF`，双方使用同一份业务 `.proto`，Java 端在 `TypeRegistry` 登记消息类型。Go、Python、Node.js 服务端只实现 `PROTOBUF`，收到其他格式在解析正文前直接回 `SERIALIZE`。 |
-| 调用形态 | 四端均提供一问一答（unary）。Java 提供 `exportStream` 和 `invokeStream` 支持服务端流。Go、Node.js 和 Python 还提供双向流 API，调用方可以连续发送消息并单独关闭发送方向。RACE 用 `streamId` 关联同一条连接上的流，使用 OPEN、DATA、CLOSE、RST 帧表达流的生命周期。 |
+| 调用形态 | 四端均提供一问一答（unary）。Java 用 `exportStream`、`invokeStream` 支持服务端流，用 `exportBidiStream`、`invokeBidiStream` 支持 client-streaming 和双向流；Go、Node.js、Python 也已提供对应的流式 API。RACE 用 `streamId` 关联同一条连接上的流，使用 OPEN、DATA、CLOSE、RST 帧表达生命周期。Java bidi 当前只支持 native RACE，默认最多并发运行 256 个隔离的 handler 线程。 |
 | 长连接与心跳 | 四端原生客户端默认在读空闲 **30 秒**后发 PING，等待同一连接上匹配的 PONG，默认 **5 秒**超时。服务端在传输层应答。Java 可通过 `rpc.transport.heartbeat-interval-millis` 和 `rpc.transport.heartbeat-timeout-millis`调整。单独测端口的协议往返，可在 `racerpc-go` 中执行 `go run ./cmd/raceping 127.0.0.1:18888`。这个探针覆盖 TCP 和 RACE 心跳处理。 |
 | 传输加密 | 四端 native 传输均支持 TLS 与双向认证。Java 使用 `rpc.transport.tls.*` 和 PEM 文件，Go 使用 `client.Config.TLSConfig` 与 `Server.SetTLSConfig`，Python 使用 `racerpc.tls.TlsConfig`，Node.js 向 `Server` 或 `Client` 传入 `tls` 选项。Java Provider 的 gRPC、grpc-standard 与 Thrift 监听端口复用同一份 `rpc.transport.tls.*`，开启后所有监听端口一律要求 TLS。客户端自动重连复用同一 TLS 配置。 |
 

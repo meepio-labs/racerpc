@@ -32,6 +32,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -145,6 +149,15 @@ public class RpcServer {
     /** serviceKey -> StreamService（流式服务） */
     private final Map<String, StreamService<?, ?>> streamServiceMap = new HashMap<String, StreamService<?, ?>>();
 
+    /** serviceKey#methodName -> BidiStreamService */
+    private final Map<String, BidiStreamService<?, ?>> bidiServiceMap =
+            new java.util.concurrent.ConcurrentHashMap<String, BidiStreamService<?, ?>>();
+    private final Map<BidiStreamKey, BidiSession> bidiSessions =
+            new java.util.concurrent.ConcurrentHashMap<BidiStreamKey, BidiSession>();
+    public static final int DEFAULT_MAX_BIDI_STREAMS = 256;
+    private volatile int maxBidiStreams = DEFAULT_MAX_BIDI_STREAMS;
+    private final ThreadPoolExecutor bidiExecutor;
+
     public RpcServer(TransportServer transportServer, SerializerFactory serializerFactory,
                      ContextMapper contextMapper) {
         this(transportServer, serializerFactory, contextMapper, EnumSet.allOf(SerializeType.class));
@@ -166,12 +179,20 @@ public class RpcServer {
                     thread.setDaemon(true);
                     return thread;
                 });
+        AtomicInteger bidiIndex = new AtomicInteger();
+        bidiExecutor = new ThreadPoolExecutor(0, maxBidiStreams, 60L, TimeUnit.SECONDS,
+                new SynchronousQueue<Runnable>(), task -> {
+                    Thread thread = new Thread(task, "rpc-server-bidi-" + bidiIndex.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                });
         if (allowedSerializeTypes == null || allowedSerializeTypes.isEmpty()) {
             throw new IllegalArgumentException("rpc.serialize.allowed-types must contain at least one serialization type");
         }
         this.allowedSerializeTypes = EnumSet.copyOf(allowedSerializeTypes);
         this.transportServer = transportServer;
         transportServer.onConnectionChange(this::connectionChange);
+        transportServer.onConnectionClosed(this::handleConnectionClosed);
         this.serializerFactory = serializerFactory;
         this.contextMapper = contextMapper;
     }
@@ -197,6 +218,24 @@ public class RpcServer {
     public synchronized void exportStream(String serviceKey, StreamService<?, ?> service) {
         streamServiceMap.put(serviceKey, service);
         log.info("exported stream service: {}", serviceKey);
+    }
+
+    /** 暴露双向流或 client-streaming 服务。路由粒度为服务键 + 方法名。 */
+    public synchronized void exportBidiStream(String serviceKey, String methodName,
+                                               BidiStreamService<?, ?> service) {
+        if (serviceKey == null || serviceKey.trim().isEmpty()
+                || methodName == null || methodName.trim().isEmpty()
+                || methodName.contains("#") || service == null) {
+            throw new IllegalArgumentException("bidi export requires a service key, method name and service");
+        }
+        bidiServiceMap.put(serviceKey + "#" + methodName, service);
+        Map<String, MethodLoad> loads = new HashMap<>(
+                exportedLoad.getOrDefault(serviceKey, java.util.Collections.emptyMap()));
+        loads.computeIfAbsent(methodName, name -> new MethodLoad(serviceKey, name));
+        Map<String, Map<String, MethodLoad>> routes = new HashMap<>(exportedLoad);
+        routes.put(serviceKey, loads);
+        exportedLoad = routes;
+        log.info("exported bidi stream service: {}#{}", serviceKey, methodName);
     }
 
     /** 入站帧处理器：提交业务线程池执行 handleFrame。供过滤器放行时回调。 */
@@ -244,8 +283,23 @@ public class RpcServer {
     }
 
     private void submit(Frame frame) {
-        if (frame.getFrameType() != FrameType.REQUEST && frame.getFrameType() != FrameType.STREAM_OPEN) {
+        FrameType frameType = frame.getFrameType();
+        if (frameType == FrameType.STREAM_DATA || frameType == FrameType.STREAM_CLOSE
+                || frameType == FrameType.STREAM_RST) {
+            handleBidiFrame(frame);
             return;
+        }
+        if (frameType != FrameType.REQUEST && frameType != FrameType.STREAM_OPEN) {
+            return;
+        }
+        if (frameType == FrameType.STREAM_OPEN) {
+            String service = frame.getAttachment(ProtocolConstants.ATTACH_SERVICE_KEY);
+            String methodName = frame.getAttachment(ProtocolConstants.ATTACH_METHOD_NAME);
+            BidiStreamService<?, ?> bidiService = lookupBidi(service, methodName);
+            if (bidiService != null) {
+                submitBidiOpen(frame, service, methodName, bidiService);
+                return;
+            }
         }
         long arrived = System.nanoTime();
         MethodLoad method = null;
@@ -339,6 +393,203 @@ public class RpcServer {
         } catch (java.util.concurrent.RejectedExecutionException e) {
             releaseSlot(method, frame.getInboundConnection());
             reject(frame, method, RpcErrorCode.LIMIT, arrived);
+        }
+    }
+
+    private BidiStreamService<?, ?> lookupBidi(String serviceKey, String methodName) {
+        if (serviceKey == null || methodName == null) {
+            return null;
+        }
+        return bidiServiceMap.get(serviceKey + "#" + methodName);
+    }
+
+    /**
+     * 建立 bidi 会话后立即把长阻塞 handler 交给隔离线程池。会话先于 handler 启动注册，
+     * 因此紧随 STREAM_OPEN 到达的 STREAM_DATA 不会丢。
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void submitBidiOpen(Frame frame, String serviceKey, String methodName,
+                                BidiStreamService service) {
+        long arrived = System.nanoTime();
+        MethodLoad method = methodLoad(serviceKey, methodName);
+        if (frame.getInboundConnection() == null || !"native".equals(frame.getInboundProtocol())) {
+            sendError(frame, method, RpcErrorCode.BAD_REQUEST,
+                    "bidi streaming requires the native RACE transport");
+            return;
+        }
+        if (authenticator != null) {
+            try {
+                authorize(frame, serviceKey, methodName);
+            } catch (RpcException rejected) {
+                sendError(frame, method, rejected.getCode(), rejected.getMessage());
+                return;
+            }
+        }
+        if (!admissions.isEmpty()) {
+            RpcErrorCode global = globalRejection();
+            if (global != null) {
+                reject(frame, method, global, arrived);
+                return;
+            }
+            try {
+                for (UnaryAdmission admission : admissions) {
+                    admission.check(serviceKey, methodName, frame.getInboundProtocol(),
+                            Collections.unmodifiableMap(frame.getAttachments()));
+                }
+            } catch (RpcException rejected) {
+                reject(frame, method, rejected.getCode(), arrived, rejected.getMessage());
+                return;
+            } catch (RuntimeException failed) {
+                log.warn("Bidi admission failed", failed);
+                reject(frame, method, RpcErrorCode.UNKNOWN, arrived, "admission failed");
+                return;
+            }
+        }
+        RpcErrorCode rejection = reserveSlot(method, frame.getInboundConnection());
+        if (rejection != null) {
+            reject(frame, method, rejection, arrived);
+            return;
+        }
+
+        BidiStreamKey key = new BidiStreamKey(frame.getInboundConnection(), frame.getStreamId());
+        boolean handedOff = false;
+        try {
+            com.meepio.middleware.rpc.serialize.Serializer serializer =
+                    serializerFactory.get(frame.getSerializeType());
+            Object prototype = service.newClientMessage();
+            if (prototype == null) {
+                throw new IllegalArgumentException("bidi newClientMessage() returned null");
+            }
+            BidiStreamReceiver receiver = new BidiStreamReceiver(serializer, prototype.getClass());
+            StreamSender sender = new StreamSender(frame, this::write, serializer);
+            BidiSession session = new BidiSession(key, frame.getInboundConnection(), method,
+                    serializer, receiver, sender);
+            if (bidiSessions.putIfAbsent(key, session) != null) {
+                sendError(frame, method, RpcErrorCode.BAD_REQUEST, "duplicate bidi stream id");
+                return;
+            }
+            try {
+                bidiExecutor.execute(() -> runBidiSession(session, service, frame));
+                handedOff = true;
+            } catch (java.util.concurrent.RejectedExecutionException saturated) {
+                bidiSessions.remove(key, session);
+                sendError(frame, method, RpcErrorCode.LIMIT, "provider bidi stream capacity reached");
+            }
+        } catch (RuntimeException failed) {
+            log.warn("cannot open bidi stream {}#{}", serviceKey, methodName, failed);
+            sendError(frame, method, RpcErrorCode.BAD_REQUEST, "cannot open bidi stream");
+        } finally {
+            if (!handedOff) {
+                releaseSlot(method, frame.getInboundConnection());
+            }
+        }
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void runBidiSession(BidiSession session, BidiStreamService service, Frame openFrame) {
+        try {
+            if (session.finished.get()) {
+                return;
+            }
+            InvocationContext.current(contextMapper.fromAttachments(openFrame.getAttachments()));
+            RpcRequest request = session.serializer.deserialize(openFrame.getBody(), RpcRequest.class);
+            if (request == null) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST, "empty bidi request envelope");
+            }
+            if (!session.method.service.equals(request.getServiceKey())
+                    || !session.method.method.equals(request.getMethodName())) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST,
+                        "bidi request route differs from STREAM_OPEN attachment route");
+            }
+            if (!acceptsProtocol(request.getServiceKey(), openFrame)) {
+                throw new RpcException(RpcErrorCode.BAD_REQUEST,
+                        "service is not exposed on " + openFrame.getInboundProtocol());
+            }
+            service.handle(session.receiver, session.sender);
+            if (!session.sender.isClosed()) {
+                session.sender.close();
+            }
+        } catch (Throwable failure) {
+            if (!session.sender.isClosed()) {
+                session.sender.error(failure);
+            }
+            if (failure instanceof RpcException) {
+                log.debug("bidi handler ended with {}, streamId={}",
+                        ((RpcException) failure).getCode(), session.key.streamId);
+            } else {
+                log.warn("bidi handler failed, streamId={}", session.key.streamId, failure);
+            }
+        } finally {
+            InvocationContext.clear();
+            finishBidiSession(session);
+        }
+    }
+
+    private void handleBidiFrame(Frame frame) {
+        Object connection = frame.getInboundConnection();
+        if (connection == null) {
+            return;
+        }
+        BidiSession session = bidiSessions.get(new BidiStreamKey(connection, frame.getStreamId()));
+        if (session == null || session.finished.get()) {
+            return;
+        }
+        switch (frame.getFrameType()) {
+            case STREAM_DATA:
+                if (session.receiver.isInputClosed()) {
+                    terminateBidiSession(session, new RpcException(RpcErrorCode.BAD_REQUEST,
+                            "STREAM_DATA received after client CloseSend"), true);
+                } else if (!session.receiver.offer(frame.getBody())) {
+                    terminateBidiSession(session, new RpcException(RpcErrorCode.LIMIT,
+                            "bidi receive queue full"), true);
+                }
+                break;
+            case STREAM_CLOSE:
+                session.receiver.endInput();
+                break;
+            case STREAM_RST:
+                terminateBidiSession(session, new RpcException(
+                        RpcErrorCode.fromWire(frame.getAttachment("errorCode")),
+                        frame.getAttachment("error") == null
+                                ? "client reset bidi stream" : frame.getAttachment("error")), false);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void terminateBidiSession(BidiSession session, RpcException error, boolean notifyClient) {
+        session.receiver.fail(error);
+        if (notifyClient) {
+            if (!session.sender.isClosed()) {
+                session.sender.error(error);
+            }
+        } else {
+            session.sender.abort();
+        }
+        finishBidiSession(session);
+    }
+
+    private void finishBidiSession(BidiSession session) {
+        if (session.finished.compareAndSet(false, true)) {
+            bidiSessions.remove(session.key, session);
+            releaseSlot(session.method, session.connection);
+        }
+    }
+
+    private void handleConnectionClosed(Object connection) {
+        for (BidiSession session : bidiSessions.values()) {
+            if (session.connection == connection) {
+                terminateBidiSession(session,
+                        new RpcException(RpcErrorCode.NETWORK, "provider connection closed"), false);
+            }
+        }
+    }
+
+    private void failAllBidiSessions(String message) {
+        for (BidiSession session : bidiSessions.values()) {
+            terminateBidiSession(session,
+                    new RpcException(RpcErrorCode.NETWORK, message), false);
         }
     }
 
@@ -626,7 +877,11 @@ public class RpcServer {
     public void shutdownGracefully() {
         markDraining();
         try { transportServer.shutdownGracefully(); }
-        finally { businessExecutor.shutdown(); }
+        finally {
+            failAllBidiSessions("provider shutting down");
+            bidiExecutor.shutdown();
+            businessExecutor.shutdown();
+        }
     }
 
     /** 设置 Provider 端 inflight 并发上限（<=0 不限）。溢出回 LIMIT: server busy。须在 start 前调用。 */
@@ -660,6 +915,16 @@ public class RpcServer {
 
     /** 设置 server 侧 handler 超时（毫秒，<=0 不限）。须在 start 前调用。 */
     public void setHandlerTimeout(long ms) { this.handlerTimeoutMs = ms; }
+
+    /** 设置同时运行的 bidi handler 线程上限。须在 start 前调用。 */
+    public synchronized void setMaxBidiStreams(int max) {
+        if (max <= 0 || transportServer.isActive()) {
+            throw new IllegalArgumentException("max bidi streams must be positive and configured before start");
+        }
+        maxBidiStreams = max;
+        bidiExecutor.setMaximumPoolSize(max);
+    }
+
     /** 标记进入摘流状态，在入队前拒绝新请求 */
     public synchronized void markDraining() { this.draining = true; }
 
@@ -694,6 +959,55 @@ public class RpcServer {
             sb.append(types[i].getName());
         }
         return sb.toString();
+    }
+
+    private static final class BidiStreamKey {
+        final Object connection;
+        final int streamId;
+
+        BidiStreamKey(Object connection, int streamId) {
+            this.connection = connection;
+            this.streamId = streamId;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(connection) * 31 + streamId;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof BidiStreamKey)) {
+                return false;
+            }
+            BidiStreamKey key = (BidiStreamKey) other;
+            return streamId == key.streamId && connection == key.connection;
+        }
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static final class BidiSession {
+        final BidiStreamKey key;
+        final Object connection;
+        final MethodLoad method;
+        final com.meepio.middleware.rpc.serialize.Serializer serializer;
+        final BidiStreamReceiver receiver;
+        final StreamSender sender;
+        final AtomicBoolean finished = new AtomicBoolean();
+
+        BidiSession(BidiStreamKey key, Object connection, MethodLoad method,
+                    com.meepio.middleware.rpc.serialize.Serializer serializer,
+                    BidiStreamReceiver receiver, StreamSender sender) {
+            this.key = key;
+            this.connection = connection;
+            this.method = method;
+            this.serializer = serializer;
+            this.receiver = receiver;
+            this.sender = sender;
+        }
     }
 
     private static class ServiceInvoker {

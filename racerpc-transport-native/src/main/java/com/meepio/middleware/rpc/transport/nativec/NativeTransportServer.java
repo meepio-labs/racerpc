@@ -62,6 +62,13 @@ public class NativeTransportServer implements TransportServer {
         this.connections = observer;
     }
 
+    private volatile Consumer<Object> closedConnections = connection -> { };
+
+    @Override
+    public void onConnectionClosed(Consumer<Object> observer) {
+        this.closedConnections = observer == null ? connection -> { } : observer;
+    }
+
     @Override
     public void bind(int port, Consumer<Frame> onFrame) {
         this.onFrame = onFrame;
@@ -84,6 +91,7 @@ public class NativeTransportServer implements TransportServer {
                         ch.closeFuture().addListener(done -> {
                             activeConnections.decrementAndGet();
                             connections.accept("native", -1);
+                            closedConnections.accept(ch);
                         });
                         if (sslContext != null) {
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc()));

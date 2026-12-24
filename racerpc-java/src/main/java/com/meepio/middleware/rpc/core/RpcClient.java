@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -61,9 +62,10 @@ public class RpcClient {
         final Transport transport;
         final Map<Long, CompletableFuture<Frame>> pending = new ConcurrentHashMap<>();
         final Map<Integer, PendingStream> streams = new ConcurrentHashMap<>();
+        final Map<Integer, BidiStream<?>> bidiStreams = new ConcurrentHashMap<>();
 
         Connection(Transport transport) { this.transport = transport; }
-        int outstanding() { return pending.size() + streams.size(); }
+        int outstanding() { return pending.size() + streams.size() + bidiStreams.size(); }
 
         void disconnected() {
             RpcException error = new RpcException(RpcErrorCode.NETWORK, "connection closed");
@@ -74,6 +76,11 @@ public class RpcClient {
                 if (streams.remove(id, stream)) {
                     stream.cancelTimer();
                     DESERIALIZE_EXECUTOR.execute(() -> stream.handler.onError(error));
+                }
+            });
+            bidiStreams.forEach((id, stream) -> {
+                if (bidiStreams.remove(id, stream)) {
+                    stream.onDisconnected(error);
                 }
             });
         }
@@ -400,8 +407,81 @@ public class RpcClient {
         });
     }
 
+    /**
+     * 发起双向流调用。返回的句柄可以继续发送消息，并独立读取 Provider 响应。
+     *
+     * @param timeoutMillis 整条流的超时时间，0 表示不限
+     * @param responseType Provider 每条 STREAM_DATA 的反序列化类型
+     */
+    public <T> BidiStream<T> invokeBidiStream(InstanceInfo instance, RpcRequest request,
+                                               InvocationContext ctx, long timeoutMillis,
+                                               Class<T> responseType) {
+        if (responseType == null) {
+            throw new IllegalArgumentException("bidi response type is required");
+        }
+        if (!"native".equals(transportFactory.type())) {
+            throw new RpcException(RpcErrorCode.BAD_REQUEST,
+                    "bidi streaming requires the native RACE transport");
+        }
+        if (ctx == null) {
+            ctx = new InvocationContext();
+        }
+        long requestId = nextRequestId();
+        int streamId = (int) requestId;
+        Serializer serializer = serializerFactory.get(defaultSerializeType);
+        byte[] body = serializer.serialize(request);
+        ProtocolConstants.checkBodyLength(body.length);
+
+        Map<String, String> attachments = new java.util.HashMap<String, String>();
+        Map<String, String> contextAttachments = contextMapper.toAttachments(ctx);
+        if (contextAttachments != null) {
+            attachments.putAll(contextAttachments);
+        }
+        attachments.put("timeoutMillis", String.valueOf(timeoutMillis));
+        attachments.put(ProtocolConstants.ATTACH_SERVICE_KEY,
+                request.getServiceKey() == null ? "unknown" : request.getServiceKey());
+        attachments.put(ProtocolConstants.ATTACH_METHOD_NAME,
+                request.getMethodName() == null ? "unknown" : request.getMethodName());
+
+        Frame open = new Frame()
+                .setFrameType(FrameType.STREAM_OPEN)
+                .setSerializeType(defaultSerializeType)
+                .setConsistencyLevel(ctx.getConsistencyLevel())
+                .setStreamId(streamId)
+                .setRequestId(requestId)
+                .setBody(body)
+                .setAttachments(attachments);
+
+        AtomicReference<BidiStream<T>> created = new AtomicReference<BidiStream<T>>();
+        Connection connection = acquire(instance, c -> {
+            final BidiStream<T>[] holder = new BidiStream[1];
+            holder[0] = new BidiStream<T>(c.transport, serializer, responseType, streamId, requestId,
+                    defaultSerializeType, open.getConsistencyLevel(),
+                    stream -> c.bidiStreams.remove(streamId, stream));
+            c.bidiStreams.put(streamId, holder[0]);
+            created.set(holder[0]);
+        });
+        BidiStream<T> stream = created.get();
+        if (stream == null) {
+            throw new RpcException(RpcErrorCode.NETWORK, "failed to register bidi stream");
+        }
+        if (timeoutMillis > 0) {
+            stream.setTimeout(RpcTimers.CLIENT.schedule(() -> stream.fail(
+                    new RpcException(RpcErrorCode.TIMEOUT,
+                            "bidi stream " + streamId + " timeout after " + timeoutMillis + "ms"), true),
+                    timeoutMillis, TimeUnit.MILLISECONDS));
+        }
+        send(connection.transport, open, error -> stream.fail(error, false));
+        return stream;
+    }
+
     private void handleStreamFrame(Connection connection, Frame f) {
         int streamId = f.getStreamId();
+        BidiStream<?> bidi = connection.bidiStreams.get(streamId);
+        if (bidi != null) {
+            bidi.onInboundFrame(f);
+            return;
+        }
         PendingStream stream = connection.streams.get(streamId);
         if (stream == null) return;
 
