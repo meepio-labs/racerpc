@@ -1,0 +1,50 @@
+README.md
+  h_3407f4a8b1f0e2 83,148
+ci/conformance.sh
+  h_3407f4a8b1f0e2 5,9,15-16,60-69,118-125,149,159
+ci/nacos-smoke.sh
+  h_3407f4a8b1f0e2 1-138
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 743-757
+docs/NacosAcceptance.md
+  h_3407f4a8b1f0e2 1-143
+racerpc-go/cmd/nacos-smoke/main.go
+  h_3407f4a8b1f0e2 1-206
+racerpc-go/registry/nacos.go
+  h_3407f4a8b1f0e2 10-12,15,17-18,23-27,30-38,44-48,53-60,68,73,78-82,87-93,96,99-100,104,117,119-120,127-128,134,141-142,145-147,153-154,176-180,183,185-197,229-257,264-277,281,285-350
+racerpc-go/registry/nacos_config_test.go
+  h_3407f4a8b1f0e2 1-67
+racerpc-node/cmd/nacos-smoke.js
+  h_3407f4a8b1f0e2 1-161
+racerpc-node/registry/nacos.js
+  h_3407f4a8b1f0e2 27-28,37,59,64-67,73,78,147-152
+racerpc-node/test/nacos_registry.test.js
+  h_3407f4a8b1f0e2 8,139-192
+racerpc-python/cmd/nacos_smoke.py
+  h_3407f4a8b1f0e2 1-172
+racerpc-python/pyproject.toml
+  h_3407f4a8b1f0e2 13-14
+racerpc-python/racerpc/registry/__init__.py
+  h_3407f4a8b1f0e2 19,33-35
+racerpc-python/racerpc/registry/nacos.py
+  h_3407f4a8b1f0e2 1-7,9-11,13,16-80,83,88-90,92-94,105-112,115-116,118-121,124,127-131,133,139-145,147,151-159,163-166,170-173,177,179-208,211-221,223-228,231-233,239-255
+racerpc-python/tests/test_registry.py
+  h_3407f4a8b1f0e2 6-7,9,96-111,116-229
+racerpc-registry-nacos/src/main/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistry.java
+  h_3407f4a8b1f0e2 22,41-43,45-46,51-52,58-62,73-74,76-77,83-91,98-99,109-115,136,149,159-160,173,185,218-247
+racerpc-registry-nacos/src/test/java/com/meepio/middleware/rpc/registry/nacos/NacosCrossLanguageIT.java
+  h_3407f4a8b1f0e2 1-512
+racerpc-registry-nacos/src/test/java/com/meepio/middleware/rpc/registry/nacos/NacosRegistryTest.java
+  h_3407f4a8b1f0e2 1-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "872d3cd3166ec9e7a87596e95d881f748ceee394",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
