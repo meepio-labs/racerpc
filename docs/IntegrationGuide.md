@@ -658,6 +658,22 @@ srv := server.New("127.0.0.1:18888")
 srv.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
 
+### 客户端写超时（Go）
+
+Go Consumer 对每一帧写默认启用 10 秒超时，`Client.SetWriteTimeout` 或 `Config.WriteTimeout` 可以调整。`Config` 为零值时用默认 10 秒，传负值关闭；setter 传 `<=0` 直接关闭。
+
+服务端停读时 `conn.Write` 会一直阻塞。改动前 unary 调用与流式 `Send` 都在客户端全局互斥锁内写，一条卡住的连接会连带阻塞请求 ID 分配、日志和其他写。现在出站帧写使用独立的写锁，并在写期间设置 `SetWriteDeadline`：
+
+- 写超时或写失败立即关闭这条连接，读循环发现断链后按既有策略重连，半帧不会留在对端接收缓冲里。
+- unary 调用返回 `NETWORK`，流式 `Send` 返回底层写错误，调用线程不会被永久挂住。
+- 心跳 PING 仍由 `HeartbeatTimeout` 约束写入，不受 `WriteTimeout` 影响。
+- 编码失败（例如正文超限）不会动 socket，连接继续可用。
+
+```go
+cli, err := client.DialWithConfig(addr, client.Config{WriteTimeout: 10 * time.Second})
+cli.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
+```
+
 ### 服务端写超时（Python）
 
 Python Provider 默认给每一帧写操作 10 秒写超时，`set_write_timeout(seconds)` 可以调整，传入 `<=0` 关闭。超时在连接准入时通过 `socket.settimeout` 应用到该连接，修改只对之后建立的连接生效。

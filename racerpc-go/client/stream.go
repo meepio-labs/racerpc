@@ -74,16 +74,13 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 		Body:             body,
 		Attachments:      c.attachments(ctx, serviceKey, methodName),
 	}
-	c.mu.Lock()
 	c.connMu.RLock()
 	conn := c.conn
 	c.connMu.RUnlock()
 	if conn == nil {
-		c.mu.Unlock()
 		return fmt.Errorf("connection unavailable: reconnecting")
 	}
-	err = c.writeFrameTo(conn, req)
-	c.mu.Unlock()
+	err = c.writeFrameBounded(conn, req, c.writeTimeout())
 	if err != nil {
 		return fmt.Errorf("write stream open: %w", err)
 	}
@@ -99,14 +96,14 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 			c.streamMu.Lock()
 			delete(c.streams, streamID)
 			c.streamMu.Unlock()
-			_ = c.writeFrameTo(conn, &frame.Frame{
+			_ = c.writeFrameBounded(conn, &frame.Frame{
 				FrameType:        frame.FrameStreamRst,
 				SerializeType:    frame.SerializeProtobuf,
 				ConsistencyLevel: frame.ConsistencyAP,
 				StreamID:         streamID,
 				RequestID:        id,
 				Attachments:      map[string]string{"error": "client cancelled: stream timeout"},
-			})
+			}, c.writeTimeout())
 			return fmt.Errorf("stream timeout after %dms", timeoutMillis)
 		}
 	}
