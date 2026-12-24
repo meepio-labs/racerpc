@@ -20,7 +20,7 @@
 <a href="#java">Java</a><a href="#go">Go</a><a href="#node">Node.js</a><a href="#python">Python</a>
 <p class="nav-title">可选适配</p><a href="#multiprotocol">多协议示例</a>
 <p class="nav-title">发现与运维</p>
-<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#auth">调用认证与授权</a><a href="#context">调用上下文</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
+<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#auth">调用认证与授权</a><a href="#context">调用上下文</a><a href="#tracing">链路追踪</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
 </nav><a class="manual" href="../IntegrationGuide.md">完整技术手册 ↗</a></div></aside>
 <main id="content" tabindex="-1">
 <section data-page id="overview">
@@ -342,7 +342,11 @@ public class SecurityConfig {
 <pre data-label="OrderConsumer.java"><code>InvocationContext.current().setAuthToken(&quot;orders-token&quot;);
 Order order = orderService.queryOrder(&quot;SO-1001&quot;);</code></pre>
 <h2>确认拒绝行为</h2><p>不带 token 调用 <code>queryOrder</code> 应立即收到 <code>UNAUTHORIZED</code>，没有权限的方法收到 <code>FORBIDDEN</code>，被拒绝的请求不占用并发和 QPS 配额。认证通过的调用里，业务读取到的 <code>InvocationContext.current().getCaller()</code> 是 Provider 认证出的主体名，调用方自报的 <code>caller</code> 会被覆盖。流式调用认证失败只收到 <code>STREAM_RST</code>，不会收到业务数据。标准 gRPC 客户端分别看到 <code>UNAUTHENTICATED</code> 和 <code>PERMISSION_DENIED</code>，Thrift 客户端收到以错误码开头的应用异常。</p>
-<a class="next" href="#consumer-governance">配置消费端熔断与降级 →</a></section>
+<h2>启动时检查认证配置</h2><pre data-label="Provider · application.yml"><code>rpc:
+  security:
+    require-auth: true       # 未配置 Authenticator 时启动失败
+    warn-on-disabled: true   # 默认值，未配置时打启动告警</code></pre><p>默认只告警，便于本地调试和渐进接入。生产环境建议设置 <code>require-auth: true</code>，让漏配认证的实例在启动阶段直接失败。该检查覆盖 native、标准 gRPC 与 Thrift 监听器。</p>
+<a class="next" href="#context">透传调用上下文 →</a></section>
 <section data-page id="context"><div class="crumb">发现与运维 / 链路上下文</div><h1>透传调用上下文</h1>
 <p class="lead">把 traceId、租户和灰度标签随请求带到 Provider，四个 SDK 使用同一组附件 key。</p>
 <h2>调用方写入</h2>
@@ -361,7 +365,20 @@ orderService.queryOrder(&quot;SO-1001&quot;);</code></pre>
         return handleEcho(types, args)
     })</code></pre>
 <h2>确认透传结果</h2><p>从 Go 客户端调用 Java Provider，在 Provider 日志里应看到客户端写入的 trace 和租户。认证开启时 <code>caller</code> 显示 Provider 认证出的主体名。附件编码后上限 64KB，未知 key 可通过 Java 的 <code>getExt()</code> 或 Go、Node.js、Python 的 metadata 读取。</p>
-<a class="next" href="#consumer-governance">配置消费端熔断与降级 →</a></section>
+<a class="next" href="#tracing">接入链路追踪 →</a></section>
+<section data-page id="tracing"><div class="crumb">发现与运维 / 可观测性</div><h1>链路追踪</h1>
+<p class="lead">用 traceId 和 spanId 串起跨服务调用，把 Span 的上报、采样和存储交给现有 APM。</p>
+<h2>选择 TraceProvider</h2><pre data-label="Spring · application.yml"><code>rpc:
+  trace:
+    type: skywalking   # noop（默认）| skywalking</code></pre><p><code>noop</code> 只生成并透传 ID，不产生 Span；<code>skywalking</code> 反射接入 toolkit，agent 不在场时自动降级。接入其他 APM 时注册自定义 <code>TraceProvider</code> Bean 即可覆盖默认实现，未知的 <code>rpc.trace.type</code> 会在启动阶段报错。</p>
+<h2>四端钩子</h2><p>Java 通过 <code>TraceProvider</code> 与 <code>TracingClusterInvoker</code> 装配，Go 使用 <code>client.Config.Tracer</code> 与 <code>server.SetTracer</code>，Python 使用 <code>Client(tracer=)</code> 与 <code>Server(tracer=)</code>，Node.js 使用 <code>new Client(addr, { tracer })</code> 与 <code>server.setTracer</code>。钩子只做两件事，开始时返回 Span，结束时调用 <code>end(err)</code>。实现里不要做阻塞 IO。</p>
+<h2>ID 如何传播</h2><pre data-label="链路"><code>A consumer span(S1) --traceId=T, spanId=S1--> B provider span(S1)
+B 的下游调用          --traceId=T, spanId=S1--> C provider span(S1)</code></pre><p>traceId 为 32 位十六进制，spanId 为 16 位十六进制，两个键走 RACE attachments。调用方优先沿用上下文中已有的值，缺失时生成；Provider 缺失时补生成，并把最终值写进 handler 上下文。handler 内再发起下游调用会继续沿用同一个 spanId。</p>
+<h2>Span 覆盖到哪里</h2><p>Provider Span 从方法路由确定后开始，覆盖 handler 执行区间，handler 异常通过 <code>span.record</code> 记录。认证、限流和背压拒绝在进入 handler 前单独生成 Span，以拒绝原因收尾，并在错误响应写回前关闭，因此调用方收到 <code>UNAUTHORIZED</code> 或 <code>LIMIT</code> 时 Span 已经结束。反序列化失败和未知方法发生在路由之前，不产生 Provider Span。</p>
+<h2>验证</h2><pre><code>mvn -o -q -pl racerpc-java -am test \
+  -Dtest=RpcServerTracingTest -Dsurefire.failIfNoSpecifiedTests=false</code></pre>
+<p class="source"><a href="../链路追踪.md">追踪钩子说明 ↗</a> <a href="#metrics">查看方法指标 →</a></p>
+<a class="next" href="#metrics">观察 P99 与慢方法 →</a></section>
 <section data-page id="consumer-governance"><div class="crumb">发现与运维 / Java Consumer</div><h1>消费端熔断与降级</h1>
 <p class="lead">当订单查询持续超时，让客户端直接返回本地缓存，同时允许同一接口的其他方法继续访问服务端。</p>
 <h2>按方法配置</h2><pre data-label="Consumer · application.yml"><code>rpc:
@@ -399,7 +416,8 @@ RpcFallback cachedOrder(OrderCache cache) {
 )</code></pre>
 <h2>复现隔离验收</h2><pre><code>mvn -pl racerpc-example -am test \
   -Dtest=MethodLoadMetricsTest -Dsurefire.failIfNoSpecifiedTests=false</code></pre><p>隔离用例保持两个导出执行，交错发送 400 个额外导出和 400 个查询，分别检查拒绝响应与查询 P99。用例的本机门槛各为 50 ms。</p>
-<p class="source"><a href="../../monitoring/README.md">指标口径与部署说明 ↗</a> <a href="../../monitoring/racerpc-methods.json">Grafana 面板 ↗</a></p></section>
+<h2>采压测基线</h2><p>在目标机型上跑四端压测，输出 QPS、p50、p99 与错误数，产物落在 <code>build/benchmark/&lt;时间&gt;/</code>。</p><pre><code>bash ci/benchmark-baseline.sh --langs all</code></pre>
+<p class="source"><a href="../../monitoring/README.md">指标口径与部署说明 ↗</a> <a href="../../monitoring/racerpc-methods.json">Grafana 面板 ↗</a> <a href="../性能基线.md">压测口径与阈值换算 ↗</a></p></section>
 <section data-page id="errors"><div class="crumb">发现与运维 / 故障排查</div><h1>常见错误</h1>
 <p class="lead">从客户端看到的错误码入手，对照同一时间、同一实例和方法的日志与指标。</p>
 <h2>LIMIT · 请求被限流</h2><p>先看 <code>rpc_server_overload_rejections_total</code> 是否增长。将 <code>rpc_server_method_inflight</code> 与方法配额对照，再将 <code>rpc_server_inflight</code> 与实例全局上限对照。拒绝计数合并了方法上限、全局上限和执行器拒绝，单靠这个计数无法确定原因。使用令牌桶时另看 <code>rpc_governance_ratelimit_total{result="limit"}</code>。</p>
