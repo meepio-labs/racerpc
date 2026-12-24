@@ -84,7 +84,7 @@ setup_python() {
     python3 -m venv racerpc-python/.venv
   fi
   racerpc-python/.venv/bin/python -m pip install -q --upgrade pip >/dev/null 2>&1 || true
-  racerpc-python/.venv/bin/python -m pip install -q protobuf pytest prometheus_client >/dev/null
+  racerpc-python/.venv/bin/python -m pip install -q protobuf pytest prometheus_client kazoo >/dev/null
   racerpc-python/.venv/bin/python -c 'import google.protobuf' || fail "protobuf import failed"
   log "  -> racerpc-python/.venv ready"
 }
@@ -113,7 +113,7 @@ run_node_unit() {
 }
 
 run_python_unit() {
-  log "pytest (racerpc-python)"
+  log "pytest (racerpc-python) [zookeeper=${RACERPC_ZK_ADDR:-skipped}]"
   ( cd racerpc-python && .venv/bin/python -m pytest -q tests/ )
 }
 
