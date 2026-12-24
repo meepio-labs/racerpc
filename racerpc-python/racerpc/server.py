@@ -28,6 +28,28 @@ def _serialize_type_name(code):
     return _SERIALIZE_TYPE_NAMES.get(code, f"UNKNOWN({code})")
 
 
+def _reset_code(err):
+    """从业务错误里还原线路错误码。
+
+    框架内部拒绝路径沿用 "CODE: message" 文案，这里提取前缀作为 errorCode，
+    error 仍保留完整文案，兼容只读取 error 的旧客户端。
+    """
+    if err is None:
+        return "UNKNOWN", "stream failed"
+    message = str(err) or "stream failed"
+    idx = message.find(": ")
+    if 0 < idx <= 32:
+        code = message[:idx]
+        if ("A" <= code[0] <= "Z" and
+                all("A" <= ch <= "Z" or "0" <= ch <= "9" or ch == "_" for ch in code)):
+            return code, message
+    if isinstance(err, frame.FrameTooLargeError):
+        return "SERIALIZE", message
+    if isinstance(err, TimeoutError):
+        return "TIMEOUT", message
+    return "UNKNOWN", message
+
+
 def _local_advertise_host():
     """取本机第一个非回环 IPv4 地址，取不到时回落到 127.0.0.1。"""
     try:
@@ -123,16 +145,17 @@ class StreamSender:
     def error(self, err):
         if self._cancelled.is_set():
             return
-        msg = str(err)
+        code, msg = _reset_code(err)
         f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=self._consistency,
                         stream_id=self._stream_id, request_id=self._request_id,
-                        attachments={"error": msg})
+                        attachments=frame.reset_attachments(code, msg))
         try:
             with self._lock:
                 self._conn.sendall(self._encode(f))
-        except OSError:
+        except (OSError, frame.FrameTooLargeError, frame.UnsupportedHeaderError):
+            # 终止帧已尽可能构造；连接已断时没有更可靠的回传手段。
             pass
 
     def cancel(self):

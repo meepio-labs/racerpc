@@ -97,6 +97,44 @@ func Heartbeat(kind FrameType, requestID int64) *Frame {
 	return &Frame{FrameType: kind, RequestID: requestID, SerializeType: SerializeProtobuf, ConsistencyLevel: ConsistencyAP}
 }
 
+// RstMessageTooLong 是 STREAM_RST 附件超限时替换后的固定错误串，与 Java 侧一致。
+const RstMessageTooLong = "error message exceeds RACE attachment limit"
+
+// ResetAttachments 构造 STREAM_RST 的附件（errorCode + error）。
+//
+// RST 是流终止的唯一信号：附件编码失败会让客户端一直等流结束。业务异常消息不可控，
+// 因此超限时替换为固定短串，保证这里返回的附件一定能编码发出。
+func ResetAttachments(code, message string) map[string]string {
+	attachments := map[string]string{
+		"errorCode": normalizeResetCode(code),
+		"error":     message,
+	}
+	if len(EncodeAttachments(attachments)) <= MaxAttachLength {
+		return attachments
+	}
+	attachments["error"] = RstMessageTooLong
+	if len(EncodeAttachments(attachments)) > MaxAttachLength {
+		// errorCode 也异常超长时退回 UNKNOWN，优先保证 RST 可传输。
+		attachments["errorCode"] = "UNKNOWN"
+	}
+	return attachments
+}
+
+// normalizeResetCode 只接受协议内的错误码形状（大写字母、数字、下划线）。
+// 非契约值统一归为 UNKNOWN，避免异常输入把附件撑大或污染客户端错误分类。
+func normalizeResetCode(code string) string {
+	if code == "" || len(code) > 32 || code[0] < 'A' || code[0] > 'Z' {
+		return "UNKNOWN"
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return "UNKNOWN"
+		}
+	}
+	return code
+}
+
 // Encode 把 Frame 编码为字节切片（含 34B 头 + body + attachments）。
 // 不支持的版本或压缩类型会返回 *ErrUnsupportedHeader，避免写出接收端必然拒绝的帧。
 func Encode(f *Frame) ([]byte, error) {

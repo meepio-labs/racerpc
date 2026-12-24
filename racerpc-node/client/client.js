@@ -47,6 +47,13 @@ class RpcError extends Error {
   }
 }
 
+// 流结束或连接断开时唤醒阻塞在 drain() 的生产者，避免 handler/调用方永久挂起。
+function _settleDrains(st, err) {
+  if (!st || !st.drainWaiters) return;
+  for (const waiter of Array.from(st.drainWaiters)) waiter.settle(err);
+  st.drainWaiters.clear();
+}
+
 class Client {
   constructor(addr, opts) {
     opts = opts || {};
@@ -346,6 +353,7 @@ class Client {
       try { msg = st.newMsg().$type.decode(f.body); } catch (e) {
         st.ended = true;
         st.error = new Error('unmarshal stream data: ' + String(e && e.message || e));
+        _settleDrains(st, st.error);
         while (st.waiters.length) st.waiters.shift()(null, st.error);
         return;
       }
@@ -353,10 +361,12 @@ class Client {
       else st.queue.push(msg);
     } else if (f.frameType === FRAME_STREAM_CLOSE) {
       st.ended = true;
+      _settleDrains(st, new Error('stream closed while draining'));
       while (st.waiters.length) st.waiters.shift()(null, null);
     } else if (f.frameType === FRAME_STREAM_RST) {
       const err = new Error((f.attachments && f.attachments.error) || 'stream reset');
       st.ended = true;
+      _settleDrains(st, err);
       // RST 可能先于 recv() 到达：保留错误，后续 recv() 直接拒绝而不是当成正常 EOF。
       st.error = err;
       while (st.waiters.length) st.waiters.shift()(null, err);
@@ -374,6 +384,7 @@ class Client {
       if (st.ended) continue;
       st.error = new Error(reason);
       st.ended = true;
+      _settleDrains(st, st.error);
       while (st.waiters.length) st.waiters.shift()(null, st.error);
     }
     this._streams.clear();
@@ -423,11 +434,15 @@ class BidiStream {
     this._streamId = streamId;
     this._reqId = reqId;
     this._st = st;
+    if (!this._st.drainWaiters) this._st.drainWaiters = new Set();
     this._sendClosed = false;
   }
 
   send(msg) {
     if (this._sendClosed) throw new Error('send side closed');
+    if (this._st.ended) {
+      throw this._st.error || new Error('stream ended');
+    }
     const sock = this._sock;
     if (!sock || sock.destroyed) throw new Error('connection unavailable: reconnecting');
     const body = msg.$type.encode(msg).finish();
@@ -435,7 +450,51 @@ class BidiStream {
       frameType: FRAME_STREAM_DATA, streamId: this._streamId,
       requestId: this._reqId, body: Buffer.from(body),
     });
-    sock.write(this._client._encode(f));
+    return sock.write(this._client._encode(f));
+  }
+
+  /** send 的背压友好版本：写缓冲满时等 drain，避免生产者无界堆积。 */
+  async sendAsync(msg) {
+    if (this.send(msg)) return;
+    await this.drain();
+  }
+
+  /** 等待 socket 写缓冲降到低水位；连接关闭或出错时 reject。 */
+  drain() {
+    const sock = this._sock;
+    if (this._sendClosed) {
+      return Promise.reject(new Error('stream closed'));
+    }
+    if (this._st.ended) {
+      return Promise.reject(this._st.error || new Error('stream ended while draining'));
+    }
+    if (!sock || sock.destroyed) {
+      return Promise.reject(new Error('connection unavailable: reconnecting'));
+    }
+    if (!sock.writableNeedDrain && sock.writableLength === 0) return Promise.resolve();
+    const st = this._st;
+    return new Promise((resolve, reject) => {
+      let cleanup = () => {};
+      const waiter = {
+        settle: (err) => {
+          cleanup();
+          if (err) reject(err); else resolve();
+        },
+      };
+      cleanup = () => {
+        sock.off('drain', onDrain);
+        sock.off('close', onClose);
+        sock.off('error', onError);
+        st.drainWaiters.delete(waiter);
+      };
+      const onDrain = () => waiter.settle(null);
+      const onClose = () => waiter.settle(new Error('connection closed while draining'));
+      const onError = (e) => waiter.settle(e);
+      st.drainWaiters.add(waiter);
+      sock.once('drain', onDrain);
+      sock.once('close', onClose);
+      sock.once('error', onError);
+    });
   }
 
   closeSend() {
@@ -460,6 +519,8 @@ class BidiStream {
   }
 
   close() {
+    this._sendClosed = true;
+    _settleDrains(this._st, new Error('stream closed'));
     this._client._streams.delete(this._streamId);
     const sock = this._sock;
     if (!sock || sock.destroyed) return;
