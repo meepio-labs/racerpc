@@ -1036,9 +1036,49 @@ rpc:
 
 临时实例附带 TTL check，适配器按 TTL/3 续约。`ttlSeconds` 默认 30，`DeregisterCriticalServiceAfter` 取 `max(60, ttl * 3)` 秒。Consul 服务名用 `racerpc-` 加服务键（配置了 `namespace` 时带命名空间前缀）SHA-256 的前 32 位十六进制，规避 DNS 名称长度限制。订阅按 `pollIntervalMs` 轮询 `/v1/health/service?passing=true`，默认 5000 毫秒，实例列表变化才回调。`extra` 还支持 `connectTimeoutMs`（默认 2000）和 `readTimeoutMs`（默认 3000）。Consul 提供 AP 语义，没有 CP 注册模式，`consistencyLevel` 对它不生效。
 
-### Go / Python / Node 的注册中心范围
+### Go / Python / Node 的 Consul 适配
 
-ZooKeeper 与 Consul 适配目前只覆盖 Java。Go、Python 和 Node.js 的 `StaticRegistry`、`NacosRegistry` 用法保持不变，接入 ZooKeeper 或 Consul 需要按各自语言的 Registry 接口新增适配器。
+Go、Python 和 Node.js 各自提供 `ConsulRegistry`，语义与 Java 适配一致：临时实例附带 TTL check 并按 TTL/3 续约，订阅按 `pollIntervalMs` 轮询健康接口且实例列表变化才回调，查询失败回退最近一次缓存，`close` 时尽力注销。三者只使用语言标准库，不需要额外的第三方依赖。ZooKeeper 适配目前仍只在 Java 提供。
+
+```go
+reg, err := registry.NewConsulRegistry(registry.RegistryConfig{
+    Address:   "127.0.0.1:8500",
+    Namespace: "racerpc-dev",
+    Extra: map[string]string{
+        "token":          os.Getenv("CONSUL_TOKEN"),
+        "ttlSeconds":     "30",
+        "pollIntervalMs": "5000",
+    },
+})
+if err != nil {
+    return err
+}
+defer reg.Close()
+```
+
+```python
+from racerpc.registry import ConsulRegistry, RegistryConfig
+
+registry = ConsulRegistry(RegistryConfig(
+    address="127.0.0.1:8500",
+    namespace="racerpc-dev",
+    extra={"token": token, "ttlSeconds": "30", "pollIntervalMs": "5000"},
+))
+```
+
+```js
+const { ConsulRegistry } = require('racerpc-node');
+
+const registry = new ConsulRegistry({
+  address: '127.0.0.1:8500',
+  namespace: 'racerpc-dev',
+  token: process.env.CONSUL_TOKEN,
+  ttlSeconds: 30,
+  pollIntervalMs: 5000,
+});
+```
+
+三端都支持 `username` + `password` 的 HTTP Basic 鉴权和 `extra.token`（Node 可直接用 `token`）对应的 `X-Consul-Token`。`connectTimeoutMs` 默认 2000、`readTimeoutMs` 默认 3000；Go、Python 通过 `extra` 传入，Node 用同名顶层字段。`ttlSeconds` 默认 30，`DeregisterCriticalServiceAfter` 取 `max(60, ttl * 3)` 秒。Consul 提供 AP 语义，`consistencyLevel` 对它不生效。
 
 在专用测试 Nacos 上运行以下命令，可验证两个 JVM 之间按服务名调用，以及关闭 Provider 后实例列表清空。普通构建使用默认的进程内注册表。已知实例地址也可以直接使用 `RpcClient.invoke`。
 
@@ -1415,7 +1455,7 @@ mvn -o test                      # 全量测试
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
-15. **ZooKeeper / Consul 仅 Java 适配**：`racerpc-registry-zookeeper` 与 `racerpc-registry-consul` 实现的是 Java `Registry` SPI。Go、Python、Node.js 目前只有 Static 与 Nacos，跨语言使用这两种注册中心需要先补对应语言的适配器。
+15. **ZooKeeper 仅 Java 适配**：`racerpc-registry-zookeeper` 实现的是 Java `Registry` SPI。Go、Python、Node.js 已支持 Static、Nacos 和 Consul，跨语言使用 ZooKeeper 需要先补对应语言的适配器。
 
 ---
 

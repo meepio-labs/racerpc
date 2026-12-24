@@ -118,4 +118,9 @@ Object.defineProperty(exported, 'NacosRegistry', {
   get() { return require('./nacos.js').NacosRegistry; },
 });
 
+Object.defineProperty(exported, 'ConsulRegistry', {
+  enumerable: true,
+  get() { return require('./consul.js').ConsulRegistry; },
+});
+
 module.exports = exported;
