@@ -76,7 +76,7 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 		c.mu.Unlock()
 		return fmt.Errorf("connection unavailable: reconnecting")
 	}
-	err = writeFrame(conn, req)
+	err = c.writeFrameTo(conn, req)
 	c.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("write stream open: %w", err)

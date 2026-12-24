@@ -10,6 +10,7 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
   SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON,
+  COMPRESS_NONE, COMPRESS_GZIP, DEFAULT_COMPRESS_MIN_BYTES,
   ShortReadError, MagicMismatchError, UnsupportedHeaderError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
@@ -31,11 +32,25 @@ function _serializeTypeName(code) {
   return SERIALIZE_TYPE_NAMES[code] || ('UNKNOWN(' + code + ')');
 }
 
+function _normalizeCompression(value) {
+  if (value === undefined || value === null || value === 'none' || value === COMPRESS_NONE) {
+    return COMPRESS_NONE;
+  }
+  if (value === 'gzip' || value === COMPRESS_GZIP) return COMPRESS_GZIP;
+  throw new RangeError('unsupported rpc compression: ' + value + ' (supported: none, gzip)');
+}
+
 class Server {
   constructor(opts) {
     opts = opts || {};
     // Native listener TLS options (cert, key, ca, requestCert, rejectUnauthorized).
     this._tlsOptions = opts.tls || null;
+    // 出站正文压缩。attachments 始终明文；GZIP 只作用于 body。
+    this._compress = _normalizeCompression(opts.compress);
+    this._compressMinBytes = opts.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
+    if (!Number.isInteger(this._compressMinBytes)) {
+      throw new RangeError('invalid compressMinBytes');
+    }
     this._handlers = new Map();          // serviceKey#methodName -> unary handler
     this._streamHandlers = new Map();    // serviceKey#methodName -> server-streaming handler
     this._bidiHandlers = new Map();      // serviceKey#methodName -> {newMsg, handle}
@@ -65,6 +80,10 @@ class Server {
 
   register(serviceKey, methodName, handler) {
     this._handlers.set(serviceKey + '#' + methodName, handler);
+  }
+
+  _encode(frame) {
+    return encode(frame, this._compress, this._compressMinBytes);
   }
 
   // server-streaming: handler(paramTypes, paramBytes, sender) -> Promise
@@ -357,7 +376,7 @@ class Server {
 
   _dispatch(sock, f, bidiStreams) {
     if (f.frameType === FRAME_HEARTBEAT_PING) {
-      sock.write(encode(new Frame({ frameType: FRAME_HEARTBEAT_PONG, requestId: f.requestId })));
+      sock.write(this._encode(new Frame({ frameType: FRAME_HEARTBEAT_PONG, requestId: f.requestId })));
       return;
     }
     if (f.frameType === FRAME_REQUEST) { this._handleUnary(sock, f); return; }
@@ -381,7 +400,7 @@ class Server {
       const body = wire.buildErrorResponse('SERIALIZE',
         'provider does not accept ' + _serializeTypeName(f.serializeType));
       const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
-      try { sock.write(encode(resp)); } catch (_) {}
+      try { sock.write(this._encode(resp)); } catch (_) {}
       metrics.serverRequestDone(svc, mth, result, start);
       metrics.serverRequestEnd();
       return;
@@ -391,7 +410,7 @@ class Server {
       this._log('warn', 'rpc reject: draining', { requestId: String(f.requestId) });
       const body = wire.buildErrorResponse('NETWORK', 'server draining');
       const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
-      try { sock.write(encode(resp)); } catch (_) {}
+      try { sock.write(this._encode(resp)); } catch (_) {}
       metrics.serverRequestDone(svc, mth, result, start);
       metrics.serverRequestEnd();
       return;
@@ -402,7 +421,7 @@ class Server {
         { requestId: String(f.requestId), inflight: this._inflight });
       const body = wire.buildErrorResponse('LIMIT', 'server busy');
       const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
-      try { sock.write(encode(resp)); } catch (_) {}
+      try { sock.write(this._encode(resp)); } catch (_) {}
       metrics.serverRequestDone(svc, mth, result, start);
       metrics.serverRequestEnd();
       return;
@@ -456,7 +475,7 @@ class Server {
       if (acquired) this._releaseInflight();
     }
     const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
-    try { sock.write(encode(resp)); } catch (_) {}
+    try { sock.write(this._encode(resp)); } catch (_) {}
   }
 
   _handleStreamOpen(sock, f, bidiStreams) {
@@ -530,6 +549,7 @@ class Server {
 
   _makeSender(sock, f) {
     let seq = 0;
+    const encodeFrame = (frame) => this._encode(frame);
     return {
       send(msg) {
         seq++;
@@ -538,20 +558,20 @@ class Server {
           frameType: FRAME_STREAM_DATA, streamId: f.streamId,
           requestId: f.requestId, sequence: seq, body: Buffer.from(body),
         });
-        try { sock.write(encode(fr)); } catch (_) {}
+        try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
       close() {
         const fr = new Frame({
           frameType: FRAME_STREAM_CLOSE, streamId: f.streamId, requestId: f.requestId,
         });
-        try { sock.write(encode(fr)); } catch (_) {}
+        try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
       error(msg) {
         const fr = new Frame({
           frameType: FRAME_STREAM_RST, streamId: f.streamId, requestId: f.requestId,
           attachments: { error: String(msg) },
         });
-        try { sock.write(encode(fr)); } catch (_) {}
+        try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
     };
   }
@@ -561,7 +581,7 @@ class Server {
       frameType: FRAME_STREAM_RST, streamId: f.streamId, requestId: f.requestId,
       attachments: { error: msg },
     });
-    try { sock.write(encode(fr)); } catch (_) {}
+    try { sock.write(this._encode(fr)); } catch (_) {}
   }
 }
 

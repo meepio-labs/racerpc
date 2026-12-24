@@ -25,11 +25,13 @@ type StreamHandlerWithContext interface {
 // StreamSender Provider 端流式推送器，与 Java StreamSender 语义一致。
 // Send 推 STREAM_DATA（body=裸 protobuf 字节，sequence 递增），Close 推 STREAM_CLOSE。
 type StreamSender struct {
-	conn        net.Conn
-	streamID    int32
-	requestID   int64
-	consistency frame.ConsistencyLevel
-	sequence    int32
+	conn             net.Conn
+	streamID         int32
+	requestID        int64
+	consistency      frame.ConsistencyLevel
+	sequence         int32
+	compress         frame.CompressType
+	compressMinBytes int
 }
 
 func (s *StreamSender) Send(msg proto.Message) error {
@@ -51,7 +53,7 @@ func (s *StreamSender) Send(msg proto.Message) error {
 		Sequence:         s.sequence,
 		Body:             body,
 	}
-	return writeConn(s.conn, f)
+	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
 }
 
 func (s *StreamSender) Close() error {
@@ -62,7 +64,7 @@ func (s *StreamSender) Close() error {
 		StreamID:         s.streamID,
 		RequestID:        s.requestID,
 	}
-	return writeConn(s.conn, f)
+	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
 }
 
 func (s *StreamSender) Error(err error) error {
@@ -74,12 +76,29 @@ func (s *StreamSender) Error(err error) error {
 		RequestID:        s.requestID,
 		Attachments:      map[string]string{"error": err.Error()},
 	}
-	return writeConn(s.conn, f)
+	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
 }
 
-func writeConn(conn net.Conn, f *frame.Frame) error {
-	_, err := conn.Write(frame.Encode(f))
+func writeConn(conn net.Conn, f *frame.Frame, compress frame.CompressType, minBytes int) error {
+	frame.MaybeCompress(f, compress, minBytes)
+	wire, err := frame.Encode(f)
+	if err != nil {
+		return err
+	}
+	_, err = conn.Write(wire)
 	return err
+}
+
+func (s *Server) newStreamSender(conn net.Conn, f *frame.Frame) *StreamSender {
+	compress, minBytes := s.compressionSettings()
+	return &StreamSender{
+		conn:             conn,
+		streamID:         f.StreamID,
+		requestID:        f.RequestID,
+		consistency:      f.ConsistencyLevel,
+		compress:         compress,
+		compressMinBytes: minBytes,
+	}
 }
 
 // RegisterStream 注册 server-streaming 服务。
@@ -93,8 +112,7 @@ func (s *Server) RegisterStream(serviceKey, methodName string, h StreamHandler) 
 func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 	parsed, err := wire.ParseRequest(f.Body)
 	if err != nil {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(err)
 		return
 	}
@@ -104,25 +122,21 @@ func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 	s.mu.RUnlock()
 	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
 	if code != "" {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{code + ": " + message})
 		return
 	}
 	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{"LIMIT: rate limited for " + parsed.ServiceKey})
 		return
 	}
 	if !ok {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{"BAD_REQUEST: no method " + parsed.MethodName + " on " + parsed.ServiceKey})
 		return
 	}
-	sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-		consistency: f.ConsistencyLevel}
+	sender := s.newStreamSender(conn, f)
 	var err2 error
 	if sh, ok := h.(StreamHandlerWithContext); ok {
 		err2 = sh.HandleWithContext(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal),

@@ -53,6 +53,12 @@ type Config struct {
 	// Metadata 是随每次调用发送的 attachments，例如 authToken、caller、traceId。
 	// serviceKey/methodName 由框架写入，不允许覆盖。
 	Metadata map[string]string
+	// Compress 出站正文压缩算法，支持 frame.CompressNone（默认）与 frame.CompressGzip。
+	Compress frame.CompressType
+	// CompressMinBytes 正文字节数达到该阈值才压缩，<0 用默认 1024，0 表示所有非空 body 都可压缩。
+	// 注意零值就是 0：只写 Config{Compress: frame.CompressGzip} 会压缩全部非空正文，
+	// 想要默认阈值请显式传 frame.DefaultCompressMinBytes 或负数。
+	CompressMinBytes int
 }
 
 // TimeoutError 调用级超时错误，Code() 对齐 Java RpcErrorCode.TIMEOUT。
@@ -106,6 +112,8 @@ type Client struct {
 	reconnectStop    chan struct{}
 	tlsConfig        *tls.Config
 	metadata         map[string]string
+	compress         frame.CompressType
+	compressMinBytes int
 }
 
 // Dial 建立到 addr 的连接并启动读循环（默认超时）。
@@ -115,6 +123,9 @@ func Dial(addr string) (*Client, error) {
 
 // DialWithConfig 按配置建立连接。dialTimeout 控制 TCP 建连；超时返回 NETWORK 错误。
 func DialWithConfig(addr string, cfg Config) (*Client, error) {
+	if err := frame.ValidateCompressType(cfg.Compress); err != nil {
+		return nil, fmt.Errorf("invalid client compression: %w", err)
+	}
 	if cfg.HeartbeatInterval < 0 || cfg.HeartbeatTimeout < 0 {
 		return nil, errors.New("heartbeat durations cannot be negative")
 	}
@@ -168,6 +179,8 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		reconnectStop:     make(chan struct{}),
 		tlsConfig:         tlsConfig,
 		metadata:          copyMetadata(cfg.Metadata),
+		compress:          cfg.Compress,
+		compressMinBytes:  cfg.CompressMinBytes,
 	}
 	logger.Info("rpc connected", "addr", addr)
 	go c.readLoop(conn)
@@ -301,7 +314,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 		return &RpcError{Code: "NETWORK", Message: "connection unavailable: reconnecting"}
 	}
 	c.mu.Lock()
-	err = writeFrame(conn, req)
+	err = c.writeFrameTo(conn, req)
 	c.mu.Unlock()
 	if err != nil {
 		result = "error"
@@ -376,7 +389,7 @@ func (c *Client) readLoop(conn net.Conn) {
 				deadline = time.Now().Add(c.heartbeatTimeout)
 				// A frame is one net.Conn.Write. Bound even a blocked writer on this socket.
 				conn.SetWriteDeadline(deadline)
-				if err := writeFrame(conn, frame.Heartbeat(frame.FrameHeartbeatPing, nonce)); err != nil {
+				if err := c.writeFrameTo(conn, frame.Heartbeat(frame.FrameHeartbeatPing, nonce)); err != nil {
 					c.onConnLost(conn, false)
 					return
 				}
@@ -537,8 +550,23 @@ func (c *Client) failPending(reason string) {
 }
 
 func writeFrame(w io.Writer, f *frame.Frame) error {
-	_, err := w.Write(frame.Encode(f))
+	return writeFrameWith(w, f, frame.CompressNone, 0)
+}
+
+// writeFrameWith 按压缩策略写一帧：MaybeCompress 只打标记，具体压缩由 frame.Encode 完成。
+func writeFrameWith(w io.Writer, f *frame.Frame, compress frame.CompressType, minBytes int) error {
+	frame.MaybeCompress(f, compress, minBytes)
+	wire, err := frame.Encode(f)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(wire)
 	return err
+}
+
+// writeFrameTo 用客户端自身的压缩配置写给指定连接。
+func (c *Client) writeFrameTo(conn net.Conn, f *frame.Frame) error {
+	return writeFrameWith(conn, f, c.compress, c.compressMinBytes)
 }
 
 // writeConn 在 c.mu 保护下写一帧到当前连接。重连中（conn==nil）返回错误。
@@ -552,5 +580,5 @@ func (c *Client) writeConn(f *frame.Frame) error {
 	if conn == nil {
 		return errors.New("connection unavailable: reconnecting")
 	}
-	return writeFrame(conn, f)
+	return c.writeFrameTo(conn, f)
 }

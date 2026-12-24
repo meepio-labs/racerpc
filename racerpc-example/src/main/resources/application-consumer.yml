@@ -1,6 +1,10 @@
 rpc:
   application:
     name: racerpc-example-consumer
+  transport:
+    compress:
+      type: none
+      min-bytes: 1024
   registry:
     type: static
   governance:

@@ -32,8 +32,14 @@ func probe(addr string, timeout time.Duration) (time.Duration, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return 0, err
 	}
-	ping := frame.Encode(frame.Heartbeat(frame.FrameHeartbeatPing, id))
-	want := frame.Encode(frame.Heartbeat(frame.FrameHeartbeatPong, id))
+	ping, err := frame.Encode(frame.Heartbeat(frame.FrameHeartbeatPing, id))
+	if err != nil {
+		return 0, err
+	}
+	want, err := frame.Encode(frame.Heartbeat(frame.FrameHeartbeatPong, id))
+	if err != nil {
+		return 0, err
+	}
 	start := time.Now()
 	if _, err := conn.Write(ping); err != nil {
 		return 0, err

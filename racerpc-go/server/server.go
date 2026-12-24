@@ -81,6 +81,9 @@ type Server struct {
 	// 调用方认证与授权（默认关闭）。
 	authenticator Authenticator
 	accessPolicy  AccessPolicy
+	// 出站正文压缩（默认关闭）。compressMinBytes<0 使用 frame.DefaultCompressMinBytes，0 表示所有非空 body 都可压缩。
+	compress         frame.CompressType
+	compressMinBytes int
 }
 
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
@@ -123,6 +126,21 @@ func (s *Server) SetLogger(l *slog.Logger) {
 	s.mu.Lock()
 	s.logger = l
 	s.mu.Unlock()
+}
+
+// SetCompression 设置响应正文压缩。支持 frame.CompressNone 与 frame.CompressGzip，
+// 必须在 Start 前调用。minBytes<0 使用 frame.DefaultCompressMinBytes，0 表示所有非空 body 都可压缩。
+func (s *Server) SetCompression(compress frame.CompressType, minBytes int) {
+	s.mu.Lock()
+	s.compress = compress
+	s.compressMinBytes = minBytes
+	s.mu.Unlock()
+}
+
+func (s *Server) compressionSettings() (frame.CompressType, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.compress, s.compressMinBytes
 }
 
 // SetTLSConfig enables TLS for the native listener. A nil value keeps plaintext.
@@ -387,14 +405,18 @@ func localAdvertiseHost() string {
 
 // Start 开始监听并接受连接。
 func (s *Server) Start() error {
+	s.mu.RLock()
+	compress := s.compress
+	tlsConfig := s.tlsConfig
+	s.mu.RUnlock()
+	if err := frame.ValidateCompressType(compress); err != nil {
+		return fmt.Errorf("invalid server compression: %w", err)
+	}
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		s.log().Error("rpc listen failed", "addr", s.addr, "err", err)
 		return err
 	}
-	s.mu.RLock()
-	tlsConfig := s.tlsConfig
-	s.mu.RUnlock()
 	if tlsConfig != nil {
 		if len(tlsConfig.Certificates) == 0 && tlsConfig.GetCertificate == nil && tlsConfig.GetConfigForClient == nil {
 			_ = ln.Close()
@@ -540,7 +562,14 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 func (s *Server) writeFrame(conn net.Conn, cs *connState, f *frame.Frame) {
 	cs.writeMu.Lock()
 	defer cs.writeMu.Unlock()
-	_, _ = conn.Write(frame.Encode(f))
+	compress, minBytes := s.compressionSettings()
+	frame.MaybeCompress(f, compress, minBytes)
+	wire, err := frame.Encode(f)
+	if err != nil {
+		s.log().Error("encode RACE frame failed", "addr", conn.RemoteAddr(), "err", err)
+		return
+	}
+	_, _ = conn.Write(wire)
 }
 
 // dispatchUnary 在 read loop 线程执行：摘流/背压/限流等快路径判断同步完成并回拒绝响应；

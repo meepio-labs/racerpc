@@ -124,7 +124,7 @@ RACE v1 采用 34 字节定长头和大端序，随后是 body 和 attachments�
 4     1    version           协议版本，v1=1
 5     1    frameType         帧类型（见 3.2）
 6     1    serializeType     序列化算法（1=Protobuf,2=Hessian2,3=JSON）
-7     1    compressType      压缩算法（0=none,1=gzip,2=snappy）
+7     1    compressType      body 压缩算法（0=none,1=gzip,2=snappy 保留）
 8     1    consistencyLevel  一致性级别（1=AP,2=CP）
 9     1    reserved          保留
 10    4    streamId          流式/多路复用关联
@@ -136,7 +136,7 @@ RACE v1 采用 34 字节定长头和大端序，随后是 body 和 attachments�
 34+bodyLength  attachLength  attachments（kv，自定义紧凑格式）
 ```
 
-Java 编解码器要求 0 ≤ bodyLength ≤ 10 MiB，0 ≤ attachLength ≤ 64 KiB。两端逐帧校验。
+Java 编解码器要求 0 ≤ bodyLength ≤ 10 MiB，0 ≤ attachLength ≤ 64 KiB。两端逐帧校验。v1 实现 NONE 与 GZIP，SNAPPY 保留并明确拒绝。GZIP 只作用于 body，attachments 始终明文；解压后的 body 也不得超过 10 MiB。压缩无收益时发送端回退 NONE，非法压缩流关闭连接。
 
 ### 3.2 帧类型
 | 值 | 类型 | 说明 |

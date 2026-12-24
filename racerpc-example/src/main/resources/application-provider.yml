@@ -4,6 +4,9 @@ rpc:
   transport:
     type: native
     port: ${DEMO_PROVIDER_PORT:18888}
+    compress:
+      type: none
+      min-bytes: 1024
   registry:
     type: static
   governance:

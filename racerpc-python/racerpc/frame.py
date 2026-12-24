@@ -7,7 +7,9 @@
   | body | attachments
 magic = 0x52414345 (ASCII "RACE")。
 """
+import gzip
 import struct
+import zlib
 
 MAGIC = 0x52414345
 VERSION = 1
@@ -35,9 +37,11 @@ SERIALIZE_PROTOBUF = 1
 SERIALIZE_HESSIAN2 = 2
 SERIALIZE_JSON = 3
 
-# 压缩算法。v1 只定义 NONE：Java 侧 GZIP/SNAPPY 只有占位枚举，四端都没有实现压缩
-# 与解压，收到非 NONE 必须在解码期拒绝，否则接收方会把压缩字节当明文反序列化。
+# 压缩算法。GZIP 作用于 body，attachments 始终明文；SNAPPY 保留但未实现。
 COMPRESS_NONE = 0
+COMPRESS_GZIP = 1
+COMPRESS_SNAPPY = 2
+DEFAULT_COMPRESS_MIN_BYTES = 1024
 
 CONSISTENCY_AP = 1
 
@@ -67,16 +71,39 @@ class Frame:
                 f"bodyLen={len(self.body)})")
 
 
-def encode(frame: Frame) -> bytes:
+def encode(frame: Frame, compress_type=COMPRESS_NONE,
+           min_bytes=DEFAULT_COMPRESS_MIN_BYTES) -> bytes:
+    """编码一帧。compress_type 是出站策略，Frame.compress_type 是显式标记。
+
+    压缩只作用于 body；压缩无收益或超过 MAX_BODY_LENGTH 时回退 NONE。
+    attachments 始终明文，接收方无需解压即可读取路由与追踪字段。
+    """
     body = frame.body or b""
+    if frame.version != VERSION:
+        raise UnsupportedHeaderError(f"unsupported version {frame.version}")
+    if len(body) > MAX_BODY_LENGTH:
+        raise FrameTooLargeError(
+            f"bodyLength {len(body)} exceeds limit {MAX_BODY_LENGTH}")
+    wire_compress = _negotiate_compression(
+        frame.compress_type, compress_type, len(body), min_bytes)
+    if wire_compress == COMPRESS_GZIP:
+        compressed = gzip.compress(body, mtime=0)
+        if len(compressed) < len(body) and len(compressed) <= MAX_BODY_LENGTH:
+            body = compressed
+        else:
+            # 压缩无收益或压缩后越界，头部必须与实际 body 保持一致。
+            wire_compress = COMPRESS_NONE
     attach_bytes = _encode_attachments(frame.attachments)
+    if len(attach_bytes) > MAX_ATTACH_LENGTH:
+        raise FrameTooLargeError(
+            f"attachLength {len(attach_bytes)} exceeds limit {MAX_ATTACH_LENGTH}")
     header = struct.pack(
         ">IBBBBBBIQiII",
         MAGIC,
         frame.version,
         frame.frame_type,
         frame.serialize_type,
-        frame.compress_type,
+        wire_compress,
         frame.consistency_level,
         0,  # reserved
         frame.stream_id & 0xFFFFFFFF,
@@ -104,6 +131,27 @@ class UnsupportedHeaderError(Exception):
     """头字段取值超出 v1 定义范围（版本、压缩算法），连接应关闭。"""
 
 
+class CompressionError(Exception):
+    """压缩正文损坏或无法解压，连接应关闭。"""
+
+
+def _negotiate_compression(frame_type, configured_type, body_len, min_bytes):
+    """返回真正写入头部的压缩类型；非法或未实现的算法直接拒绝。"""
+    if frame_type == COMPRESS_SNAPPY or configured_type == COMPRESS_SNAPPY:
+        raise UnsupportedHeaderError("unsupported compressType 2 (SNAPPY reserved but not implemented)")
+    if frame_type not in (COMPRESS_NONE, COMPRESS_GZIP):
+        raise UnsupportedHeaderError(f"unsupported compressType {frame_type}")
+    if configured_type not in (COMPRESS_NONE, COMPRESS_GZIP):
+        raise UnsupportedHeaderError(f"unsupported configured compressType {configured_type}")
+    if frame_type == COMPRESS_GZIP:
+        return COMPRESS_GZIP
+    if min_bytes < 0:
+        min_bytes = DEFAULT_COMPRESS_MIN_BYTES
+    if configured_type == COMPRESS_GZIP and body_len > 0 and body_len >= min_bytes:
+        return COMPRESS_GZIP
+    return COMPRESS_NONE
+
+
 def decode(buf: bytes):
     """从 buf 解码一个完整帧。返回 (Frame, consumed_bytes)。
 
@@ -122,7 +170,10 @@ def decode(buf: bytes):
      body_len, attach_len) = struct.unpack_from(">IBBBBBBIqiII", buf, 0)
     if version != VERSION:
         raise UnsupportedHeaderError(f"unsupported version {version}")
-    if compress_type != COMPRESS_NONE:
+    if compress_type == COMPRESS_SNAPPY:
+        raise UnsupportedHeaderError(
+            "unsupported compressType 2 (SNAPPY reserved but not implemented)")
+    if compress_type not in (COMPRESS_NONE, COMPRESS_GZIP):
         raise UnsupportedHeaderError(f"unsupported compressType {compress_type}")
     if body_len > MAX_BODY_LENGTH:
         raise FrameTooLargeError(
@@ -140,6 +191,8 @@ def decode(buf: bytes):
         attach_bytes = view[HEADER_LENGTH + body_len:total].tobytes()
     finally:
         view.release()
+    if compress_type == COMPRESS_GZIP:
+        body = _gunzip_limited(body, MAX_BODY_LENGTH)
     attachments = _decode_attachments(attach_bytes)
     f = Frame(
         version=version,
@@ -154,6 +207,29 @@ def decode(buf: bytes):
         attachments=attachments,
     )
     return f, total
+
+
+def _gunzip_limited(data, max_bytes):
+    """流式解压并限制输出，避免高度可压缩正文在解压时撑爆内存。"""
+    if not data:
+        raise CompressionError("empty body marked as GZIP")
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = dec.decompress(data, max_bytes + 1)
+        if len(out) > max_bytes or dec.unconsumed_tail:
+            raise FrameTooLargeError(
+                f"decompressedBodyLength exceeds limit {max_bytes}")
+        out += dec.flush()
+        if len(out) > max_bytes:
+            raise FrameTooLargeError(
+                f"decompressedBodyLength exceeds limit {max_bytes}")
+        if not dec.eof or dec.unused_data:
+            raise CompressionError("invalid gzip body")
+        return out
+    except (FrameTooLargeError, CompressionError):
+        raise
+    except (OSError, zlib.error) as e:
+        raise CompressionError(f"invalid gzip body: {e}") from e
 
 
 def _encode_attachments(m):

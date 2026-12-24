@@ -117,7 +117,7 @@ class BidiStream:
             sock = self._sock
             if sock is None:
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(frame.encode(f))
+            sock.sendall(self._client._encode(f))
 
     def close_send(self):
         with self._send_lock:
@@ -132,7 +132,7 @@ class BidiStream:
             sock = self._sock
             if sock is None:
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(frame.encode(f))
+            sock.sendall(self._client._encode(f))
 
     def recv(self, timeout=None):
         """返回 proto.Message；流正常结束返回 None；异常抛 RpcError。"""
@@ -153,7 +153,7 @@ class BidiStream:
             with self._client._lock:
                 sock = self._sock
                 if sock is not None:
-                    sock.sendall(frame.encode(f))
+                    sock.sendall(self._client._encode(f))
         except OSError:
             pass
         self._client._unregister_stream(self._stream_id)
@@ -168,16 +168,24 @@ class Client:
                  reconnect_max=30.0, dial_timeout=3.0, logger=None,
                  heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL,
                  heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None,
-                 metadata=None):
+                 metadata=None, compress_type=frame.COMPRESS_NONE,
+                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
         metadata: 随每次调用发送的 attachments（authToken/caller/traceId 等），
-        路由键 serviceKey/methodName 由框架写入，不允许覆盖。"""
+        路由键 serviceKey/methodName 由框架写入，不允许覆盖。
+        compress_type: COMPRESS_NONE | COMPRESS_GZIP，仅压缩请求/流数据 body。
+        compress_min_bytes: body 达到该字节数才压缩，0 表示所有非空 body 都压缩，
+        负数回落到 DEFAULT_COMPRESS_MIN_BYTES。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
         self._heartbeat_interval = heartbeat_interval
         self._heartbeat_timeout = heartbeat_timeout
+        if compress_type not in (frame.COMPRESS_NONE, frame.COMPRESS_GZIP):
+            raise ValueError("compress_type must be COMPRESS_NONE or COMPRESS_GZIP")
+        self._compress_type = compress_type
+        self._compress_min_bytes = compress_min_bytes
         self.addr = addr
         self._logger = logger if logger is not None else _NULL
         self._metadata = dict(metadata or {})
@@ -239,6 +247,9 @@ class Client:
         merged["methodName"] = method_name
         return merged
 
+    def _encode(self, f):
+        return frame.encode(f, self._compress_type, self._compress_min_bytes)
+
     def _log(self, level, msg, **fields):
         try:
             self._logger.log(level, msg, **fields)
@@ -297,7 +308,7 @@ class Client:
                 del self._pending[req_id]
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
             try:
-                sock.sendall(frame.encode(f))
+                sock.sendall(self._encode(f))
             except OSError as exc:
                 self._pending.pop(req_id, None)
                 raise RpcError("NETWORK", "send failed") from exc
@@ -345,7 +356,7 @@ class Client:
                 with self._streams_lock:
                     self._streams.pop(stream_id, None)
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(frame.encode(f))
+            sock.sendall(self._encode(f))
         bs = BidiStream(self, stream_id, req_id, state, sock)
 
         if timeout_millis > 0:
@@ -390,7 +401,7 @@ class Client:
                         watchdog.start()
                         ping = frame.Frame(frame_type=frame.FRAME_HEARTBEAT_PING, request_id=nonce)
                         with self._lock:
-                            sock.sendall(frame.encode(ping))
+                            sock.sendall(self._encode(ping))
                 chunk = sock.recv(4096)
                 if not chunk:
                     break
@@ -409,7 +420,7 @@ class Client:
                         next_probe = time.monotonic() + self._heartbeat_interval
                     self._dispatch(f)
         except (OSError, ValueError, frame.MagicMismatchError, frame.FrameTooLargeError,
-                frame.UnsupportedHeaderError):
+                frame.UnsupportedHeaderError, frame.CompressionError):
             pass
         finally:
             if watchdog is not None:

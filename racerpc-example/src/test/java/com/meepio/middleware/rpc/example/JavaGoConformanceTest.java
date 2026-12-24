@@ -9,6 +9,7 @@ import com.meepio.middleware.rpc.core.ServiceKeyUtil;
 import com.meepio.middleware.rpc.example.api.EchoService;
 import com.meepio.middleware.rpc.protocol.InvocationContext;
 import com.meepio.middleware.rpc.protocol.SerializeType;
+import com.meepio.middleware.rpc.protocol.CompressionConfig;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
 import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.serialize.wire.TypeRegistry;
@@ -133,6 +134,89 @@ public class JavaGoConformanceTest {
                     "Go conformance binary not found at " + CONFORMANCE_BIN
                             + ". Build it: cd racerpc-go && mkdir -p build && go build -o " + CONFORMANCE_BIN + " ./cmd/conformance");
         }
+    }
+
+    /**
+     * gzip 双向互通（Go consumer → Java provider）：两端都开启压缩，请求与响应正文均走 gzip。
+     * 正文取 3KB 以上以超过压缩阈值，确保真的产生压缩字节而不是回退明文。
+     */
+    @Test
+    public void testGoConsumerGzipToJavaProvider() throws Exception {
+        assumeBinaryExists();
+
+        int port = 18993;
+        SerializerFactory sf = new SerializerFactory();
+        sf.setDefaultType(SerializeType.PROTOBUF);
+        NativeTransportFactory tf = new NativeTransportFactory().withCompression(CompressionConfig.gzip(0));
+        RpcServer server = new RpcServer(tf.createServer(port), sf, new DefaultContextMapper());
+        server.setSendBackHook(new NativeResponseWriter());
+        server.export(SERVICE_KEY, EchoService.class, new EchoServiceImpl());
+        server.start(port);
+        String message = repeat("gzip-client-", 400);
+        try {
+            Process p = new ProcessBuilder(CONFORMANCE_BIN,
+                    "-mode=client", "-addr=127.0.0.1:" + port, "-message=" + message, "-compress=gzip")
+                    .redirectErrorStream(true).start();
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            assertTrue("go client process timed out", p.waitFor(15, TimeUnit.SECONDS));
+            String line = br.readLine();
+            assertNotNull("no output from go client", line);
+            assertEquals("OK " + message + "|java-server", line.trim());
+            assertEquals(0, p.exitValue());
+        } finally {
+            server.getTransportServer().shutdownGracefully();
+        }
+    }
+
+    /** gzip 双向互通（Java consumer → Go provider）：Java 请求压缩，Go 响应压缩。 */
+    @Test
+    public void testJavaConsumerGzipToGoProvider() throws Exception {
+        assumeBinaryExists();
+
+        int port = 18994;
+        Process p = new ProcessBuilder(CONFORMANCE_BIN, "-mode=server", "-port=" + port, "-compress=gzip")
+                .redirectErrorStream(true).start();
+        BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+        String ready = br.readLine();
+        assertNotNull("no READY from go server", ready);
+        assertTrue("expected READY, got: " + ready, ready.startsWith("READY "));
+        try {
+            SerializerFactory sf = new SerializerFactory();
+            sf.setDefaultType(SerializeType.PROTOBUF);
+            NativeTransportFactory tf = new NativeTransportFactory().withCompression(CompressionConfig.gzip(0));
+            RpcClient client = new RpcClient(tf, sf, new DefaultContextMapper(), SerializeType.PROTOBUF);
+
+            InstanceInfo instance = new InstanceInfo()
+                    .setHost("127.0.0.1")
+                    .setPort(port)
+                    .setTransportType("native")
+                    .setWeight(1);
+            String message = repeat("gzip-java-", 400);
+            RpcRequest req = new RpcRequest();
+            req.setServiceKey(SERVICE_KEY);
+            req.setMethodName("echo");
+            req.setParameterTypeNames(new String[]{"demo.EchoReq"});
+            req.setArguments(new Object[]{EchoProto.EchoReq.newBuilder().setMessage(message).build()});
+
+            Object result = client.invoke(instance, req, new InvocationContext(), 5000).get(5, TimeUnit.SECONDS);
+            assertTrue("result should be EchoResp, got " + result.getClass(),
+                    result instanceof EchoProto.EchoResp);
+            EchoProto.EchoResp resp = (EchoProto.EchoResp) result;
+            assertEquals(message, resp.getMessage());
+            assertEquals("go-server", resp.getFrom());
+            client.close();
+        } finally {
+            p.destroy();
+            p.waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static String repeat(String value, int times) {
+        StringBuilder sb = new StringBuilder(value.length() * times);
+        for (int i = 0; i < times; i++) {
+            sb.append(value);
+        }
+        return sb.toString();
     }
 
     /**

@@ -61,10 +61,12 @@ public enum SerializeType {
 package com.meepio.middleware.rpc.protocol;
 public enum CompressType {
     NONE((byte) 0),
-    GZIP((byte) 1),
-    SNAPPY((byte) 2);
+    GZIP((byte) 1),    // v1 实现，仅作用于 body
+    SNAPPY((byte) 2);  // 协议保留，四端未实现，收到即拒绝
 }
 ```
+
+attachments 始终明文。GZIP 解压后的 body 上限为 10 MiB；压缩后不变小或越界时，发送端回退 `NONE`。
 
 ### 1.5 ConsistencyLevel
 ```java

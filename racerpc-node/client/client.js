@@ -10,6 +10,7 @@ const { EventEmitter } = require('node:events');
 const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_HEARTBEAT_PING, FRAME_HEARTBEAT_PONG,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
+  COMPRESS_NONE, COMPRESS_GZIP, DEFAULT_COMPRESS_MIN_BYTES,
   ShortReadError, MagicMismatchError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
@@ -24,6 +25,14 @@ function _callMetadata(opts) {
     return opts.context.attachments();
   }
   return opts.metadata || {};
+}
+
+function _normalizeCompression(value) {
+  if (value === undefined || value === null || value === 'none' || value === COMPRESS_NONE) {
+    return COMPRESS_NONE;
+  }
+  if (value === 'gzip' || value === COMPRESS_GZIP) return COMPRESS_GZIP;
+  throw new RangeError('unsupported rpc compression: ' + value + ' (supported: none, gzip)');
 }
 
 class RpcError extends Error {
@@ -49,6 +58,12 @@ class Client {
     this._tls = opts.tls || null;
     // 随每次调用发送的 attachments（authToken/caller/traceId 等）；路由键由框架覆盖。
     this._metadata = Object.assign({}, opts.metadata || {});
+    // 出站正文压缩。attachments 始终明文；GZIP 只作用于 body。
+    this._compress = _normalizeCompression(opts.compress);
+    this._compressMinBytes = opts.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
+    if (!Number.isInteger(this._compressMinBytes)) {
+      throw new RangeError('invalid compressMinBytes');
+    }
     this._heartbeatInterval = opts.heartbeatIntervalMs ?? 30000;
     this._heartbeatTimeout = opts.heartbeatTimeoutMs ?? 5000;
     // 单次 unary 调用的等待上限，覆盖建连与重连前的排队时间
@@ -113,7 +128,7 @@ class Client {
       this._probeId = this._nextId++;
       this._heartbeatTimer = setTimeout(() => sock.destroy(new Error('heartbeat timeout')),
         this._heartbeatTimeout).unref();
-      sock.write(encode(new Frame({ frameType: FRAME_HEARTBEAT_PING, requestId: this._probeId })));
+      sock.write(this._encode(new Frame({ frameType: FRAME_HEARTBEAT_PING, requestId: this._probeId })));
     }, this._heartbeatInterval).unref();
   }
 
@@ -137,6 +152,10 @@ class Client {
    */
   _attachments(serviceKey, methodName, extra) {
     return Object.assign({}, this._metadata, extra || {}, { serviceKey, methodName });
+  }
+
+  _encode(frame) {
+    return encode(frame, this._compress, this._compressMinBytes);
   }
 
   // args: array of proto.Message；outCtor: 返回值类型的构造器（用于 new）
@@ -172,7 +191,7 @@ class Client {
         }
         return;
       }
-      this._sock.write(encode(frame));
+      this._sock.write(this._encode(frame));
     }).then((respFrame) => {
       const parsed = wire.parseResponse(respFrame.body);
       if (parsed.hasError) {
@@ -224,7 +243,7 @@ class Client {
       this._streams.delete(streamId);
       return Promise.reject(new Error('connection unavailable: reconnecting'));
     }
-    this._sock.write(encode(openFrame));
+    this._sock.write(this._encode(openFrame));
     const bs = new BidiStream(this, streamId, reqId, st);
     return Promise.resolve(bs);
   }
@@ -353,7 +372,7 @@ class BidiStream {
       frameType: FRAME_STREAM_DATA, streamId: this._streamId,
       requestId: this._reqId, body: Buffer.from(body),
     });
-    sock.write(encode(f));
+    sock.write(this._client._encode(f));
   }
 
   closeSend() {
@@ -364,7 +383,7 @@ class BidiStream {
     const f = new Frame({
       frameType: FRAME_STREAM_CLOSE, streamId: this._streamId, requestId: this._reqId,
     });
-    sock.write(encode(f));
+    sock.write(this._client._encode(f));
   }
 
   // recv 一条入站消息；流结束时 resolve(null)；错误时 reject。
@@ -384,7 +403,7 @@ class BidiStream {
     const f = new Frame({
       frameType: FRAME_STREAM_RST, streamId: this._streamId, requestId: this._reqId,
     });
-    try { sock.write(encode(f)); } catch (_) {}
+    try { sock.write(this._client._encode(f)); } catch (_) {}
   }
 }
 

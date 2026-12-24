@@ -90,13 +90,14 @@ class BidiStreamHandler:
 class StreamSender:
     """Provider 端流推送器，与 Go StreamSender / Node sender 语义一致。"""
 
-    def __init__(self, conn, stream_id, request_id, consistency, lock):
+    def __init__(self, conn, stream_id, request_id, consistency, lock, encode_fn=None):
         self._conn = conn
         self._stream_id = stream_id
         self._request_id = request_id
         self._consistency = consistency
         self._lock = lock
         self._sequence = 0
+        self._encode = encode_fn or frame.encode
 
     def send(self, msg):
         self._sequence += 1
@@ -108,7 +109,7 @@ class StreamSender:
                         sequence=self._sequence, body=body)
         try:
             with self._lock:
-                self._conn.sendall(frame.encode(f))
+                self._conn.sendall(self._encode(f))
         except OSError:
             raise StreamClosedError()
 
@@ -119,7 +120,7 @@ class StreamSender:
                         stream_id=self._stream_id, request_id=self._request_id)
         try:
             with self._lock:
-                self._conn.sendall(frame.encode(f))
+                self._conn.sendall(self._encode(f))
         except OSError:
             pass
 
@@ -132,7 +133,7 @@ class StreamSender:
                         attachments={"error": msg})
         try:
             with self._lock:
-                self._conn.sendall(frame.encode(f))
+                self._conn.sendall(self._encode(f))
         except OSError:
             pass
 
@@ -215,10 +216,15 @@ class Server:
     # 默认 server 侧 handler 超时，对齐 client 默认调用超时。
     DEFAULT_HANDLER_TIMEOUT = 10.0
 
-    def __init__(self, addr, tls_config=None):
+    def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
+                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
         self.addr = addr
         self._tls_config = tls_config
         self._tls_context = None
+        if compress_type not in (frame.COMPRESS_NONE, frame.COMPRESS_GZIP):
+            raise ValueError("compress_type must be COMPRESS_NONE or COMPRESS_GZIP")
+        self._compress_type = compress_type
+        self._compress_min_bytes = compress_min_bytes
         self._handlers = {}
         self._stream_handlers = {}
         self._bidi_handlers = {}
@@ -257,6 +263,9 @@ class Server:
     def register(self, service_key, method_name, handler):
         with self._lock:
             self._handlers[service_key + "#" + method_name] = handler
+
+    def _encode(self, f):
+        return frame.encode(f, self._compress_type, self._compress_min_bytes)
 
     def register_stream(self, service_key, method_name, handler):
         """注册 server-streaming 服务。handler: StreamHandler 实例。"""
@@ -635,7 +644,7 @@ class Server:
                                   addr=_peer_ok(conn), err=str(e))
                         self._fail_bidi_all(bidi_streams, bidi_lock)
                         return
-                    except frame.UnsupportedHeaderError as e:
+                    except (frame.UnsupportedHeaderError, frame.CompressionError) as e:
                         self._log("warn", "rpc unsupported frame header, closing connection",
                                   addr=_peer_ok(conn), err=str(e))
                         self._fail_bidi_all(bidi_streams, bidi_lock)
@@ -660,7 +669,7 @@ class Server:
         if ft == frame.FRAME_HEARTBEAT_PING:
             pong = frame.Frame(frame_type=frame.FRAME_HEARTBEAT_PONG, request_id=f.request_id)
             with conn_lock:
-                conn.sendall(frame.encode(pong))
+                conn.sendall(self._encode(pong))
             return
         if ft == frame.FRAME_REQUEST:
             self._dispatch_unary(conn, f, conn_lock)
@@ -682,7 +691,7 @@ class Server:
                            request_id=f.request_id, body=body)
         try:
             with conn_lock:
-                conn.sendall(frame.encode(resp))
+                conn.sendall(self._encode(resp))
         except OSError:
             pass
 
@@ -878,7 +887,7 @@ class Server:
 
     def _make_sender(self, conn, f, conn_lock):
         return StreamSender(conn, f.stream_id, f.request_id,
-                            f.consistency_level, conn_lock)
+                            f.consistency_level, conn_lock, self._encode)
 
     def _call_context(self, f, parsed, principal=""):
         """由入站帧构造 handler 可见的调用上下文。

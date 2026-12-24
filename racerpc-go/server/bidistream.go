@@ -65,8 +65,7 @@ func (s *Server) RegisterBidiStream(serviceKey, methodName string, h BidiStreamH
 func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	parsed, err := wire.ParseRequest(f.Body)
 	if err != nil {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(err)
 		return
 	}
@@ -76,20 +75,17 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	s.mu.RUnlock()
 	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
 	if code != "" {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{code + ": " + message})
 		return
 	}
 	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{"LIMIT: rate limited for " + parsed.ServiceKey})
 		return
 	}
 	if !ok {
-		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-			consistency: f.ConsistencyLevel}
+		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{"BAD_REQUEST: no method " + parsed.MethodName + " on " + parsed.ServiceKey})
 		return
 	}
@@ -109,8 +105,7 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	s.bidiStreams[f.StreamID] = recv
 	s.mu.Unlock()
 
-	sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
-		consistency: f.ConsistencyLevel}
+	sender := s.newStreamSender(conn, f)
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
 	// 清理在 goroutine 结束时执行，保证 Handle 期间 bidiStreams 可用
 	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)

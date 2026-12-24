@@ -24,6 +24,7 @@ import (
 
 	"github.com/meepio-labs/racerpc/racerpc-go/client"
 	pb "github.com/meepio-labs/racerpc/racerpc-go/demo"
+	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/server"
 	"google.golang.org/protobuf/proto"
@@ -37,18 +38,19 @@ func main() {
 	stream := flag.Bool("stream", false, "client: invoke server-streaming instead of unary")
 	bidi := flag.Bool("bidi", false, "client: invoke bidirectional streaming")
 	trace := flag.String("trace", "", "client: send this traceId plus fixed spanId/grayTag/tenantId as attachments")
+	compress := flag.String("compress", "none", "server/client: none | gzip")
 	flag.Parse()
 
 	switch *mode {
 	case "server":
-		runServer(*port)
+		runServer(*port, *compress)
 	case "client":
 		if *bidi {
-			runBidiClient(*addr, *message)
+			runBidiClient(*addr, *message, *compress)
 		} else if *stream {
-			runStreamClient(*addr, *message)
+			runStreamClient(*addr, *message, *compress)
 		} else {
-			runClient(*addr, *message, *trace)
+			runClient(*addr, *message, *trace, *compress)
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "unknown mode:", *mode)
@@ -56,13 +58,27 @@ func main() {
 	}
 }
 
+// dialConformance 按 -compress 选项建立连接，未知取值直接作为参数错误退出。
+func dialConformance(addr, compress string) (*client.Client, error) {
+	cfg := client.Config{}
+	switch compress {
+	case "", "none":
+	case "gzip":
+		cfg.Compress = frame.CompressGzip
+	default:
+		fmt.Fprintln(os.Stderr, "unknown -compress:", compress)
+		os.Exit(2)
+	}
+	return client.DialWithConfig(addr, cfg)
+}
+
 // runBidiClient 调用对端的双向流方法，发送三条消息、半关闭后收集三条响应。
-func runBidiClient(addr, message string) {
+func runBidiClient(addr, message, compress string) {
 	if addr == "" {
 		fmt.Fprintln(os.Stderr, "client: -addr required")
 		os.Exit(2)
 	}
-	cli, err := client.Dial(addr)
+	cli, err := dialConformance(addr, compress)
 	if err != nil {
 		fmt.Println("ERR dial:", err)
 		return
@@ -102,8 +118,14 @@ func runBidiClient(addr, message string) {
 	fmt.Printf("OKBIDI %d|%s\n", len(values), strings.Join(values, ","))
 }
 
-func runServer(port string) {
+func runServer(port, compress string) {
 	srv := server.New("127.0.0.1:" + port)
+	if compress == "gzip" {
+		srv.SetCompression(frame.CompressGzip, 0)
+	} else if compress != "" && compress != "none" {
+		fmt.Fprintln(os.Stderr, "unknown -compress:", compress)
+		os.Exit(2)
+	}
 	srv.Register("default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "echo",
 		func(paramTypes []string, paramBytes [][]byte) (proto.Message, error) {
 			var req pb.EchoReq
@@ -126,12 +148,12 @@ func runServer(port string) {
 	srv.Stop()
 }
 
-func runClient(addr, message, trace string) {
+func runClient(addr, message, trace, compress string) {
 	if addr == "" {
 		fmt.Fprintln(os.Stderr, "client: -addr required")
 		os.Exit(2)
 	}
-	cli, err := client.Dial(addr)
+	cli, err := dialConformance(addr, compress)
 	if err != nil {
 		fmt.Println("ERR dial:", err)
 		return
@@ -158,12 +180,12 @@ func runClient(addr, message, trace string) {
 }
 
 // runStreamClient 调用对端的 server-streaming 方法，收集分片后打印 OKSTREAM <count>|<last>.
-func runStreamClient(addr, message string) {
+func runStreamClient(addr, message, compress string) {
 	if addr == "" {
 		fmt.Fprintln(os.Stderr, "client: -addr required")
 		os.Exit(2)
 	}
-	cli, err := client.Dial(addr)
+	cli, err := dialConformance(addr, compress)
 	if err != nil {
 		fmt.Println("ERR dial:", err)
 		return

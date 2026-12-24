@@ -196,6 +196,9 @@ rpc:
   transport:
     type: native        # native | grpc（grpc 后续批次）
     port: 18888         # provider 监听端口，consumer 设为 0
+    compress:
+      type: none        # none | gzip，仅 native RACE
+      min-bytes: 1024   # 小于该值的 body 保持明文；0 表示所有非空 body 都可压缩
   registry:
     type: static        # static（默认，进程内）| nacos（引入适配模块）
     address: 127.0.0.1:8848
@@ -222,6 +225,8 @@ rpc:
 | rpc.transport.type | native | 协议栈，native 自研 | grpc 双栈 |
 | rpc.transport.port | 18888 | Provider 监听端口；Consumer 设 0 不监听 |
 | rpc.transport.max-connections | 10000 | 每个协议监听器的入站连接上限，小于等于 0 表示不限。超限连接会被立即关闭，已建立连接不受影响。 |
+| rpc.transport.compress.type | none | native RACE 的正文压缩算法，支持 `none`、`gzip`。SNAPPY 保留但未实现。 |
+| rpc.transport.compress.min-bytes | 1024 | body 达到该字节数后才尝试 gzip。设为 `0` 时所有非空 body 都可参与压缩，负值回落到默认 1024；压缩后不变小仍回退 NONE。 |
 | rpc.registry.type | static | static 仅同 JVM 可见，nacos 提供跨进程服务发现 |
 | rpc.registry.address | — | 选择 nacos 时必填 |
 | rpc.governance.timeout-millis | 3000 | 方法级可在 `@RpcReferenced` 覆盖 |
@@ -778,13 +783,24 @@ magic(4B,0x52414345) | version(1B) | frameType(1B) | serializeType(1B)
 
 序列化：PROTOBUF(1) / HESSIAN2(2,默认) / JSON(3)。
 
+压缩：NONE(0) / GZIP(1) / SNAPPY(2，保留未实现)。`compressType` 只描述 body 的线路编码，attachments 始终按明文格式读取。GZIP 解压后的 body 上限仍为 10 MiB；非法 gzip、未知压缩值和 SNAPPY 都按协议错误关闭连接。发送端在正文过小、压缩后不变小或压缩结果越界时回退 NONE，并同步写回帧头。
+
+| SDK | 开启 GZIP 的配置 |
+| --- | --- |
+| Spring Boot | `rpc.transport.compress.type=gzip`，`rpc.transport.compress.min-bytes=1024` |
+| Go | `client.Config{Compress: frame.CompressGzip, CompressMinBytes: 1024}`；Provider 调用 `server.SetCompression(frame.CompressGzip, 1024)` |
+| Node.js | `new Client(addr, { compress: 'gzip', compressMinBytes: 1024 })`；`new Server({ compress: 'gzip', compressMinBytes: 1024 })` |
+| Python | `Client(addr, compress_type=frame.COMPRESS_GZIP, compress_min_bytes=1024)`；`Server(addr, compress_type=frame.COMPRESS_GZIP, compress_min_bytes=1024)` |
+
+客户端与 Provider 各自控制出站压缩，入站端按帧头自动解压。`min-bytes=0` 只表示允许压缩所有非空 body，实际仍只有在压缩后更小时才写 GZIP。该配置仅接入 native RACE；gRPC 与 Thrift 使用自身协议栈。
+
 Java SDK 每帧允许最多 10 MiB 序列化正文和 64 KiB 编码后附件，等于上限仍然有效。原生传输收到越界帧头会关闭该连接。一次导出可以通过流返回多个合规分片。
 
 完整规范见 TRD 第 3 章。跨语言 SDK 实现须严格遵循此字节布局。
 
 ### 原生端口心跳与连接探活
 
-Java、Go、Node.js、Python Provider 默认在收到 PING 的连接上回复 PONG。两帧各 34 字节，类型分别为 7 和 8，PONG 原样回显 64 位 `requestId`。使用 v1、PROTOBUF、无压缩、AP，流 ID、序号、保留位及两个长度均为零。心跳在连接读循环处理，独立于业务序列化白名单、方法、线程池和限流配额。
+Java、Go、Node.js、Python Provider 默认在收到 PING 的连接上回复 PONG。两帧各 34 字节，类型分别为 7 和 8，PONG 原样回显 64 位 `requestId`。使用 v1、PROTOBUF、NONE 压缩、AP，流 ID、序号、保留位及两个长度均为零。心跳在连接读循环处理，独立于业务序列化白名单、方法、线程池和限流配额。
 
 四种原生 Consumer 均默认开启心跳。每条已建立的连接读空闲 30 秒后发送 PING，随后最多等待 5 秒。每条连接同时最多挂一个探针，等待期间的业务流量或其他 ID 的 PONG 都不能解除超时。超时关闭这条连接并结束在途调用。Java 后续调用可重新建联，其他 SDK 可通过自动重连恢复。
 

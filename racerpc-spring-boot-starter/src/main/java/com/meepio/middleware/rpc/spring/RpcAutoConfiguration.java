@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import com.meepio.middleware.rpc.protocol.SerializeType;
+import com.meepio.middleware.rpc.protocol.CompressionConfig;
 import com.meepio.middleware.rpc.extension.ExtensionLoader;
 import com.meepio.middleware.rpc.registry.Registry;
 import com.meepio.middleware.rpc.registry.RegistryFactory;
@@ -98,10 +99,13 @@ public class RpcAutoConfiguration {
     @ConditionalOnMissingBean
     public TransportFactory transportFactory() {
         TlsSettings tls = tlsSettings(props.getTransport().getTls());
+        CompressionConfig compression = CompressionConfig.of(
+                props.getTransport().getCompress().getType(),
+                props.getTransport().getCompress().getMinBytes());
         NativeTransportFactory nativeFactory = new NativeTransportFactory(
                 props.getTransport().getHeartbeatIntervalMillis(),
                 props.getTransport().getHeartbeatTimeoutMillis(),
-                tls);
+                tls, compression);
         // 多协议监听器按扩展名解析 native 服务端。登记这个实例，使 native 无论是否为默认协议，
         // 其监听端口都使用同一份心跳与 TLS 配置。
         ExtensionLoader.get(TransportFactory.class).register("native", nativeFactory);

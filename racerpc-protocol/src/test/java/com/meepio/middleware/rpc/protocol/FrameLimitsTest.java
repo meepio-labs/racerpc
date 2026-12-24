@@ -85,16 +85,13 @@ public class FrameLimitsTest {
     }
 
     @Test
-    public void rejectsCompressionFlagsBecauseV1HasNoCompression() {
+    public void rejectsReservedSnappyFlagAndAcceptsNone() {
         ByteBuf wire = Unpooled.buffer();
         try {
             codec.encode(request(), wire);
-            // 偏移 7 是 compressType。GZIP/SNAPPY 只有枚举占位，没有解压实现，
-            // 放行会让压缩字节进入反序列化，因此解码期直接判协议错误。
-            for (byte code : new byte[]{CompressType.GZIP.code(), CompressType.SNAPPY.code()}) {
-                wire.setByte(7, code).readerIndex(0);
-                assertThrows(FrameProtocolException.class, () -> codec.decode(wire));
-            }
+            // 偏移 7 是 compressType。SNAPPY 保留但四端都未实现，解码期必须拒绝。
+            wire.setByte(7, CompressType.SNAPPY.code()).readerIndex(0);
+            assertThrows(FrameProtocolException.class, () -> codec.decode(wire));
             wire.setByte(7, CompressType.NONE.code()).readerIndex(0);
             assertEquals(0, codec.decode(wire).getRequestId());
         } finally {
