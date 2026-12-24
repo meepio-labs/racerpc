@@ -6,6 +6,8 @@
 // 用法：
 //   node conformance.js -mode server -port 18894
 //     启动 Node provider，就绪后打印 "READY host:port"，阻塞直到被 kill。
+//   node conformance.js -mode server -port 0 -registry=zookeeper -zkAddr=127.0.0.1:2181 -basePath=/racerpc-it
+//     启动后先注册到 ZooKeeper；Java Consumer 通过同一 basePath 发现并调用。
 //   node conformance.js -mode client -addr 127.0.0.1:18890 -message hello
 //     作为 Node consumer 调用对端 provider，打印 "OK <message>|<from>" 或 "ERR <msg>" 后退出。
 
@@ -14,6 +16,7 @@ const protobuf = require('protobufjs');
 
 const { Server } = require('../server/server.js');
 const { Client } = require('../client/client.js');
+const { ZooKeeperRegistry, InstanceInfo } = require('../registry/registry.js');
 
 const SERVICE_KEY = 'default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0';
 
@@ -22,25 +25,47 @@ const EchoReq = root.lookupType('demo.EchoReq');
 const EchoResp = root.lookupType('demo.EchoResp');
 
 function parseArgs(argv) {
-  const args = { mode: 'server', port: '18894', addr: '', message: 'hi' };
+  const args = { mode: 'server', port: '18894', addr: '', message: 'hi', registry: '', zkAddr: '', basePath: '' };
   for (const a of argv.slice(2)) {
-    const m = /^-([a-z]+)=(.*)$/.exec(a);
+    const m = /^-([A-Za-z]+)=(.*)$/.exec(a);
     if (m) args[m[1]] = m[2];
   }
   return args;
 }
 
-async function runServer(port) {
+async function runServer(port, args) {
   const srv = new Server();
   srv.register(SERVICE_KEY, 'echo', async (paramTypes, paramBytes) => {
     const req = EchoReq.decode(paramBytes[0]);
     return EchoResp.create({ message: req.message, from: 'node-server' });
   });
+
+  let registry = null;
+  if (args.registry === 'zookeeper') {
+    if (!args.zkAddr) throw new Error('-zkAddr is required when -registry=zookeeper');
+    registry = new ZooKeeperRegistry({
+      address: args.zkAddr,
+      extra: args.basePath ? { basePath: args.basePath } : {},
+    });
+    await registry.ready();
+    srv.publish(registry, new InstanceInfo({ serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 0 }));
+  } else if (args.registry) {
+    throw new Error('unsupported registry: ' + args.registry);
+  }
+
   const addr = await srv.start({ host: '127.0.0.1', port });
   process.stdout.write('READY ' + addr.host + ':' + addr.port + '\n');
   process.stdout.flush && process.stdout.flush();
-  process.on('SIGINT', () => { srv.stop(); process.exit(0); });
-  process.on('SIGTERM', () => { srv.stop(); process.exit(0); });
+  const shutdown = async () => {
+    try {
+      await srv.stop();
+    } finally {
+      if (registry) await registry.close();
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
   // 阻塞
   return new Promise(() => {});
 }
@@ -62,7 +87,7 @@ async function runClient(addr, message) {
 async function main() {
   const args = parseArgs(process.argv);
   if (args.mode === 'server') {
-    await runServer(parseInt(args.port, 10));
+    await runServer(parseInt(args.port, 10), args);
   } else if (args.mode === 'client') {
     if (!args.addr) { console.log('ERR client: -addr required'); process.exit(2); }
     await runClient(args.addr, args.message);
