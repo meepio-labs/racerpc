@@ -1,0 +1,38 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 478-479,520
+monitoring/README.md
+  h_3407f4a8b1f0e2 54-56
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ConsumerGovernanceTest.java
+  h_3407f4a8b1f0e2 117-120
+racerpc-go/governance/retry.go
+  h_3407f4a8b1f0e2 65,73,103
+racerpc-go/metrics/metrics.go
+  h_3407f4a8b1f0e2 4-11,107-108,110-116
+racerpc-go/metrics/metrics_test.go
+  h_3407f4a8b1f0e2 4,16-32
+racerpc-governance-sentinel/src/main/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderAdmission.java
+  h_3407f4a8b1f0e2 10,14,16-17,19,22,25,27-34,37,40-44,46,61,69-81,88-100
+racerpc-governance-sentinel/src/test/java/com/meepio/middleware/rpc/governance/sentinel/SentinelProviderAdmissionTest.java
+  h_3407f4a8b1f0e2 11,86-89,95-134
+racerpc-governance/src/main/java/com/meepio/middleware/rpc/governance/consumer/ConsumerGovernance.java
+  h_3407f4a8b1f0e2 171-176,178-182,187-190
+racerpc-node/metrics/metrics.js
+  h_3407f4a8b1f0e2 78-80,82-85
+racerpc-node/test/metrics.test.js
+  h_3407f4a8b1f0e2 40-52
+racerpc-python/racerpc/metrics.py
+  h_3407f4a8b1f0e2 71-74
+racerpc-python/tests/test_metrics.py
+  h_3407f4a8b1f0e2 32-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a316ef288977e59d87260d37fa94bf9f7cffbabc",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
