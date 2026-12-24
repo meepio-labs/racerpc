@@ -674,9 +674,9 @@ cli, err := client.DialWithConfig(addr, client.Config{WriteTimeout: 10 * time.Se
 cli.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
 
-### 双向流入站队列（Go 与 Python 全链路）
+### 双向流入站队列（Go、Python 与 Node.js 全链路）
 
-Go 与 Python 的 Consumer `BidiStream` 和 Provider `BidiReceiver` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
+Go、Python 与 Node.js 的 Consumer `BidiStream` 和 Provider `BidiReceiver` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未读取的消息，满时结束该流：
 
 - Consumer 侧队列满，`Recv` 排空已缓存消息后返回 `LIMIT`（`bidi receive queue full, stream reset`），框架同时回 `STREAM_RST`，Provider 停止继续推送该流。
 - Provider 侧队列满，框架以 `LIMIT: bidi receive queue full` 重置该流，业务读取入站消息时拿到该错误。
@@ -700,6 +700,16 @@ srv.set_bidi_recv_queue(64)
 ```
 
 Python 两侧的队列溢出处理在读循环中只记录并结束本地流，`STREAM_RST` 由后台线程发送并同时停止该流 sender，因此慢消费不会阻塞同连接上的 unary、心跳和其他流。
+
+Node.js Consumer 通过 `new Client(addr, { streamRecvQueue: 64 })` 设置默认值，也可以在创建流之前调用 `Client.setStreamRecvQueue(64)`；`ClusterClient` 的构造参数同样接受 `streamRecvQueue`。Provider 调用 `Server.setBidiRecvQueue(64)`，修改只对之后打开的流生效。队列溢出后，Consumer 已缓存消息仍可依次读取，随后 `recv()` 以 `LIMIT: bidi receive queue full, stream reset` 拒绝；Provider 侧已缓存消息读完后，`recvAsync` 同样以 `LIMIT: bidi receive queue full` 拒绝。溢出只重置单条流，读循环继续处理同连接上的 unary、心跳和其他流。
+
+```js
+const c = new Client([host, port], { streamRecvQueue: 64 });
+c.setStreamRecvQueue(64);
+
+const srv = new Server();
+srv.setBidiRecvQueue(64);
+```
 
 Consumer 侧的流超时与入站溢出都会主动回 `STREAM_RST`，附件分别带 `errorCode=TIMEOUT` 与 `errorCode=LIMIT`。Provider 收到 RST 后取消该流 sender，并唤醒阻塞中的 bidi receiver，配额在 handler 返回后释放。
 

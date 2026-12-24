@@ -19,6 +19,7 @@ class ClusterClient {
       heartbeatIntervalMs: options.heartbeatIntervalMs,
       heartbeatTimeoutMs: options.heartbeatTimeoutMs,
       callTimeoutMs: options.callTimeoutMs,
+      streamRecvQueue: options.streamRecvQueue,
       tls: options.tls,
       logger,
     };

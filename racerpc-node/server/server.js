@@ -71,6 +71,8 @@ function _resetCodeAndMessage(err) {
 // 与客户端默认调用超时一致的 10s 上限。
 const DEFAULT_MAX_INFLIGHT = 1024;
 const DEFAULT_HANDLER_TIMEOUT_MS = 10000;
+// 每条双向流入站队列默认上限，与 Java BidiStream / Go / Python 的 64 条对齐。
+const DEFAULT_BIDI_RECV_QUEUE = 64;
 // 单条流允许在 socket 里排队的字节数。超过后 send() 立即失败并回 RST，
 // 防止忽略 write() 背压的生产者把进程内存堆满；0 表示不限制。
 const DEFAULT_MAX_STREAM_BUFFERED_BYTES = 32 * 1024 * 1024;
@@ -119,6 +121,8 @@ class Server {
     this._handlerTimeoutMs = DEFAULT_HANDLER_TIMEOUT_MS; // <=0 表示不限
     // 单条流在 socket 中排队的字节上限，<=0 表示不限。
     this._maxStreamBufferedBytes = DEFAULT_MAX_STREAM_BUFFERED_BYTES;
+    // 每条双向流入站队列的消息条数上限，必须为正整数。
+    this._bidiRecvQueue = DEFAULT_BIDI_RECV_QUEUE;
     this._draining = false;
     this._drainWaiters = [];             // inflight 归零时的等待回调
     this._stopped = false;
@@ -323,6 +327,18 @@ class Server {
       throw new RangeError('stream buffered bytes limit requires a non-negative integer');
     }
     this._maxStreamBufferedBytes = n;
+  }
+
+  /**
+   * 设置每条双向流入站队列的消息条数上限，必须为正整数。
+   * 业务不读取、队列满时该流以 LIMIT 终止，同连接上的 unary 和其他流不受影响。
+   * 修改只对之后打开的流生效。
+   */
+  setBidiRecvQueue(n) {
+    if (!Number.isInteger(n) || n < 1) {
+      throw new RangeError('bidi recv queue size requires a positive integer');
+    }
+    this._bidiRecvQueue = n;
   }
 
   /** 绑定注册中心与自身实例；必须在 start 前调用。host/port 留空时由实际监听地址补齐。 */
@@ -548,7 +564,9 @@ class Server {
     if (f.frameType === FRAME_STREAM_OPEN) {
       this._handleStreamOpen(sock, f, bidiStreams, streamSenders); return;
     }
-    if (f.frameType === FRAME_STREAM_DATA) { this._deliverBidiData(f, bidiStreams); return; }
+    if (f.frameType === FRAME_STREAM_DATA) {
+      this._deliverBidiData(f, bidiStreams, streamSenders); return;
+    }
     if (f.frameType === FRAME_STREAM_CLOSE) { this._closeBidiRecv(f, bidiStreams); return; }
     if (f.frameType === FRAME_STREAM_RST) {
       this._cancelStream(f, bidiStreams, streamSenders); return;
@@ -821,7 +839,10 @@ class Server {
       }
       const bidiOpts = this._bidiHandlers.get(key);
       if (bidiOpts) {
-        const recv = { newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false };
+        const recv = {
+          newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false,
+          queueLimit: this._bidiRecvQueue,
+        };
         bidiStreams.set(Number(f.streamId), recv);
         const sender = this._makeSender(sock, f);
         streamSenders.set(Number(f.streamId), sender);
@@ -861,13 +882,28 @@ class Server {
     }
   }
 
-  _deliverBidiData(f, bidiStreams) {
-    const recv = bidiStreams.get(Number(f.streamId));
-    if (!recv || !recv.newMsg) return;
+  _deliverBidiData(f, bidiStreams, streamSenders) {
+    const id = Number(f.streamId);
+    const recv = bidiStreams.get(id);
+    if (!recv || !recv.newMsg || recv.closed) return;
     let msg;
     try { msg = recv.newMsg().$type.decode(f.body); } catch (_) { return; }
     if (recv.waiters.length) recv.waiters.shift()(msg);
-    else recv.queue.push(msg);
+    else if (recv.queueLimit > 0 && recv.queue.length >= recv.queueLimit) {
+      // 业务迟迟不 recv 时不能阻塞读循环，也不能无界缓存：结束该流并回 LIMIT，
+      // 同连接上的 unary、心跳和其他流继续由读循环处理。
+      const err = new Error('LIMIT: bidi receive queue full');
+      recv.closed = true;
+      recv.error = err;
+      bidiStreams.delete(id);
+      while (recv.waiters.length) recv.waiters.shift()(null, err);
+      const sender = streamSenders.get(id);
+      if (sender) sender.error(err);
+      this._log('warn', 'rpc bidi receive queue full',
+        { streamId: String(id), queueSize: recv.queueLimit });
+    } else {
+      recv.queue.push(msg);
+    }
   }
 
   _closeBidiRecv(f, bidiStreams) {
