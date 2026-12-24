@@ -1,0 +1,22 @@
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 167
+racerpc-go/server/bidi_connection_scope_test.go
+  h_3407f4a8b1f0e2 1-170
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 32-38,113-115,118-122,125-130,138-141,150,172-173,175,196,203-204,206,214-218,220
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 72,120-121,134,677,712,714
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 27-28,59-61,65-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d99abffe12ec37fed39c40a9cf215c8c737fdb85",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
