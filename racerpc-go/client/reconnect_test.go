@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// 重连：server 强制断开所有连接后，autoReconnect 客户端应自动重建连接，后续调用恢复。
+// 重连：server 强制断开所有连接后，直连客户端默认应自动重建连接，后续调用恢复。
 func TestClientAutoReconnect(t *testing.T) {
 	srv := server.New("127.0.0.1:0")
 	srv.Register("default/demo.EchoService:1.0.0", "echo",
@@ -24,7 +24,6 @@ func TestClientAutoReconnect(t *testing.T) {
 	defer srv.Stop()
 
 	cli, err := DialWithConfig(srv.Addr(), Config{
-		AutoReconnect:      true,
 		ReconnectInitial:   20 * time.Millisecond,
 		ReconnectMax:       200 * time.Millisecond,
 		DefaultCallTimeout: 2 * time.Second,
@@ -61,6 +60,52 @@ func TestClientAutoReconnect(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("reconnect did not recover within 3s, lastErr=%v", lastErr)
+}
+
+// 显式关闭后，连接丢失只失败当前在途请求，不启动后台重连。
+func TestClientAutoReconnectCanBeDisabled(t *testing.T) {
+	srv := server.New("127.0.0.1:0")
+	srv.Register("default/demo.EchoService:1.0.0", "echo",
+		func(paramTypes []string, paramBytes [][]byte) (proto.Message, error) {
+			return &pb.EchoResp{Message: "x"}, nil
+		})
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Stop()
+
+	cli, err := DialWithConfig(srv.Addr(), Config{
+		DisableAutoReconnect: true,
+		ReconnectInitial:     20 * time.Millisecond,
+		ReconnectMax:         100 * time.Millisecond,
+		DefaultCallTimeout:   300 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer cli.Close()
+
+	var first pb.EchoResp
+	if err := cli.Call("default/demo.EchoService:1.0.0", "echo",
+		[]proto.Message{&pb.EchoReq{Message: "before"}}, &first); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+
+	srv.DisconnectAll()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		var resp pb.EchoResp
+		err := cli.Call("default/demo.EchoService:1.0.0", "echo",
+			[]proto.Message{&pb.EchoReq{Message: "after"}}, &resp)
+		if err != nil {
+			if cli.IsReconnecting() {
+				t.Fatal("disabled client unexpectedly started reconnecting")
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("connection loss was not observed after reconnect was disabled")
 }
 
 // 主动 Close 不应触发重连。
@@ -135,6 +180,3 @@ func TestClientBidiStreamDisconnectNoPanic(t *testing.T) {
 		t.Fatal("bidi Recv hung after disconnect (failPending did not notify bidi stream)")
 	}
 }
-
-
-

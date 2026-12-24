@@ -1,4 +1,4 @@
-"""连接自动重连测试：server 强制断开后，auto_reconnect 客户端指数退避重连，调用恢复。"""
+"""连接自动重连测试：默认开启重连，显式关闭后不再恢复。"""
 import os
 import sys
 import time
@@ -28,7 +28,7 @@ class ReconnectTest(unittest.TestCase):
         srv.start()
         try:
             host, port = srv.actual_addr()
-            c = cli_mod.Client((host, port), auto_reconnect=True,
+            c = cli_mod.Client((host, port),
                                reconnect_initial=0.02, reconnect_max=0.2)
             try:
                 resp = c.call(SERVICE_KEY, "echo", [EchoReq(message="hi")], EchoResp())
@@ -64,6 +64,36 @@ class ReconnectTest(unittest.TestCase):
                                reconnect_initial=0.02, reconnect_max=0.1)
             c.close()
             self.assertFalse(c.is_reconnecting())
+        finally:
+            srv.stop()
+
+    def test_reconnect_can_be_disabled(self):
+        srv = srv_mod.Server(("127.0.0.1", 0))
+        srv.register(SERVICE_KEY, "echo", _Handler())
+        srv.start()
+        try:
+            host, port = srv.actual_addr()
+            c = cli_mod.Client((host, port), auto_reconnect=False,
+                               reconnect_initial=0.02, reconnect_max=0.1)
+            try:
+                first = c.call(SERVICE_KEY, "echo", [EchoReq(message="before")], EchoResp())
+                self.assertEqual("py-reconnect", getattr(first, "from"))
+                srv.disconnect_all()
+                deadline = time.time() + 1.0
+                last_err = None
+                while time.time() < deadline:
+                    try:
+                        c.call(SERVICE_KEY, "echo", [EchoReq(message="after")], EchoResp())
+                    except cli_mod.RpcError as e:
+                        last_err = e
+                        self.assertFalse(c.is_reconnecting())
+                        self.assertEqual("NETWORK", e.code)
+                        return
+                    time.sleep(0.02)
+                self.fail("connection loss was not observed after reconnect was disabled: %r"
+                          % last_err)
+            finally:
+                c.close()
         finally:
             srv.stop()
 

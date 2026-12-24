@@ -50,8 +50,8 @@ class Client {
     const connOpts = Array.isArray(addr) ? { host: addr[0], port: addr[1] } : addr;
     // 结构化日志（批次 6⑩）：默认 no-op，opts.logger 注入 fn(level, msg, fields)。
     this._log = opts.logger || (() => {});
-    // 自动重连配置
-    this._autoReconnect = !!opts.autoReconnect;
+    // 直连客户端默认自动重连，只有显式传 false 才关闭。
+    this._autoReconnect = opts.autoReconnect !== false;
     this._reconnectInitialMs = opts.reconnectInitialMs || 100;
     this._reconnectMaxMs = opts.reconnectMaxMs || 30000;
     // TLS options are passed to node:tls for every initial connect and reconnect.
@@ -351,10 +351,12 @@ class Client {
           { addr: this.addr, err: String(e && e.message || e) });
         backoff = Math.min(backoff * 2, this._reconnectMaxMs);
         this._reconnectTimer = setTimeout(attempt, backoff);
+        if (typeof this._reconnectTimer.unref === 'function') this._reconnectTimer.unref();
       };
       sock.once('error', retry);
     };
     this._reconnectTimer = setTimeout(attempt, backoff);
+    if (typeof this._reconnectTimer.unref === 'function') this._reconnectTimer.unref();
   }
 }
 

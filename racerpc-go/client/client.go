@@ -41,8 +41,14 @@ type Config struct {
 	DefaultCallTimeout time.Duration
 	// Logger 结构化日志器。nil 用 slog 默认（discard 在测试中由 SetLogger 覆盖）。
 	Logger *slog.Logger
-	// AutoReconnect 连接意外断开后是否自动重连（指数退避）。主动 Close 不触发。
+	// AutoReconnect 保留用于源码兼容。直连客户端现在默认自动重连，新增代码应使用
+	// DisableAutoReconnect 显式关闭。主动 Close 始终不会触发重连。
+	//
+	// Deprecated: automatic reconnect is enabled by default.
 	AutoReconnect bool
+	// DisableAutoReconnect 显式关闭连接意外断开后的指数退避重连。
+	// heartbeat 探测或读写失败发现断链后，未关闭重连的客户端会在后台恢复连接。
+	DisableAutoReconnect bool
 	// ReconnectInitial 重连初始退避。<=0 用默认 100ms。
 	ReconnectInitial time.Duration
 	// ReconnectMax 重连退避上限。<=0 用默认 30s。
@@ -151,6 +157,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	autoReconnect := !cfg.DisableAutoReconnect
 	reconnectInitial := cfg.ReconnectInitial
 	if reconnectInitial <= 0 {
 		reconnectInitial = defaultReconnectInitial
@@ -175,7 +182,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		dialTimeout:       dialTimeout,
 		callTimeout:       callTimeout,
 		logger:            logger,
-		autoReconnect:     cfg.AutoReconnect,
+		autoReconnect:     autoReconnect,
 		reconnectInitial:  reconnectInitial,
 		reconnectMax:      reconnectMax,
 		reconnectStop:     make(chan struct{}),

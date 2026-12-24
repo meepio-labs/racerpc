@@ -953,7 +953,6 @@ srv.SetTLSConfig(&tls.Config{
 })
 
 cli, err := client.DialWithConfig(addr, client.Config{
-    AutoReconnect: true,
     TLSConfig: &tls.Config{
         MinVersion:   tls.VersionTLS12,
         RootCAs:      roots,
@@ -992,10 +991,11 @@ const srv = new Server({
   tls: { key, cert: serverCert, ca, requestCert: true, rejectUnauthorized: true },
 });
 const cli = new Client(["provider.internal", 18888], {
-  autoReconnect: true,
   tls: { ca, cert: clientCert, key: clientKey, servername: "provider.internal" },
 });
 ```
+
+Go、Python 和 Node.js 直连客户端默认自动重连。需要关闭时，Go 设置 `DisableAutoReconnect: true`，Python 传 `auto_reconnect=False`，Node.js 传 `autoReconnect: false`。
 
 几个边界：
 
