@@ -1,0 +1,22 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 273-274
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 231-241,296-302
+racerpc-node/test/client_pending_limit.test.js
+  h_3407f4a8b1f0e2 10,24-69
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 334-342,344,392-406
+racerpc-python/tests/test_client_pending_limit.py
+  h_3407f4a8b1f0e2 13,49-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "922cb154c80d7dc5ce9407811adee49366411927",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
