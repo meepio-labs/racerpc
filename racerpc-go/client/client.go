@@ -66,8 +66,9 @@ type TimeoutError struct {
 	deadline time.Duration
 }
 
-func (e *TimeoutError) Error() string { return fmt.Sprintf("rpc timeout after %s", e.deadline) }
-func (e *TimeoutError) Code() string  { return "TIMEOUT" }
+func (e *TimeoutError) Error() string   { return fmt.Sprintf("rpc timeout after %s", e.deadline) }
+func (e *TimeoutError) Code() string    { return "TIMEOUT" }
+func (e *TimeoutError) RpcCode() string { return e.Code() }
 
 // RpcError carries the same code/message split used by the Java, Python, and
 // Node.js clients. Failover uses the code to distinguish retryable transport
@@ -78,8 +79,9 @@ type RpcError struct {
 	Cause   error
 }
 
-func (e *RpcError) Error() string { return fmt.Sprintf("rpc error: %s: %s", e.Code, e.Message) }
-func (e *RpcError) Unwrap() error { return e.Cause }
+func (e *RpcError) Error() string   { return fmt.Sprintf("rpc error: %s: %s", e.Code, e.Message) }
+func (e *RpcError) Unwrap() error   { return e.Cause }
+func (e *RpcError) RpcCode() string { return e.Code }
 
 // 默认重连参数。
 const (

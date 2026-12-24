@@ -40,6 +40,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	opts := governance.CallOptions{
 		Timeout:        2 * time.Second,
 		Retries:        0, // failfast，避免重试掩盖限流
+		RecordOn:       []string{"LIMIT"},
 		CircuitBreaker: cb,
 	}
 

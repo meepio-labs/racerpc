@@ -73,6 +73,15 @@ class SlidingWindowCircuitBreaker {
     }
   }
 
+  // 完成一次不进入错误率样本的调用。半开探测遇到这类错误时回到 OPEN，
+  // 但保留 openedAt，让已达到冷却时间的下一次调用可以继续探测。
+  onIgnored(key) {
+    const state = this._stateOf(key);
+    if (state.state === CircuitState.HALF_OPEN) {
+      state.state = CircuitState.OPEN;
+    }
+  }
+
   state(key) {
     return this._stateOf(key).state;
   }

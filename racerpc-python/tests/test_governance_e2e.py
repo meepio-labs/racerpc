@@ -54,7 +54,8 @@ class GovernanceE2E(unittest.TestCase):
                 cb = SlidingWindowCircuitBreaker(
                     error_rate_threshold=0.5, window_size=10.0,
                     cooldown=10.0, min_requests=2)
-                opts = CallOptions(timeout=2.0, retries=0, circuit_breaker=cb)
+                opts = CallOptions(timeout=2.0, retries=0, record_on=["LIMIT"],
+                               circuit_breaker=cb)
 
                 # 第一次成功（消耗唯一令牌）
                 r1 = call_with_governance(
@@ -89,7 +90,7 @@ class GovernanceE2E(unittest.TestCase):
             host, port = srv.actual_addr()
             c = cli_mod.Client((host, port))
             try:
-                opts = CallOptions(timeout=0.15, retries=5, retry_interval=0.0)
+                opts = CallOptions(timeout=0.15, retries=5, retry_interval=0.0, idempotent=True)
                 started = time.monotonic()
                 with self.assertRaises(TimeoutError):
                     call_with_governance(

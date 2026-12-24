@@ -1,13 +1,23 @@
-"""重试/超时包装器，与 Go InvokeWithGovernance 语义对齐。
+"""重试/超时包装器，与 Java ConsumerGovernance、Go InvokeWithGovernance
+和 Node invokeWithGovernance 语义对齐。
 
-- 熔断：每次尝试前 allow_request，失败/成功驱动状态机；开路时直接抛 CircuitOpenError。
-- 重试：失败时按 retries 重试，每次重试都受超时约束。
+- 熔断：每次逻辑调用准入一次，结束后至多记录一个样本；开路时直接短路。
+- 重试：仅幂等调用且错误码在 retry_on 中时重试，每次尝试共用同一超时预算。
 - 超时：整体调用受 timeout 约束（若设）。
 """
 import time
 
-from racerpc.governance.circuitbreaker import CircuitState
+from racerpc import errcode
 from racerpc import metrics as _metrics
+from racerpc.governance.circuitbreaker import CircuitState
+
+DEFAULT_SAMPLE_CODES = frozenset((errcode.NETWORK, errcode.TIMEOUT))
+
+
+def _code_set(values):
+    configured = tuple(values or ())
+    return frozenset(errcode.normalize(code)
+                     for code in (configured or DEFAULT_SAMPLE_CODES))
 
 
 def _emit_circuit(key, cb):
@@ -34,71 +44,115 @@ class CircuitOpenError(GovernanceError):
 
 
 class CallOptions:
-    def __init__(self, timeout=None, retries=0, retry_interval=None, circuit_breaker=None):
+    def __init__(self, timeout=None, retries=0, retry_interval=None,
+                 circuit_breaker=None, idempotent=False,
+                 retry_on=None, record_on=None):
         """
-        timeout: 单次调用整体超时秒数；None 表示不限
-        retries: failover 重试次数（不含首次）；0 = failfast
-        retry_interval: 重试间隔秒数
+        timeout: 单次逻辑调用整体超时秒数；None 表示不限
+        retries: failover 重试次数（不含首次）；仅 idempotent=True 时生效
+        retry_interval: 重试间隔秒数，等待时间也消耗整体预算
         circuit_breaker: 外部注入熔断器；None 表示不熔断
+        idempotent: 是否允许重试，默认 False
+        retry_on: 可重试错误码；None 使用 NETWORK、TIMEOUT
+        record_on: 计入熔断错误率的最终错误码；None 使用 NETWORK、TIMEOUT
         """
         self.timeout = timeout
-        self.retries = retries
+        self.retries = max(0, int(retries or 0))
         self.retry_interval = retry_interval
         self.circuit_breaker = circuit_breaker
+        self.idempotent = bool(idempotent)
+        self.retry_on = _code_set(retry_on)
+        self.record_on = _code_set(record_on)
 
 
 def default_call_options():
     return CallOptions(timeout=3.0, retries=0)
 
 
+def _error_code(error):
+    if isinstance(error, TimeoutError):
+        return errcode.TIMEOUT
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and code:
+        return errcode.normalize(code)
+    return errcode.UNKNOWN
+
+
+def _finish_circuit(key, cb, start, error):
+    if cb is None:
+        return
+    cost_ms = int((time.monotonic() - start) * 1000)
+    if error is None:
+        cb.on_success(key, cost_ms)
+    else:
+        cb.on_error(key, cost_ms)
+    _emit_circuit(key, cb)
+
+
+def _ignore_circuit(key, cb):
+    if cb is None:
+        return
+    cb.on_ignored(key)
+    _emit_circuit(key, cb)
+
+
 def invoke_with_governance(key, opts, call):
-    """
-    在底层调用外包超时 + 重试 + 熔断。
-    call: () -> Any，底层一次调用，抛异常视为失败。
+    """在底层调用外包超时、重试和熔断。
+
+    call: (remaining_timeout) -> Any；抛异常视为本次尝试失败。
     返回 call 的返回值；最终失败抛 GovernanceError。
     """
     cb = opts.circuit_breaker
-    attempts = opts.retries + 1
-    if attempts < 1:
-        attempts = 1
+    attempts = opts.retries + 1 if opts.idempotent else 1
 
     deadline = None
     if opts.timeout is not None:
         deadline = time.monotonic() + opts.timeout
+        if deadline <= time.monotonic():
+            expired = TimeoutError("invoke deadline exceeded")
+            err = GovernanceError(
+                "invoke failed after 0 attempt(s): %s" % expired)
+            err.__cause__ = expired
+            raise err
 
+    if cb is not None and not cb.allow_request(key):
+        _emit_circuit(key, cb)
+        raise CircuitOpenError(key)
+
+    logical_start = time.monotonic()
     last_err = None
     performed = 0
-    for i in range(attempts):
+    for attempt in range(attempts):
         remaining = None
         if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-        if cb is not None and not cb.allow_request(key):
-            _emit_circuit(key, cb)
-            raise CircuitOpenError(key)
-        start = time.monotonic()
+            remaining = max(0.001, deadline - time.monotonic())
         performed += 1
         try:
             result = call(remaining)
         except Exception as e:
-            if cb is not None:
-                cb.on_error(key, int((time.monotonic() - start) * 1000))
-                _emit_circuit(key, cb)
             last_err = e
-            # 超时已到不再重试
-            if deadline is not None and time.monotonic() >= deadline:
+            if (attempt == attempts - 1
+                    or _error_code(e) not in opts.retry_on
+                    or (deadline is not None
+                        and time.monotonic() >= deadline)):
                 break
-            if i < attempts - 1 and opts.retry_interval is not None:
-                time.sleep(opts.retry_interval)
+            if opts.retry_interval and opts.retry_interval > 0:
+                wait = opts.retry_interval
+                if deadline is not None:
+                    wait = min(wait, max(0, deadline - time.monotonic()))
+                if wait > 0:
+                    time.sleep(wait)
             continue
-        if cb is not None:
-            cb.on_success(key, int((time.monotonic() - start) * 1000))
-            _emit_circuit(key, cb)
+        _finish_circuit(key, cb, logical_start, None)
         return result
 
     if last_err is None:
         last_err = RuntimeError("invoke failed")
-    err = GovernanceError("invoke failed after %d attempt(s): %s" % (performed, last_err))
+    if _error_code(last_err) in opts.record_on:
+        _finish_circuit(key, cb, logical_start, last_err)
+    else:
+        _ignore_circuit(key, cb)
+    err = GovernanceError(
+        "invoke failed after %d attempt(s): %s" % (performed, last_err))
     err.__cause__ = last_err
     raise err
