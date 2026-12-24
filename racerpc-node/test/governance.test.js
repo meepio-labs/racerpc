@@ -50,6 +50,16 @@ test('circuit breaker opens on the error rate and recovers through a half-open p
   assert.strictEqual(breaker.state(key), CircuitState.CLOSED);
 });
 
+test('an ignored half-open result preserves the elapsed cooldown', async () => {
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 0.03, 1);
+  breaker.onError('svc');
+  await sleep(60);
+  assert.strictEqual(breaker.allowRequest('svc'), true);
+  breaker.onIgnored('svc');
+  assert.strictEqual(breaker.state('svc'), CircuitState.OPEN);
+  assert.strictEqual(breaker.allowRequest('svc'), true, 'another probe may enter immediately');
+});
+
 test('circuit breaker reopens when the half-open probe fails', async () => {
   const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 0.03, 1);
   breaker.onError('svc');
@@ -75,7 +85,7 @@ test('token bucket spends capacity and refills over time', async () => {
 
 test('invokeWithGovernance retries a failed attempt and returns the later result', async () => {
   let attempts = 0;
-  const result = await invokeWithGovernance('svc', new CallOptions({ retries: 2 }), async () => {
+  const result = await invokeWithGovernance('svc', new CallOptions({ retries: 2, idempotent: true }), async () => {
     attempts += 1;
     if (attempts < 3) throw new RpcError('NETWORK', 'reset');
     return 'ok';
@@ -86,10 +96,10 @@ test('invokeWithGovernance retries a failed attempt and returns the later result
 });
 
 test('invokeWithGovernance reports the last error after exhausting retries', async () => {
-  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 1, 2);
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 1, 1);
   let attempts = 0;
   await assert.rejects(
-    invokeWithGovernance('svc', new CallOptions({ retries: 1, circuitBreaker: breaker }), async () => {
+    invokeWithGovernance('svc', new CallOptions({ retries: 1, idempotent: true, circuitBreaker: breaker }), async () => {
       attempts += 1;
       throw new RpcError('TIMEOUT', 'slow');
     }),
@@ -117,7 +127,7 @@ test('invokeWithGovernance short circuits while the breaker is open', async () =
 test('invokeWithGovernance stops retrying once the overall timeout is spent', async () => {
   let attempts = 0;
   await assert.rejects(
-    invokeWithGovernance('svc', new CallOptions({ timeoutMs: 10, retries: 5 }), async () => {
+    invokeWithGovernance('svc', new CallOptions({ timeoutMs: 10, retries: 5, idempotent: true }), async () => {
       attempts += 1;
       await sleep(40);
       throw new RpcError('TIMEOUT', 'slow');
@@ -125,6 +135,74 @@ test('invokeWithGovernance stops retrying once the overall timeout is spent', as
     GovernanceError,
   );
   assert.strictEqual(attempts, 1, 'the deadline expired before the first retry');
+});
+
+test('retries require an idempotent call and a retryable transport code', async () => {
+  let nonIdempotentAttempts = 0;
+  await assert.rejects(
+    invokeWithGovernance('svc', new CallOptions({ retries: 3 }), async () => {
+      nonIdempotentAttempts += 1;
+      throw new RpcError('NETWORK', 'reset');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(nonIdempotentAttempts, 1);
+
+  let businessAttempts = 0;
+  await assert.rejects(
+    invokeWithGovernance('svc', new CallOptions({
+      retries: 3,
+      idempotent: true,
+    }), async () => {
+      businessAttempts += 1;
+      throw new RpcError('BAD_REQUEST', 'invalid request');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(businessAttempts, 1);
+});
+
+test('the circuit breaker records one sample per logical call', async () => {
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 5, 2);
+  let attempts = 0;
+  await assert.rejects(
+    invokeWithGovernance('svc', new CallOptions({
+      retries: 2,
+      idempotent: true,
+      circuitBreaker: breaker,
+    }), async () => {
+      attempts += 1;
+      throw new RpcError('NETWORK', 'reset');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(attempts, 3);
+  assert.strictEqual(breaker.state('svc'), CircuitState.CLOSED,
+    'three attempts of one logical call must not become three samples');
+});
+
+test('the circuit breaker samples only configured final errors', async () => {
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 5, 1);
+  await assert.rejects(
+    invokeWithGovernance('svc', new CallOptions({ circuitBreaker: breaker }), async () => {
+      throw new RpcError('BAD_REQUEST', 'invalid request');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(breaker.state('svc'), CircuitState.CLOSED,
+    'an unconfigured final error must remain outside circuit samples');
+
+  await assert.rejects(
+    invokeWithGovernance('svc', new CallOptions({
+      circuitBreaker: breaker,
+      recordOn: ['LIMIT'],
+    }), async () => {
+      throw new RpcError('LIMIT', 'provider busy');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(breaker.state('svc'), CircuitState.OPEN,
+    'an explicitly configured final error should open the circuit');
 });
 
 test('callWithGovernance unwraps to the original RpcError and keeps circuit failures distinct', async () => {
@@ -152,7 +230,7 @@ test('callWithGovernance returns the decoded response on success', async () => {
 
 test('invokeWithGovernance passes the remaining deadline budget to every attempt', async () => {
   const budgets = [];
-  const result = await invokeWithGovernance('svc', new CallOptions({ timeoutMs: 2000, retries: 1 }), async (remainingMs) => {
+  const result = await invokeWithGovernance('svc', new CallOptions({ timeoutMs: 2000, retries: 1, idempotent: true }), async (remainingMs) => {
     budgets.push(remainingMs);
     if (budgets.length === 1) throw new RpcError('NETWORK', 'reset');
     return 'ok';
@@ -179,7 +257,7 @@ test('callWithGovernance caps a slow handler with the overall timeout across ret
     await assert.rejects(
       callWithGovernance(c, SERVICE_KEY, SERVICE_KEY, 'slow',
         [EchoReq.create({ message: 'x' })], EchoResp,
-        new CallOptions({ timeoutMs: 150, retries: 5 })),
+        new CallOptions({ timeoutMs: 150, retries: 5, idempotent: true })),
       (error) => error instanceof RpcError && error.code === 'TIMEOUT',
     );
     const elapsed = Date.now() - started;

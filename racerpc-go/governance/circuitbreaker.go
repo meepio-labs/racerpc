@@ -93,6 +93,17 @@ func (c *SlidingWindowCircuitBreaker) OnError(key string, costMs int64) {
 	}
 }
 
+// OnIgnored 完成一次不纳入错误率样本的调用。HALF_OPEN 探测遇到这类错误时
+// 回到 OPEN，但保留原 openedAt，使下一次调用可以继续探测；CLOSED 状态不记账。
+func (c *SlidingWindowCircuitBreaker) OnIgnored(key string) {
+	s := c.stateOf(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == StateHalfOpen {
+		s.state = StateOpen
+	}
+}
+
 func (c *SlidingWindowCircuitBreaker) record(s *cbState, success bool) {
 	if time.Since(s.windowStart) >= c.windowSize {
 		c.reset(s)

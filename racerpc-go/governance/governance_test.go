@@ -2,13 +2,20 @@ package governance
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 )
+
+type testRpcError struct {
+	code string
+}
+
+func (e testRpcError) Error() string { return e.code }
+
+func (e testRpcError) RpcCode() string { return e.code }
 
 // 令牌桶：容量2，前两次成功第三次拒绝（与 Java GovernanceIntegrationTest 语义一致）。
 func TestTokenBucketRejectsWhenExhausted(t *testing.T) {
@@ -70,6 +77,23 @@ func TestCircuitBreakerOpenAndRecover(t *testing.T) {
 }
 
 // 熔断 HALF_OPEN 探测失败 → 重回 OPEN。
+func TestCircuitBreakerHalfOpenIgnoredErrorAllowsNextProbe(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, 30*time.Millisecond, 1)
+	key := "svc"
+	cb.OnError(key, 1)
+	time.Sleep(40 * time.Millisecond)
+	if !cb.AllowRequest(key) {
+		t.Fatal("cooldown should allow a probe")
+	}
+	cb.OnIgnored(key)
+	if cb.State(key) != StateOpen {
+		t.Fatalf("ignored probe should reopen, got %v", cb.State(key))
+	}
+	if !cb.AllowRequest(key) {
+		t.Fatal("ignored probe should preserve the elapsed cooldown")
+	}
+}
+
 func TestCircuitBreakerHalfOpenFailReopens(t *testing.T) {
 	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, 50*time.Millisecond, 1)
 	key := "svc"
@@ -88,11 +112,11 @@ func TestRetrySucceedsOnRetry(t *testing.T) {
 	call := func(ctx context.Context, out proto.Message) error {
 		n := atomic.AddInt32(&calls, 1)
 		if n == 1 {
-			return errors.New("transient")
+			return testRpcError{code: "NETWORK"}
 		}
 		return nil
 	}
-	opts := CallOptions{Timeout: time.Second, Retries: 2, RetryInterval: time.Millisecond}
+	opts := CallOptions{Timeout: time.Second, Retries: 2, RetryInterval: time.Millisecond, Idempotent: true}
 	err := InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
 	if err != nil {
 		t.Fatalf("expected success, got %v", err)
@@ -104,13 +128,135 @@ func TestRetrySucceedsOnRetry(t *testing.T) {
 
 // 重试：全部失败，返回最后错误。
 func TestRetryExhausted(t *testing.T) {
+	var calls int32
 	call := func(ctx context.Context, out proto.Message) error {
-		return errors.New("always fail")
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "TIMEOUT"}
 	}
-	opts := CallOptions{Timeout: time.Second, Retries: 1, RetryInterval: time.Millisecond}
+	opts := CallOptions{Timeout: time.Second, Retries: 1, RetryInterval: time.Millisecond, Idempotent: true}
 	err := InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
 	if err == nil {
 		t.Fatal("expected error after retries exhausted")
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls, got %d", calls)
+	}
+}
+
+func TestExpiredContextSkipsCallAndCircuitSample(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, time.Hour, 1)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Millisecond))
+	defer cancel()
+
+	var calls int32
+	call := func(context.Context, proto.Message) error {
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "NETWORK"}
+	}
+	opts := CallOptions{Timeout: time.Second, CircuitBreaker: cb}
+	err := InvokeWithGovernance(ctx, "svc", opts, call, nil)
+	if err == nil {
+		t.Fatal("expected an expired-context error")
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatalf("an expired deadline should not invoke the call, got %d call(s)", calls)
+	}
+	if cb.State("svc") != StateClosed {
+		t.Fatal("an expired deadline should not contribute a circuit sample")
+	}
+}
+
+func TestRetryWaitIsBoundedByOverallDeadline(t *testing.T) {
+	var calls int32
+	call := func(context.Context, proto.Message) error {
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "NETWORK"}
+	}
+	opts := CallOptions{
+		Timeout:       40 * time.Millisecond,
+		Retries:       4,
+		RetryInterval: time.Second,
+		Idempotent:    true,
+	}
+	started := time.Now()
+	err := InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if err == nil {
+		t.Fatal("expected the deadline to end the retry loop")
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("retry wait exceeded the overall deadline: %s", elapsed)
+	}
+	if atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("deadline should expire during the retry wait, got %d calls", calls)
+	}
+}
+
+func TestCircuitSamplesOnlyConfiguredFinalErrors(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, time.Hour, 1)
+	call := func(context.Context, proto.Message) error {
+		return testRpcError{code: "BAD_REQUEST"}
+	}
+	opts := CallOptions{Timeout: time.Second, CircuitBreaker: cb}
+	_ = InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if cb.State("svc") != StateClosed {
+		t.Fatal("an unconfigured final error should not open the circuit")
+	}
+
+	call = func(context.Context, proto.Message) error {
+		return testRpcError{code: "LIMIT"}
+	}
+	opts.RecordOn = []string{"LIMIT"}
+	_ = InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if cb.State("svc") != StateOpen {
+		t.Fatal("a configured final error should open the circuit")
+	}
+}
+
+func TestRetryRequiresIdempotentCall(t *testing.T) {
+	var calls int32
+	call := func(ctx context.Context, out proto.Message) error {
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "NETWORK"}
+	}
+	opts := CallOptions{Timeout: time.Second, Retries: 3}
+	_ = InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if calls != 1 {
+		t.Fatalf("non-idempotent call should run once, got %d", calls)
+	}
+}
+
+func TestRetrySkipsBusinessError(t *testing.T) {
+	var calls int32
+	call := func(ctx context.Context, out proto.Message) error {
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "BAD_REQUEST"}
+	}
+	opts := CallOptions{Timeout: time.Second, Retries: 3, Idempotent: true}
+	_ = InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if calls != 1 {
+		t.Fatalf("business error should not be retried, got %d", calls)
+	}
+}
+
+func TestCircuitRecordsOneSamplePerLogicalCall(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, time.Hour, 2)
+	var calls int32
+	call := func(ctx context.Context, out proto.Message) error {
+		atomic.AddInt32(&calls, 1)
+		return testRpcError{code: "NETWORK"}
+	}
+	opts := CallOptions{
+		Timeout:        time.Second,
+		Retries:        2,
+		Idempotent:     true,
+		CircuitBreaker: cb,
+	}
+	_ = InvokeWithGovernance(context.Background(), "svc", opts, call, nil)
+	if calls != 3 {
+		t.Fatalf("expected three attempts, got %d", calls)
+	}
+	if cb.State("svc") != StateClosed {
+		t.Fatal("one logical call should contribute one sample, below min requests")
 	}
 }
 

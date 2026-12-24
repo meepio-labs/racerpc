@@ -88,6 +88,17 @@ class SlidingWindowCircuitBreaker:
                 s.state = CircuitState.OPEN
                 s.opened_at = time.monotonic()
 
+    def on_ignored(self, key):
+        """完成一次不进入错误率样本的调用。
+
+        半开探测遇到这类错误时回到 OPEN，但保留 opened_at，让已达到
+        冷却时间的下一次调用可以继续探测。
+        """
+        s = self._state_of(key)
+        with s.mu:
+            if s.state == CircuitState.HALF_OPEN:
+                s.state = CircuitState.OPEN
+
     def state(self, key):
         s = self._state_of(key)
         with s.mu:

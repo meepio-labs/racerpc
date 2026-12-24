@@ -565,16 +565,34 @@ server.setHandlerTimeout(10000);   // <=0 表示关闭 handler 超时
 
 请求正文无法按 `RpcRequestWire` 解码时，Provider 返回 `BAD_REQUEST: malformed request: <原因>`，并正常结束本次请求的指标和 inflight 配额，不会因解析异常累积在途计数。
 
+### Go Consumer 超时、重试与熔断
+
+`Client.CallWithGovernance(ctx, serviceKey, methodName, args, out, opts)` 在底层调用外增加整体超时、重试和熔断。建议从 `governance.DefaultCallOptions()` 开始配置，它提供 3 秒整体超时和 failfast。零值 `CallOptions{}` 的 `Timeout` 为 0，表示不限制整体时长。
+
+```go
+opts := governance.DefaultCallOptions()
+opts.Retries = 2
+opts.RetryInterval = 50 * time.Millisecond
+opts.Idempotent = true
+opts.RetryOn = []string{errcode.NETWORK, errcode.TIMEOUT}
+opts.RecordOn = []string{errcode.NETWORK, errcode.TIMEOUT}
+opts.CircuitBreaker = breaker
+
+err := client.CallWithGovernance(
+    ctx, serviceKey, "echo", []proto.Message{req}, resp, opts)
+```
+
+只有 `Idempotent=true` 时 `Retries` 才生效。`RetryOn` 和 `RecordOn` 省略或传空切片时都使用 `NETWORK`、`TIMEOUT`。重试共用同一个 deadline，重试间隔也会按剩余预算截断。熔断器对每次逻辑调用只准入一次，结束时只记录一个最终结果。`RecordOn: []string{errcode.LIMIT}` 可以把 Provider 限流计入错误率。
+
 ### Node.js Consumer 超时、重试与熔断
 
-Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。每次尝试只拿到剩余预算，首次尝试耗尽预算后不会再发起重试，`retries` 默认 0，`retryIntervalMs` 默认 0，熔断器通过 `circuitBreaker` 传入。
+Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。`retries` 默认 0，`retryIntervalMs` 默认 0，`idempotent` 默认 false。重试等待和每次尝试共用同一份预算。
 
 ```javascript
 const {
   Client,
   CallOptions,
   SlidingWindowCircuitBreaker,
-  TokenBucketRateLimiter,
   callWithGovernance,
 } = require('racerpc-node');
 
@@ -593,16 +611,19 @@ const response = await callWithGovernance(
     timeoutMs: 3000,
     retries: 2,
     retryIntervalMs: 50,
+    idempotent: true,
+    retryOn: ['NETWORK', 'TIMEOUT'],
+    recordOn: ['NETWORK', 'TIMEOUT'],
     circuitBreaker: breaker,
   }),
 );
 ```
 
-`SlidingWindowCircuitBreaker(errorRateThreshold, windowSize, cooldown, minRequests)` 的窗口和冷却时间单位是秒。冷却后只放行一个探测请求，探测成功恢复 `CLOSED`，失败重新进入 `OPEN`。熔断状态键和重试计数都由调用方划分，建议把服务键、接口或方法编码进同一个键。治理包装会重试 `call` 返回的所有失败，非幂等接口应保持 `retries` 为 0。
+`SlidingWindowCircuitBreaker(errorRateThreshold, windowSize, cooldown, minRequests)` 的窗口和冷却时间单位是秒。冷却后只放行一个探测请求，探测成功恢复 `CLOSED`，探测失败重新进入 `OPEN`。熔断状态键由调用方划分，建议把服务键、接口或方法编码进同一个键。只有显式 `idempotent: true` 的调用才允许按 `retryOn` 重试，默认只重试 `NETWORK` 和 `TIMEOUT`。熔断器在重试结束后按最终错误记录一个样本，最终错误不在 `recordOn` 中时不计入错误率。传 `recordOn: ['LIMIT']` 表示只把限流结果计入样本。
 
 ### Python Consumer 超时、重试与熔断
 
-Python `Client.call` 默认等待 10 秒，可用 `timeout=` 覆盖单次等待秒数。`racerpc.client_governance.call_with_governance` 在底层调用外增加重试、熔断和整体超时。`CallOptions.timeout` 表示整次逻辑调用的截止时间，重试间隔和每次尝试都消耗同一份预算，剩余预算会作为 `timeout` 传给 `Client.call`。
+Python `Client.call` 默认等待 10 秒，可用 `timeout=` 覆盖单次等待秒数。`racerpc.client_governance.call_with_governance` 在底层调用外增加重试、熔断和整体超时。`CallOptions.timeout` 表示整次逻辑调用的截止时间，重试间隔和每次尝试都消耗同一份预算，剩余预算会作为 `timeout` 传给 `Client.call`。`idempotent` 默认 false，只有显式开启后 `retries` 才生效。
 
 ```python
 from racerpc.client import Client
@@ -616,10 +637,15 @@ try:
         client, service_key, service_key, "echo",
         [EchoReq(message="hello")], EchoResp(),
         CallOptions(timeout=3.0, retries=2, retry_interval=0.05,
+                    idempotent=True,
+                    retry_on=["NETWORK", "TIMEOUT"],
+                    record_on=["NETWORK", "TIMEOUT"],
                     circuit_breaker=breaker))
 finally:
     client.close()
 ```
+
+`retry_on` 省略或传空值时默认只重试 `NETWORK` 和 `TIMEOUT`。熔断器按一次逻辑调用准入，重试结束最多记录一个最终样本。`record_on` 省略或传空值时默认只把最终 `NETWORK`、`TIMEOUT` 计入错误率，传 `record_on=["LIMIT"]` 可改为只统计限流结果。半开探测遇到不计样本的错误会回到 `OPEN`，并保留已消耗的冷却时间供下一次探测。
 
 ## 4.1 从 .proto 生成框架接入代码（批次 4）
 
@@ -1224,6 +1250,11 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
   - **指标**：Go/Python/Node 的 allow/limit 都写入 `rpc_governance_ratelimit_total{service,result}`。Python 修复了无 limiter 时误报 allow；Go 的 server-stream/bidi 与 Node/Python 的 `STREAM_OPEN` 补齐判定指标。Node 指标改为首次埋点时惰性初始化，避免 `/metrics` 首次抓取前丢失计数。
   - **方法级扩展**：Go 新增 `SetRateLimitKeyResolver`，Python `set_rate_limiter(limiter, key_resolver)` 新增可选第二参数，Node `setRateLimiter(fn, keyResolver)` 新增可选第二参数。默认仍使用 `serviceKey`，resolver 返回空值时同样回退。
   - **测试**：Go `server/ratelimit_test.go`、Node `test/rate_limit_consistency.test.js`、Python `tests/test_rate_limit_consistency.py` 覆盖方法级 key、unary allow/limit、流式 allow/limit、无 limiter 零判定和指标标签。
+- ~~**批次八 ②：Consumer 重试与熔断样本一致性**~~：✅ 已交付（Go/Python/Node 对齐 Java Consumer 语义）
+  - **重试策略**：只有显式标记 `idempotent` 的调用才允许重试，默认只重试 `NETWORK`、`TIMEOUT`，业务错误、序列化错误和限流结果直接返回。`retryOn` 可覆盖可重试错误码集合，重试间隔与每次尝试共用同一个整体 deadline。
+  - **熔断样本**：一次逻辑调用只向熔断器准入一次，重试结束最多记录一个最终样本。`recordOn` 默认只统计最终 `NETWORK`、`TIMEOUT`，可显式扩展为 `LIMIT` 等错误码。最终错误不在集合中时不改变 CLOSED 窗口统计，半开探测遇到忽略错误会回到 OPEN 并保留已消耗的冷却时间。
+  - **API**：Go `CallOptions{Idempotent, RetryOn, RecordOn}` 与 `SlidingWindowCircuitBreaker.OnIgnored`，Node `CallOptions({ idempotent, retryOn, recordOn })` 与 `onIgnored`，Python `CallOptions(idempotent=, retry_on=, record_on=)` 与 `on_ignored`。
+  - **测试**：三端新增非幂等不重试、业务错误不重试、一次逻辑调用只记一个样本、忽略错误后继续探测、自定义 `LIMIT` 样本等回归用例，并更新限流端到端测试。
 
 ---
 
