@@ -725,9 +725,12 @@ Go Consumer 的入站队列同样有 32 MiB 累计正文字节预算，`Config.S
 
 Python Consumer 通过 `Client(stream_recv_queue=64)` 设置默认值，也可以在创建流之前调用 `set_stream_recv_queue(64)`。Python Provider 在启动前调用 `Server.set_bidi_recv_queue(64)`。两个值都必须为正整数。队列溢出后，已缓存消息仍可依次读取，随后 Consumer `recv` 抛出 `RpcError(code="LIMIT")`，Provider `recv` 抛出带 `LIMIT` 文案的 `StreamClosedError`。
 
+Python Consumer 同样有 32 MiB 累计正文字节预算，`Client(stream_recv_buffer_bytes=...)` 或创建流之前调用 `set_stream_recv_buffer_bytes` 可调，两者都必须为正整数。条数没满但字节超限时，已缓存消息仍可读完，随后 `recv` 抛出 `LIMIT`（`bidi receive buffer full, stream reset`），框架同时回 `STREAM_RST`。
+
 ```python
-cli = Client(addr, stream_recv_queue=64)
+cli = Client(addr, stream_recv_queue=64, stream_recv_buffer_bytes=32 * 1024 * 1024)
 cli.set_stream_recv_queue(64)
+cli.set_stream_recv_buffer_bytes(32 * 1024 * 1024)
 
 srv = server.Server(addr)
 srv.set_bidi_recv_queue(64)
