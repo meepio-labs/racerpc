@@ -59,6 +59,8 @@ public class RpcClient {
     }
 
     private volatile long streamWriteTimeoutMillis = BidiStream.DEFAULT_WRITE_TIMEOUT_MILLIS;
+    public static final int DEFAULT_STREAM_RECV_QUEUE_SIZE = BidiStream.DEFAULT_INBOUND_QUEUE_SIZE;
+    private volatile int streamRecvQueueSize = DEFAULT_STREAM_RECV_QUEUE_SIZE;
 
     /** 双向流发送等待出站缓冲可写的最长时间（毫秒）。0 表示不等待，缓冲已满时立即失败。 */
     public void setStreamWriteTimeoutMillis(long millis) {
@@ -66,6 +68,18 @@ public class RpcClient {
             throw new IllegalArgumentException("stream write timeout must not be negative");
         }
         this.streamWriteTimeoutMillis = millis;
+    }
+
+    /** 设置 Consumer 每条新 bidi 流缓存的未读消息数（默认 64），必须为正数。 */
+    public void setStreamRecvQueue(int size) {
+        if (size <= 0) {
+            throw new IllegalArgumentException("stream receive queue size must be positive");
+        }
+        this.streamRecvQueueSize = size;
+    }
+
+    public int getStreamRecvQueue() {
+        return streamRecvQueueSize;
     }
 
     public long getStreamWriteTimeoutMillis() { return streamWriteTimeoutMillis; }
@@ -483,7 +497,7 @@ public class RpcClient {
             final BidiStream<T>[] holder = new BidiStream[1];
             holder[0] = new BidiStream<T>(c.transport, serializer, responseType, streamId, requestId,
                     defaultSerializeType, open.getConsistencyLevel(), streamWriteTimeoutMillis,
-                    stream -> c.bidiStreams.remove(streamId, stream));
+                    streamRecvQueueSize, stream -> c.bidiStreams.remove(streamId, stream));
             c.bidiStreams.put(streamId, holder[0]);
             created.set(holder[0]);
         });
