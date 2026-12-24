@@ -37,6 +37,19 @@ test('all four-language-parity metrics exposed via /metrics', async () => {
   }
 });
 
+test('circuit state gauge clears the previous state', async () => {
+  metrics.circuitState('svc.Z', 'open');
+  metrics.circuitState('svc.Z', 'closed');
+  const body = await metrics.render();
+  const value = (state) => {
+    const match = body.match(new RegExp('rpc_governance_circuit_state\\{service="svc\\.Z",state="' + state + '"\\} (\\d+)'));
+    return match ? Number(match[1]) : null;
+  };
+  assert.strictEqual(value('closed'), 1);
+  assert.strictEqual(value('open'), 0, 'stale open series must be reset');
+  assert.strictEqual(value('half_open'), 0);
+});
+
 test('/metrics HTTP handler serves same content', async () => {
   const server = http.createServer((req, res) => {
     if (req.url === '/metrics') { metrics.metricsHandler(req, res); return; }

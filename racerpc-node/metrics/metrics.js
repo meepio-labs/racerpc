@@ -75,8 +75,14 @@ function ratelimitDecision(service, result) {
   if (ratelimitTotal) ratelimitTotal.labels(service, result).inc();
 }
 
+const CIRCUIT_STATES = ['closed', 'open', 'half_open'];
+
+// 当前态置 1，其余态置 0，恢复后不会残留旧状态为 1。
 function circuitStateMetric(service, state) {
-  if (circuitState) circuitState.labels(service, state).set(1);
+  if (!circuitState) return;
+  for (const candidate of CIRCUIT_STATES) {
+    circuitState.labels(service, candidate).set(candidate === state ? 1 : 0);
+  }
 }
 
 // HTTP /metrics handler（兼容原生 http.ServerResponse）

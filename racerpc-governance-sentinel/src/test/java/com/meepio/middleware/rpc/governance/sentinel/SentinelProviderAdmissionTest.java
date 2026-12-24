@@ -8,6 +8,7 @@ import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRuleManager;
 import com.meepio.middleware.rpc.RpcErrorCode;
 import com.meepio.middleware.rpc.RpcException;
+import com.meepio.middleware.rpc.observation.MetricsProvider;
 import org.junit.Test;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -82,9 +83,52 @@ public class SentinelProviderAdmissionTest {
                 assertSame(outer, ContextUtil.getContext().getCurEntry());
                 assertThrows(FlowException.class, () -> SphU.entry("existing-http"));
             }
-            assertEquals(Collections.singletonList(existing), FlowRuleManager.getRules());
+            List<FlowRule> installed = FlowRuleManager.getRules();
+            assertEquals(2, installed.size());
+            assertTrue(installed.stream().anyMatch(item -> "existing-http".equals(item.getResource())));
+            assertTrue(installed.stream().anyMatch(item -> "racerpc:provider:method:local#hot".equals(item.getResource())));
         } finally {
             FlowRuleManager.loadRules(previous);
+        }
+    }
+
+    @Test
+    public void publishesAllowAndLimitDecisions() {
+        RecordingMetrics metrics = new RecordingMetrics();
+        SentinelProviderAdmission adapter = new SentinelProviderAdmission(
+                Collections.singletonList(rule("metered", "hot", 0)), metrics);
+
+        check(adapter, "metered", "cold");
+        assertThrows(RpcException.class, () -> check(adapter, "metered", "hot"));
+
+        assertEquals(1.0, metrics.counter("rpc_governance_ratelimit_total", "metered", "allow"), 0);
+        assertEquals(1.0, metrics.counter("rpc_governance_ratelimit_total", "metered", "limit"), 0);
+        assertEquals(0.0, metrics.counter("rpc_governance_ratelimit_total", "unmetered", "allow"), 0);
+    }
+
+    private static final class RecordingMetrics implements MetricsProvider {
+        private final Map<String, Double> counters = new HashMap<>();
+
+        @Override
+        public void incrementCounter(String name, Map<String, String> tags) {
+            counters.merge(name + "|" + tags.get("service") + "|" + tags.get("result"), 1.0, Double::sum);
+        }
+
+        @Override
+        public void recordHistogram(String name, long value, Map<String, String> tags) {
+        }
+
+        @Override
+        public void setGauge(String name, double value, Map<String, String> tags) {
+        }
+
+        @Override
+        public String type() {
+            return "test";
+        }
+
+        double counter(String name, String service, String result) {
+            return counters.getOrDefault(name + "|" + service + "|" + result, 0.0);
         }
     }
 
