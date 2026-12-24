@@ -50,9 +50,15 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 	id := int64(atomic.AddUint64(&c.nextID, 1))
 	streamID := int32(id)
 	sh := &streamState{handler: handler, newMsg: newMsg, done: make(chan struct{})}
+	c.pendingMu.Lock()
+	if !c.hasCapacityLocked() {
+		c.pendingMu.Unlock()
+		return &RpcError{Code: "LIMIT", Message: "client connection pending limit reached"}
+	}
 	c.streamMu.Lock()
 	c.streams[streamID] = sh
 	c.streamMu.Unlock()
+	c.pendingMu.Unlock()
 	defer func() {
 		c.streamMu.Lock()
 		delete(c.streams, streamID)

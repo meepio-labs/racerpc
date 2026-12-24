@@ -153,6 +153,8 @@ class BidiStream:
 
 DEFAULT_HEARTBEAT_INTERVAL = 30.0
 DEFAULT_HEARTBEAT_TIMEOUT = 5.0
+# 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
+DEFAULT_MAX_PENDING = 1024
 
 
 class Client:
@@ -202,6 +204,7 @@ class Client:
         self._pending = {}
         self._streams = {}  # stream_id -> _StreamState
         self._streams_lock = threading.Lock()
+        self._max_pending = DEFAULT_MAX_PENDING
         # 自动重连
         self._auto_reconnect = auto_reconnect
         self._reconnect_initial = reconnect_initial
@@ -228,6 +231,24 @@ class Client:
     def metadata(self):
         """返回 attachments 快照。"""
         return dict(self._metadata)
+
+    def set_max_pending(self, n):
+        """限制单连接上未完成的 unary 与流数量，<=0 表示不限。
+
+        与 Java setConnectionLimits(maxConnections, pendingPerConnection)
+        的 pendingPerConnection 语义一致，超限调用立即抛 RpcError("LIMIT")。
+        """
+        with self._lock:
+            self._max_pending = int(n)
+
+    def _has_capacity_locked(self):
+        """判断单连接是否还有在途名额。调用方必须持有 self._lock，
+        并按 _lock -> _streams_lock 的顺序读取流数量。"""
+        if self._max_pending < 1:
+            return True
+        with self._streams_lock:
+            streams = len(self._streams)
+        return len(self._pending) + streams < self._max_pending
 
     def _attachments(self, service_key, method_name, extra=None):
         """合并静态 metadata、本次调用附加 metadata 与路由键。
@@ -292,25 +313,28 @@ class Client:
         start = time.time()
         result = "success"
         body = wire.build_request(service_key, method_name, args)
-        with self._lock:
-            req_id = self._next_id
-            self._next_id += 1
-            cond = threading.Event()
-            self._pending[req_id] = [None, cond]
-        f = frame.Frame(frame_type=frame.FRAME_REQUEST, request_id=req_id, body=body,
-                        attachments=self._attachments(service_key, method_name, metadata))
-        with self._lock:
-            sock = self._sock_ref
-            if sock is None:
-                result = "error"
-                del self._pending[req_id]
-                raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            try:
-                sock.sendall(self._encode(f))
-            except OSError as exc:
-                self._pending.pop(req_id, None)
-                raise RpcError("NETWORK", "send failed") from exc
         try:
+            with self._lock:
+                if not self._has_capacity_locked():
+                    result = "error"
+                    raise RpcError("LIMIT", "client connection pending limit reached")
+                req_id = self._next_id
+                self._next_id += 1
+                cond = threading.Event()
+                self._pending[req_id] = [None, cond]
+            f = frame.Frame(frame_type=frame.FRAME_REQUEST, request_id=req_id, body=body,
+                            attachments=self._attachments(service_key, method_name, metadata))
+            with self._lock:
+                sock = self._sock_ref
+                if sock is None:
+                    result = "error"
+                    del self._pending[req_id]
+                    raise RpcError("NETWORK", "connection unavailable: reconnecting")
+                try:
+                    sock.sendall(self._encode(f))
+                except OSError as exc:
+                    self._pending.pop(req_id, None)
+                    raise RpcError("NETWORK", "send failed") from exc
             if not cond.wait(timeout=timeout):
                 result = "error"
                 del self._pending[req_id]
@@ -337,12 +361,14 @@ class Client:
         metadata: 本次调用额外的 attachments（traceId/tenantId 等）。"""
         body = wire.build_request(service_key, method_name, args)
         with self._lock:
+            if not self._has_capacity_locked():
+                raise RpcError("LIMIT", "client connection pending limit reached")
             req_id = self._next_id
             self._next_id += 1
             stream_id = req_id & 0x7FFFFFFF
-        state = _StreamState(new_msg)
-        with self._streams_lock:
-            self._streams[stream_id] = state
+            state = _StreamState(new_msg)
+            with self._streams_lock:
+                self._streams[stream_id] = state
         f = frame.Frame(frame_type=frame.FRAME_STREAM_OPEN,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,

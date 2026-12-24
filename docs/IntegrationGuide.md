@@ -268,6 +268,8 @@ Go、Python 和 Node.js 提供同一维度的并发隔离，通过启动前 API 
 
 方法处理超时优先于接口配置，其次取实例默认值；显式设为 0 可关闭该层继承的处理超时。计时从业务线程开始处理请求，到序列化返回值为止。等待者收到超时后，仍在运行的业务继续计入并发，直到真正退出。Consumer 的 `timeout-millis` 单独控制等待响应的时长。客户端连接池按目标地址复用连接；达到上限会回收最久未使用的空闲连接，全部繁忙时返回 `LIMIT`。每条出站连接的待响应数包含 unary 与尚未结束的流。
 
+单条出站连接的待响应数默认上限为 1024，unary 与进行中的流共享这个名额。溢出时调用方立即收到 `LIMIT: client connection pending limit reached`，请求不会写入连接，其余连接上的调用不受影响。Java 通过 `client-max-pending-per-connection` 或 `setConnectionLimits(maxConnections, pendingPerConnection)` 设置；Go 用 `SetMaxPendingPerConnection(n)`，Python 用 `set_max_pending(n)`，Node.js 用 `setMaxPending(n)`，小于等于 0 表示不限。流在收到 `STREAM_CLOSE` 或 `STREAM_RST` 后归还名额。
+
 | 扩展点 | 调用位置 | 可用信息和行为 |
 | --- | --- | --- |
 | `UnaryAdmission.check` | Provider 入业务队列前 | 完整服务键、方法、入口协议、该入口提供的元数据。抛出 `RpcException` 可立即拒绝。 |
