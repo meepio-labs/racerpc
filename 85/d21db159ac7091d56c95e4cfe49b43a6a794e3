@@ -1,0 +1,22 @@
+README.md
+  h_3407f4a8b1f0e2 95
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 661-673
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 158
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 20-35,164,166-169,184,200-204,345-346,390-391,573-579,824-827,850-852,854-860,907-911,943
+racerpc-python/tests/test_write_timeout.py
+  h_3407f4a8b1f0e2 1-156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "85d21db159ac7091d56c95e4cfe49b43a6a794e3",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
