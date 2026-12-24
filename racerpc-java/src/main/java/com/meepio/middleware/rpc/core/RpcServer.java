@@ -488,9 +488,8 @@ public class RpcServer {
     @SuppressWarnings({"rawtypes", "unchecked"})
     private void runBidiSession(BidiSession session, BidiStreamService service, Frame openFrame) {
         try {
-            if (session.finished.get()) {
-                return;
-            }
+            // RST 可能先于本任务执行。已接受的会话仍需进入 handler，让业务从 receiver 观察到取消，
+            // 不能因为 finished 已置位而跳过调用。
             InvocationContext.current(contextMapper.fromAttachments(openFrame.getAttachments()));
             RpcRequest request = session.serializer.deserialize(openFrame.getBody(), RpcRequest.class);
             if (request == null) {
