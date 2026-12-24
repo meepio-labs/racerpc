@@ -24,8 +24,8 @@ class NacosRegistry extends Registry {
     if (!address) throw new TypeError('nacos serverAddr is required');
     this._serverAddr = normalizeServerAddress(address);
     this._namespace = options.namespace || '';
-    this._groupName = options.groupName || DEFAULT_GROUP;
-    this._clusterName = options.clusterName || 'DEFAULT';
+    this._groupName = options.groupName || options.group || DEFAULT_GROUP;
+    this._clusterName = options.clusterName || options.cluster || 'DEFAULT';
     this._username = options.username || '';
     this._password = options.password || '';
     this._accessToken = options.accessToken || '';
@@ -34,6 +34,7 @@ class NacosRegistry extends Registry {
     this._transport = options.transport || requestHttp;
     this._cache = new Map();
     this._subscriptions = new Map();
+    this._ephemeral = new Map();
     this._closed = false;
   }
 
@@ -55,19 +56,26 @@ class NacosRegistry extends Registry {
       ephemeral: options.consistencyLevel !== CP,
       metadata: JSON.stringify(metadata),
     });
+    this._ephemeral.set(this._instanceKey(instance), options.consistencyLevel !== CP);
   }
 
   async unregister(instance) {
     this._assertOpen();
+    const key = this._instanceKey(instance);
+    const ephemeral = this._ephemeral.has(key)
+      ? this._ephemeral.get(key)
+      : true;
     await this._request('DELETE', '/nacos/v1/ns/instance', {
       serviceName: instance.serviceKey,
       groupName: this._groupName,
       namespaceId: this._namespace,
       clusterName: this._clusterName,
+      ephemeral,
       ip: instance.host,
       port: instance.port,
     });
     this._cache.delete(instance.serviceKey);
+    this._ephemeral.delete(key);
   }
 
   subscribe(serviceKey, options, listener) {
@@ -136,6 +144,12 @@ class NacosRegistry extends Registry {
     }
     this._subscriptions.clear();
     this._cache.clear();
+    this._ephemeral.clear();
+  }
+
+  // 同一个 host:port 可能注册到不同 serviceKey，注销时需要按服务区分持久化语义。
+  _instanceKey(instance) {
+    return instance.serviceKey + '@' + instance.address();
   }
 
   async _request(method, path, params, allowTokenRefresh = true) {

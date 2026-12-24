@@ -2,14 +2,17 @@
 # ci/conformance.sh — 跨语言 conformance 一键编排
 #
 # 顺序：
-#   1. Go：构建 conformance 二进制到 racerpc-go/build/racerpc-conformance
+#   1. Go：构建 conformance 二进制与 nacos smoke runner（racerpc-go/build/）
 #   2. Node：npm install protobufjs
 #   3. Python：建 venv 并装 protobuf
 #   4. 各语言单测（Go / Node / Python）—— 保证语言内自洽；Go 额外跑 vet 与 nacos 构建标签
+#      并跑三端 nacos smoke 的 static-check（不连真实 Nacos）
 #   5. Java：mvn test（racerpc-example 跑跨语言 conformance + racerpc-protocol 跑 golden hex）
 #
 # 任一步失败立即退出（set -euo pipefail）。
 # 可重入：Go 二进制与依赖增量构建。
+#
+# 真实 Nacos 验收不在这里跑：用 ci/nacos-smoke.sh（需要真实地址与 namespace）。
 #
 # 用法：
 #   ./ci/conformance.sh                # 全量
@@ -52,6 +55,16 @@ build_go_conformance() {
   ( cd racerpc-go && go build -o build/racerpc-conformance ./cmd/conformance )
   test -x racerpc-go/build/racerpc-conformance || fail "Go conformance binary not produced"
   log "  -> racerpc-go/build/racerpc-conformance"
+}
+
+# nacos-smoke runner 由 //go:build nacos 保护，构建时显式带 tag；
+# 这样 SDK 升级、签名变化会在 conformance 阶段立刻暴露，但不会连真实 Nacos。
+build_go_nacos_runner() {
+  log "building Go nacos smoke runner"
+  mkdir -p racerpc-go/build
+  ( cd racerpc-go && go build -tags nacos -o build/racerpc-nacos-smoke ./cmd/nacos-smoke )
+  test -x racerpc-go/build/racerpc-nacos-smoke || fail "Go nacos runner not produced"
+  log "  -> racerpc-go/build/racerpc-nacos-smoke"
 }
 
 # ---------- 2. Node 依赖 ----------
@@ -102,6 +115,14 @@ run_python_unit() {
   ( cd racerpc-python && .venv/bin/python -m pytest -q tests/ )
 }
 
+# 三端 smoke runner 的离线自检：验证命令解析、StaticRegistry 兜底可用。
+run_nacos_smoke_static() {
+  log "nacos smoke static-check (go / node / python)"
+  racerpc-go/build/racerpc-nacos-smoke static-check
+  ( cd racerpc-node && node cmd/nacos-smoke.js static-check )
+  ( cd racerpc-python && .venv/bin/python cmd/nacos_smoke.py static-check )
+}
+
 # ---------- 5. Java mvn test（含跨语言 conformance） ----------
 run_java() {
   log "mvn test (full reactor, surefire)"
@@ -125,6 +146,7 @@ if [ "$JAVA_ONLY" -eq 1 ]; then
 fi
 
 build_go_conformance
+build_go_nacos_runner
 setup_node
 setup_python
 
@@ -134,6 +156,7 @@ if [ "$RUN_UNIT" -eq 1 ]; then
   run_go_nacos
   run_node_unit
   run_python_unit
+  run_nacos_smoke_static
 fi
 
 run_java

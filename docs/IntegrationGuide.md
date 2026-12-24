@@ -740,6 +740,21 @@ rpc:
 mvn -Pnacos-discovery-it -pl racerpc-example -am test -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false -Dracerpc.it.nacos.address=127.0.0.1:8848
 ```
 
+### 真实 Nacos 跨语言验收
+
+上面这条命令只覆盖两个 Java JVM。要验证 Java、Go、Python、Node 四种 SDK 在同一 Nacos 上互相发现，用 `ci/nacos-smoke.sh`。它会构建 Go runner、准备 Python 依赖、跑三端 `static-check`，再执行 `NacosCrossLanguageIT`，覆盖注册、发现、注销、重启、权重、`transportType`、metadata、group 隔离、可选 namespace 隔离和鉴权失败。
+
+```sh
+export RACERPC_NACOS_ADDR=127.0.0.1:8848
+export RACERPC_NACOS_NAMESPACE=racerpc-acceptance
+export RACERPC_NACOS_GROUP=racerpc-it
+bash ci/nacos-smoke.sh
+```
+
+脚本会解析 surefire 报告确认用例真的执行过，被 `assume` 跳过时按失败处理。Nacos 2.x 客户端还需要 `addr + 1000` 的 gRPC 端口可达。完整矩阵与排查方式见 [真实 Nacos 跨语言验收](NacosAcceptance.md)。
+
+四端都支持 group 与 cluster，未配置时回落到 `DEFAULT_GROUP` / `DEFAULT`。Java 通过 `RegistryConfig.extra` 的 `group`/`cluster` 传入，Go、Python、Node 兼容 `group`/`groupName`、`cluster`/`clusterName` 两种键名。注销时沿用注册时保存的临时实例语义。
+
 ### Go / Python / Node Provider 注册生命周期
 
 Go、Python 和 Node SDK 的 Provider 可以绑定 Registry。调用 `Start`/`start()` 时，服务端先完成端口监听，再登记实例，然后才向调用方报告启动成功。注册失败会让启动失败并关闭监听端口，避免 Consumer 发现一个实际不可用的地址。示例中的端口写 0 时，框架会用内核分配的实际端口登记。

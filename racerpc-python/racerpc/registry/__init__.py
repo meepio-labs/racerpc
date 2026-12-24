@@ -16,6 +16,7 @@ from .base import (
     RegistryFactory,
 )
 from .static import StaticRegistry
+from .nacos import NacosRegistry, NacosRegistryFactory, create_nacos_client
 
 __all__ = [
     "ConsistencyLevel",
@@ -29,4 +30,7 @@ __all__ = [
     "Registry",
     "RegistryFactory",
     "StaticRegistry",
+    "NacosRegistry",
+    "NacosRegistryFactory",
+    "create_nacos_client",
 ]

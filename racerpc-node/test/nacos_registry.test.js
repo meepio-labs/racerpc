@@ -5,7 +5,7 @@ const assert = require('node:assert');
 
 const racerpc = require('../index.js');
 const {
-  CP, InstanceInfo, RegisterOptions,
+  AP, CP, InstanceInfo, RegisterOptions,
 } = require('../registry/registry.js');
 
 const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
@@ -134,5 +134,59 @@ test('nacos subscribe pushes the initial snapshot and stops after unsubscribe', 
   const callsAtUnsubscribe = calls;
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.strictEqual(calls, callsAtUnsubscribe);
+  registry.close();
+});
+
+test('nacos unregister preserves the registered ephemeral flag and group alias', async () => {
+  const requests = [];
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    group: 'racerpc-it',
+    cluster: 'gray',
+    transport: async (request) => {
+      requests.push(request);
+      return { statusCode: 200, body: 'ok', headers: {} };
+    },
+  });
+  const instance = new InstanceInfo({
+    serviceKey: SERVICE_KEY, host: '10.0.0.8', port: 18888,
+  });
+  await registry.register(instance, new RegisterOptions(CP, false));
+  await registry.unregister(instance);
+
+  const registerUrl = new URL(requests[0].url);
+  const unregisterUrl = new URL(requests[1].url);
+  assert.strictEqual(registerUrl.searchParams.get('groupName'), 'racerpc-it');
+  assert.strictEqual(registerUrl.searchParams.get('clusterName'), 'gray');
+  assert.strictEqual(unregisterUrl.searchParams.get('groupName'), 'racerpc-it');
+  assert.strictEqual(unregisterUrl.searchParams.get('ephemeral'), 'false');
+  registry.close();
+});
+
+test('nacos keeps ephemeral flags per service key for a shared address', async () => {
+  const requests = [];
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    transport: async (request) => {
+      requests.push(request);
+      return { statusCode: 200, body: 'ok', headers: {} };
+    },
+  });
+  const persistent = new InstanceInfo({
+    serviceKey: 'g/persistent.Echo:1.0.0', host: '10.0.0.8', port: 18888,
+  });
+  const temporary = new InstanceInfo({
+    serviceKey: 'g/temporary.Echo:1.0.0', host: '10.0.0.8', port: 18888,
+  });
+
+  await registry.register(persistent, new RegisterOptions(CP, false));
+  await registry.register(temporary, new RegisterOptions(AP, true));
+  await registry.unregister(temporary);
+  await registry.unregister(persistent);
+
+  const unregisterFlags = requests
+    .filter((request) => request.method === 'DELETE')
+    .map((request) => new URL(request.url).searchParams.get('ephemeral'));
+  assert.deepStrictEqual(unregisterFlags, ['true', 'false']);
   registry.close();
 });
