@@ -19,8 +19,8 @@ def call_with_governance(client, key, service_key, method_name, args, out=None, 
     if opts is None:
         opts = default_call_options()
 
-    def _call():
-        return client.call(service_key, method_name, args, out)
+    def _call(timeout=None):
+        return client.call(service_key, method_name, args, out, timeout=timeout)
 
     try:
         return invoke_with_governance(key, opts, _call)

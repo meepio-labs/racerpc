@@ -159,12 +159,17 @@ class Client {
   }
 
   // args: array of proto.Message；outCtor: 返回值类型的构造器（用于 new）
-  // opts: { metadata } 或 { context: CallContext }，用于单次调用透传 traceId 等上下文
+  // opts: { metadata, context, timeoutMs }。前两项透传 traceId 等上下文，
+  // timeoutMs 覆盖本次调用的等待上限（治理层按剩余预算传入）。
   call(serviceKey, methodName, args, outCtor, opts) {
     const start = Date.now();
     let result = 'success';
     return new Promise((resolve, reject) => {
       if (this._closed) return reject(new Error('client closed'));
+      const timeoutMs = opts && opts.timeoutMs !== undefined ? opts.timeoutMs : this._callTimeoutMs;
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+        return reject(new RangeError('invalid timeoutMs'));
+      }
       const body = wire.buildRequest(serviceKey, methodName, args);
       const reqId = this._nextId++;
       const extra = _callMetadata(opts);
@@ -180,7 +185,7 @@ class Client {
           metrics.clientRequestDone(serviceKey, methodName, result, start);
           reject(new RpcError('TIMEOUT', 'rpc call timeout'));
         }
-      }, this._callTimeoutMs);
+      }, timeoutMs);
       if (!this._sock || this._sock.destroyed) {
         // 重连中：立即失败
         if (this._pending.delete(reqId)) {

@@ -285,12 +285,17 @@ class Client:
 
         self._fail_all("connection closed")
 
-    def call(self, service_key, method_name, args, out=None, metadata=None):
+    def call(self, service_key, method_name, args, out=None, metadata=None, timeout=None):
         """args: list of proto.Message；out: proto.Message 用于接收返回值。
 
         metadata: 本次调用额外的 attachments（traceId/spanId/tenantId 等），
         覆盖客户端静态 metadata；路由键始终由框架写入。
+        timeout: 本次调用的等待秒数；None 用默认 10 秒，治理层按剩余预算传入。
         """
+        if timeout is None:
+            timeout = 10.0
+        if not (timeout > 0):
+            raise ValueError("call timeout must be > 0")
         start = time.time()
         result = "success"
         body = wire.build_request(service_key, method_name, args)
@@ -313,7 +318,7 @@ class Client:
                 self._pending.pop(req_id, None)
                 raise RpcError("NETWORK", "send failed") from exc
         try:
-            if not cond.wait(timeout=10):
+            if not cond.wait(timeout=timeout):
                 result = "error"
                 del self._pending[req_id]
                 raise TimeoutError("rpc call timeout")

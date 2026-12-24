@@ -43,15 +43,20 @@ async function invokeWithGovernance(key, opts, call) {
   const attempts = Math.max(1, options.retries + 1);
   const deadline = options.timeoutMs > 0 ? Date.now() + options.timeoutMs : null;
   let lastError = null;
+  let performed = 0;
 
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (deadline !== null && Date.now() >= deadline) break;
     if (breaker && !breaker.allowRequest(key)) {
       emitCircuit(key, breaker);
       throw new CircuitOpenError(key);
     }
     const start = Date.now();
+    performed += 1;
+    // 把剩余预算交给底层调用，单次尝试不会越过整体 deadline。
+    const remaining = deadline === null ? undefined : Math.max(1, deadline - Date.now());
     try {
-      const result = await call();
+      const result = await call(remaining);
       if (breaker) {
         breaker.onSuccess(key, Date.now() - start);
         emitCircuit(key, breaker);
@@ -72,7 +77,7 @@ async function invokeWithGovernance(key, opts, call) {
   }
 
   if (lastError === null) lastError = new Error('invoke failed');
-  throw new GovernanceError('invoke failed after ' + attempts + ' attempt(s): ' + lastError.message, lastError);
+  throw new GovernanceError('invoke failed after ' + performed + ' attempt(s): ' + lastError.message, lastError);
 }
 
 function emitCircuit(key, breaker) {

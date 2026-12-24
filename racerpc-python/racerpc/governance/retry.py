@@ -67,13 +67,20 @@ def invoke_with_governance(key, opts, call):
         deadline = time.monotonic() + opts.timeout
 
     last_err = None
+    performed = 0
     for i in range(attempts):
+        remaining = None
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
         if cb is not None and not cb.allow_request(key):
             _emit_circuit(key, cb)
             raise CircuitOpenError(key)
         start = time.monotonic()
+        performed += 1
         try:
-            result = call()
+            result = call(remaining)
         except Exception as e:
             if cb is not None:
                 cb.on_error(key, int((time.monotonic() - start) * 1000))
@@ -92,6 +99,6 @@ def invoke_with_governance(key, opts, call):
 
     if last_err is None:
         last_err = RuntimeError("invoke failed")
-    err = GovernanceError("invoke failed after %d attempts: %s" % (attempts, last_err))
+    err = GovernanceError("invoke failed after %d attempt(s): %s" % (performed, last_err))
     err.__cause__ = last_err
     raise err

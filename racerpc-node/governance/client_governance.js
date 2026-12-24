@@ -16,7 +16,8 @@ async function callWithGovernance(client, key, serviceKey, methodName, args, out
   const options = opts instanceof CallOptions ? opts : new CallOptions(opts || defaultCallOptions());
   try {
     return await invokeWithGovernance(key, options,
-      () => client.call(serviceKey, methodName, args, outCtor));
+      (remainingMs) => client.call(serviceKey, methodName, args, outCtor,
+        remainingMs === undefined ? undefined : { timeoutMs: remainingMs }));
   } catch (error) {
     if (error instanceof CircuitOpenError) throw error;
     // 解包治理层：底层已是 RpcError 等业务异常时直接抛原异常

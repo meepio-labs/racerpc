@@ -4,6 +4,7 @@
 """
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -29,6 +30,14 @@ class _Handler(srv_mod.Handler):
         req = EchoReq()
         req.ParseFromString(param_bytes[0])
         return EchoResp(message=req.message, **{"from": "py-server"})
+
+
+class _SlowHandler(srv_mod.Handler):
+    def handle(self, param_types, param_bytes):
+        time.sleep(0.3)
+        req = EchoReq()
+        req.ParseFromString(param_bytes[0])
+        return EchoResp(message=req.message, **{"from": "py-slow"})
 
 
 class GovernanceE2E(unittest.TestCase):
@@ -67,6 +76,27 @@ class GovernanceE2E(unittest.TestCase):
                         c, SERVICE_KEY, SERVICE_KEY, "echo",
                         [EchoReq(message="hi")], EchoResp(), opts)
                 self.assertEqual(cb.state(SERVICE_KEY), CircuitState.OPEN)
+            finally:
+                c.close()
+        finally:
+            srv.stop()
+
+    def test_client_overall_timeout_caps_each_attempt(self):
+        srv = srv_mod.Server(("127.0.0.1", 0))
+        srv.register(SERVICE_KEY, "slow", _SlowHandler())
+        srv.start()
+        try:
+            host, port = srv.actual_addr()
+            c = cli_mod.Client((host, port))
+            try:
+                opts = CallOptions(timeout=0.15, retries=5, retry_interval=0.0)
+                started = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    call_with_governance(
+                        c, SERVICE_KEY, SERVICE_KEY, "slow",
+                        [EchoReq(message="x")], EchoResp(), opts)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 0.7, "overall timeout bounds all attempts")
             finally:
                 c.close()
         finally:

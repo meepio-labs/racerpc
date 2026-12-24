@@ -520,7 +520,7 @@ RpcFallback cachedOrder(OrderCache cache) {
 
 ### Node.js Consumer 超时、重试与熔断
 
-Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，用作失败后的重试截止时间，`retries` 默认 0，`retryIntervalMs` 默认 0，熔断器通过 `circuitBreaker` 传入。
+Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。每次尝试只拿到剩余预算，首次尝试耗尽预算后不会再发起重试，`retries` 默认 0，`retryIntervalMs` 默认 0，熔断器通过 `circuitBreaker` 传入。
 
 ```javascript
 const {
@@ -558,6 +558,36 @@ Provider 端可以用令牌桶控制服务键的进入速率。`Server.setRateLi
 ```javascript
 const limiter = new TokenBucketRateLimiter(1000, 500);
 server.setRateLimiter((serviceKey) => limiter.tryAcquire(serviceKey));
+```
+
+### Python Consumer 超时、重试与熔断
+
+Python `Client.call` 默认等待 10 秒，可用 `timeout=` 覆盖单次等待秒数。`racerpc.client_governance.call_with_governance` 在底层调用外增加重试、熔断和整体超时。`CallOptions.timeout` 表示整次逻辑调用的截止时间，重试间隔和每次尝试都消耗同一份预算，剩余预算会作为 `timeout` 传给 `Client.call`。
+
+```python
+from racerpc.client import Client
+from racerpc.client_governance import call_with_governance
+from racerpc.governance import CallOptions, SlidingWindowCircuitBreaker
+
+client = Client(("127.0.0.1", 18889))
+breaker = SlidingWindowCircuitBreaker(0.5, 10.0, 5.0, 20)
+try:
+    response = call_with_governance(
+        client, service_key, service_key, "echo",
+        [EchoReq(message="hello")], EchoResp(),
+        CallOptions(timeout=3.0, retries=2, retry_interval=0.05,
+                    circuit_breaker=breaker))
+finally:
+    client.close()
+```
+
+Provider 端可以用 `Server.set_rate_limiter(fn)` 在业务处理前执行令牌桶检查，函数返回 `False` 时 RACE 调用收到 `LIMIT`。
+
+```python
+from racerpc.governance import TokenBucketRateLimiter
+
+limiter = TokenBucketRateLimiter(capacity=1000, refill_per_sec=500)
+server.set_rate_limiter(lambda service_key: limiter.try_acquire(service_key))
 ```
 
 ## 4.1 从 .proto 生成框架接入代码（批次 4）

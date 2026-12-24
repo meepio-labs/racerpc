@@ -95,7 +95,7 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 | Consumer 熔断与降级 | Java 同步代理可通过 `rpc.governance.consumer-rules` 为接口或方法配置滑动窗口熔断。达到错误率门槛后在本地短路，冷却后放行一次探测。可用 `fallback-bean` 绑定业务实现的 `RpcFallback`，例如查询超时时返回缓存。熔断统计使用重试结束后的远端结果。 |
 | 自定义策略 | `UnaryAdmission` 在服务端入队前检查请求。`UnaryInterceptor` 可观察业务执行、客户端逻辑调用及单次尝试的结果与耗时。`UnaryCallPolicy` 可定制代理调用策略。Spring 项目可直接提供相应类型的 Bean。 |
 
-Node.js SDK 的 `callWithGovernance` 在 `Client.call` 外提供 `timeoutMs`、`retries`、`retryIntervalMs` 和 `circuitBreaker`。熔断和令牌桶状态按进程维护，业务可用服务键或接口与方法组合作为隔离键。重试由调用方显式开启，非幂等接口应保持 `retries` 为 0。
+Node.js SDK 的 `callWithGovernance` 在 `Client.call` 外提供 `timeoutMs`、`retries`、`retryIntervalMs` 和 `circuitBreaker`。熔断和令牌桶状态按进程维护，业务可用服务键或接口与方法组合作为隔离键。重试由调用方显式开启，非幂等接口应保持 `retries` 为 0。`timeoutMs` 是整次逻辑调用的截止时间，每次尝试按剩余预算执行。Python SDK 的 `call_with_governance` 提供相同语义，`CallOptions.timeout` 统一约束重试间隔和每次尝试。
 
 例如，查询和导出共用一个 Provider 时，可以给导出方法设两个名额。已接纳的导出在排队和执行期间都占用配额，第三个并发导出可立即收到 `LIMIT`，查询仍可申请剩余的实例名额。
 
