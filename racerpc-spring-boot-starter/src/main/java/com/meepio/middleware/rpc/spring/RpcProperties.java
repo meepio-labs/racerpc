@@ -52,6 +52,7 @@ public class RpcProperties {
     private GovernanceProps governance = new GovernanceProps();
     private TraceProps trace = new TraceProps();
     private SerializeProps serialize = new SerializeProps();
+    private SecurityProps security = new SecurityProps();
 
     public AppProps getApplication() { return application; }
     public void setApplication(AppProps application) { this.application = application; }
@@ -73,6 +74,21 @@ public class RpcProperties {
 
     public SerializeProps getSerialize() { return serialize; }
     public void setSerialize(SerializeProps serialize) { this.serialize = serialize; }
+
+    public SecurityProps getSecurity() { return security; }
+    public void setSecurity(SecurityProps security) { this.security = security; }
+
+    /** Provider 认证准入的启动策略。 */
+    public static class SecurityProps {
+        /** 未配置 Authenticator 时是否启动失败。默认 false，只告警。 */
+        private boolean requireAuth;
+        /** 未配置 Authenticator 时是否打启动告警。默认 true。 */
+        private boolean warnOnDisabled = true;
+        public boolean isRequireAuth() { return requireAuth; }
+        public void setRequireAuth(boolean requireAuth) { this.requireAuth = requireAuth; }
+        public boolean isWarnOnDisabled() { return warnOnDisabled; }
+        public void setWarnOnDisabled(boolean warnOnDisabled) { this.warnOnDisabled = warnOnDisabled; }
+    }
 
     public static class AppProps {
         private String name;

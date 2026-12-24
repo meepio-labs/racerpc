@@ -49,6 +49,43 @@ func (s *Server) AuthenticationEnabled() bool {
 	return s.authenticator != nil
 }
 
+// SetRequireAuthentication 要求 Start 前必须配置 Authenticator。
+// 打开后未配置认证时 Start 返回错误，避免无认证实例静默对外提供服务。
+func (s *Server) SetRequireAuthentication(require bool) {
+	s.mu.Lock()
+	s.requireAuth = require
+	s.mu.Unlock()
+}
+
+// SetWarnOnDisabledAuthentication 控制未配置认证时是否在启动阶段打告警，默认开启。
+func (s *Server) SetWarnOnDisabledAuthentication(warn bool) {
+	s.mu.Lock()
+	s.warnOnDisabledAuth = warn
+	s.mu.Unlock()
+}
+
+// checkAuthentication 在监听之前执行一次准入兜底。
+func (s *Server) checkAuthentication() error {
+	s.mu.RLock()
+	auth := s.authenticator
+	require := s.requireAuth
+	warn := s.warnOnDisabledAuth
+	s.mu.RUnlock()
+	if auth != nil {
+		return nil
+	}
+	if require {
+		return errors.New("authentication is required but no Authenticator is set;" +
+			" call SetAuthenticator or turn require-auth off")
+	}
+	if warn {
+		s.log().Warn("rpc server starts without authentication",
+			"addr", s.addr,
+			"hint", "call SetAuthenticator or enable require-auth to enforce it")
+	}
+	return nil
+}
+
 // StaticTokenAuthenticator 返回本地 token -> principal 映射认证器。
 // 适合接入初期与测试；生产可替换为 JWT/OAuth 校验实现。
 func StaticTokenAuthenticator(principalsByToken map[string]string) Authenticator {

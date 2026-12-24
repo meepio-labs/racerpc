@@ -127,6 +127,8 @@ rpc:
 
 Java 自带 `StaticTokenAuthenticator` 和 `AclAccessPolicy`，后者支持接口级、方法级规则和 `*` 通配。认证先于路由命中判断，未知方法对未认证调用方也回 `UNAUTHORIZED`。流式请求认证失败回 `STREAM_RST`，不推送业务数据。标准 gRPC 入口把两个错误映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`。[接入示例](docs/IntegrationGuide.md) · [错误码](docs/error-codes.md)
 
+未配置认证器时，四个 SDK 在启动阶段检查一次。默认打 `rpc server starts without authentication` 告警并继续服务；打开强制开关后启动失败。Java 用 `rpc.security.require-auth`，Go 用 `Server.SetRequireAuthentication`，Python 用 `require_auth=True`，Node.js 用 `requireAuth: true`。[配置说明](docs/IntegrationGuide.md)
+
 ## 调用上下文与 metadata 透传
 
 `traceId`、`spanId`、`grayTag`、`tenantId` 和任意扩展 key 可以随 RACE attachments 跨语言透传。四端使用相同的 key，Go 客户端调用 Java Provider 时，业务线程读到的就是 Go 侧写入的值。Provider 还能读到框架补充的 `serviceKey`、`methodName`。

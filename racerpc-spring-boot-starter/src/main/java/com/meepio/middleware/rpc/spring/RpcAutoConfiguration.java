@@ -248,6 +248,8 @@ public class RpcAutoConfiguration {
         rpcServer.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
         authenticator.ifAvailable(rpcServer::setAuthenticator);
         accessPolicy.ifAvailable(rpcServer::setAccessPolicy);
+        rpcServer.setRequireAuthentication(props.getSecurity().isRequireAuth());
+        rpcServer.setWarnOnDisabledAuthentication(props.getSecurity().isWarnOnDisabled());
         metrics.ifAvailable(rpcServer::setMetricsProvider);
         return rpcServer;
     }
