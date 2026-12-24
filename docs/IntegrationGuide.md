@@ -647,6 +647,17 @@ Node.js 的 `sender.send(msg)` 与 `socket.write()` 一样同步返回布尔值�
 
 Go、Python、Node.js 的 `STREAM_RST` 附件（`errorCode` + `error`）上限为 64 KiB。业务异常消息超过上限时，三端统一把 `error` 替换为 `error message exceeds RACE attachment limit`，保留 `errorCode`，保证终止帧一定能发出，客户端不会因为 RST 编码失败一直等待流结束。框架内部拒绝路径仍把 `CODE: message` 写进 `error`，兼容只读取 `error` 的客户端。
 
+### 服务端写超时（Go）
+
+Go Provider 默认给每一帧写操作 10 秒的写超时，`Server.SetWriteTimeout` 可以调整，传入 `<=0` 关闭。超时时间在连接准入时复制到该连接，修改只对之后建立的连接生效。
+
+对端长时间不读时，`conn.Write` 会一直阻塞并占住该连接的写锁，同一连接上的心跳 PONG、unary 响应和其他流都会排队等待。现在写超时到期后 `Send` 返回 deadline 错误，框架直接关闭这条连接：已经写出的半帧会让对端帧边界错位，继续复用只会把错误扩散到后续请求。handler 拿到错误后按普通写失败处理即可。
+
+```go
+srv := server.New("127.0.0.1:18888")
+srv.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
+```
+
 ### 流式发送失败与写背压（Java）
 
 Java 的 native 服务端为每条连接提供一个 `ReplyChannel`，`StreamSender.send` 写帧前先看这条连接在 Netty 里的出站缓冲。缓冲达到高水位时 `send` 会阻塞等待，直到缓冲回落到低水位以下再写下一帧。等待期间仍然持有该流的发送锁，但异步写完成回调只更新原子计数，不会和等待线程互相卡住。
