@@ -1,0 +1,16 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 32,197,207,216
+docs/site/index.html
+  h_3407f4a8b1f0e2 23,345-349,368-381,419-420
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cf398be6190a00490c405eb5660105f728b79e50",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
