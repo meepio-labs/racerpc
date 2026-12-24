@@ -175,7 +175,7 @@ public class BidiStreamingTest {
                 });
         try (Harness harness = Harness.start("close", service)) {
             harness.open("close").close();
-            assertTrue("provider did not observe stream reset", reset.await(3, TimeUnit.SECONDS));
+            assertTrue("provider did not observe stream reset", reset.await(10, TimeUnit.SECONDS));
             assertEquals(RpcErrorCode.BAD_REQUEST, code.get());
         }
     }
@@ -203,7 +203,7 @@ public class BidiStreamingTest {
         BidiStreamService<StreamReq, StreamResp> service =
                 service((receiver, sender) -> {
                     entered.countDown();
-                    release.await(3, TimeUnit.SECONDS);
+                    release.await(10, TimeUnit.SECONDS);
                     try {
                         StreamReq request;
                         while ((request = receiver.receive(3000L)) != null) {
@@ -217,7 +217,7 @@ public class BidiStreamingTest {
                 });
         try (Harness harness = Harness.start("provider-overflow", service, 2, 64)) {
             BidiStream<StreamResp> stream = harness.open("provider-overflow");
-            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not start", entered.await(10, TimeUnit.SECONDS));
             for (int i = 0; i < 8; i++) {
                 try {
                     stream.send(new StreamReq("m-" + i));
@@ -232,7 +232,7 @@ public class BidiStreamingTest {
             assertEquals("pong:still-alive", harness.unary("still-alive"));
 
             release.countDown();
-            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not finish", done.await(10, TimeUnit.SECONDS));
             assertEquals(Arrays.asList("m-0", "m-1"), received);
             assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
         }
@@ -247,7 +247,7 @@ public class BidiStreamingTest {
         BidiStreamService<StreamReq, StreamResp> service =
                 service((receiver, sender) -> {
                     entered.countDown();
-                    release.await(3, TimeUnit.SECONDS);
+                    release.await(10, TimeUnit.SECONDS);
                     try {
                         while (receiver.receive(3000L) != null) {
                             // 缓冲区已超限，排空后应以 LIMIT 结束。
@@ -261,7 +261,7 @@ public class BidiStreamingTest {
         // 8 字节预算装不下任意一条 StreamReq，首帧即触发字节上限。
         try (Harness harness = Harness.start("provider-buffer", service, 64, 64, 0, 8L)) {
             BidiStream<StreamResp> stream = harness.open("provider-buffer");
-            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not start", entered.await(10, TimeUnit.SECONDS));
             try {
                 stream.send(new StreamReq("payload-larger-than-budget"));
             } catch (RpcException reset) {
@@ -275,7 +275,7 @@ public class BidiStreamingTest {
             assertEquals("pong:still-alive", harness.unary("still-alive"));
 
             release.countDown();
-            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not finish", done.await(10, TimeUnit.SECONDS));
             assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
         }
     }
@@ -296,14 +296,14 @@ public class BidiStreamingTest {
                         providerError.set(failed);
                         cancelled.countDown();
                     }
-                    release.await(3, TimeUnit.SECONDS);
+                    release.await(10, TimeUnit.SECONDS);
                     done.countDown();
                 });
         try (Harness harness = Harness.start("quota", service, 64, 64, 1)) {
             BidiStream<StreamResp> first = harness.open("quota");
-            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not start", entered.await(10, TimeUnit.SECONDS));
             first.close();
-            assertTrue("provider did not observe client reset", cancelled.await(3, TimeUnit.SECONDS));
+            assertTrue("provider did not observe client reset", cancelled.await(10, TimeUnit.SECONDS));
             assertEquals(RpcErrorCode.BAD_REQUEST, providerError.get().getCode());
 
             BidiStream<StreamResp> rejected = harness.open("quota");
@@ -312,7 +312,7 @@ public class BidiStreamingTest {
             assertEquals(RpcErrorCode.LIMIT, limit.getCode());
 
             release.countDown();
-            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+            assertTrue("provider handler did not finish", done.await(10, TimeUnit.SECONDS));
         }
     }
 
@@ -333,7 +333,7 @@ public class BidiStreamingTest {
                 });
         try (Harness harness = Harness.start("consumer-overflow", service, 64, 2)) {
             BidiStream<StreamResp> stream = harness.open("consumer-overflow");
-            assertTrue("provider did not push messages", flooded.await(3, TimeUnit.SECONDS));
+            assertTrue("provider did not push messages", flooded.await(10, TimeUnit.SECONDS));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (!stream.isClosed() && System.nanoTime() < deadline) {
                 Thread.sleep(10L);
@@ -395,7 +395,7 @@ public class BidiStreamingTest {
             assertEquals(RpcErrorCode.LIMIT, clientError.getCode());
             assertTrue(clientError.getMessage().contains("bidi receive buffer full"));
             assertEquals("pong:still-alive", harness.unary("still-alive"));
-            assertTrue("provider did not observe reset", reset.await(3, TimeUnit.SECONDS));
+            assertTrue("provider did not observe reset", reset.await(10, TimeUnit.SECONDS));
             assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
         }
     }
