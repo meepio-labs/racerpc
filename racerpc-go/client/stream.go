@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
+	"net"
 	"sync/atomic"
 	"time"
 
@@ -115,23 +115,32 @@ type streamState struct {
 	handler StreamHandler
 	newMsg  NewMsgFn
 	done    chan struct{} // OnComplete/OnError 后关闭
-	once    sync.Once
+	// finished 保证终止原因只写一次。close(done) 必须在写 terminalErr 之后，
+	// 读端先等 done 关闭再读 terminalErr，因此不需要额外的锁。
+	finished atomic.Bool
 	// bidi 模式：recvCh 按序保存入站消息，done 关闭后可读取终止原因。
 	// bidi=true 时 deliverStreamFrame 走 chan 分流，不走 handler 回调。
 	bidi        bool
 	recvCh      chan proto.Message
 	terminalErr error
+	// conn 是发起该流的连接。bidi 入站溢出时用它回 STREAM_RST，
+	// 必须记录在流上，避免重连后把 RST 写到新连接。
+	conn net.Conn
 }
 
 func newStreamState(h StreamHandler, newMsg NewMsgFn) *streamState {
 	return &streamState{handler: h, newMsg: newMsg, done: make(chan struct{})}
 }
 
-func (s *streamState) finish(err error) {
-	s.once.Do(func() {
-		s.terminalErr = err
-		close(s.done)
-	})
+// finish 记录终止原因并唤醒等待者。返回 false 表示该流已经结束，
+// 调用方据此避免重复发送终止帧。
+func (s *streamState) finish(err error) bool {
+	if !s.finished.CompareAndSwap(false, true) {
+		return false
+	}
+	s.terminalErr = err
+	close(s.done)
+	return true
 }
 
 // terminalError 在 done 关闭后读取流终止原因。close(done) 与写入 terminalErr 之间
@@ -160,6 +169,14 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 			select {
 			case sh.recvCh <- msg:
 			case <-sh.done:
+			default:
+				// 业务迟迟不 Recv 时不能在这里阻塞读循环，否则同连接上的
+				// unary 响应、其他流和心跳都会被这一个流拖住。队列满即结束
+				// 本流并回 RST，让 Provider 停止推送、归还 inflight。
+				overflow := &RpcError{Code: "LIMIT", Message: "bidi receive queue full, stream reset"}
+				if sh.finish(overflow) {
+					c.sendStreamReset(sh.conn, f.StreamID, f.RequestID, overflow.Code, overflow.Message)
+				}
 			}
 		case frame.FrameStreamClose:
 			sh.finish(io.EOF)
@@ -196,4 +213,23 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 		// 与非流式调用一致：错误既回调给 handler，也作为 InvokeStream 的返回值。
 		sh.finish(err)
 	}
+}
+
+// sendStreamReset 异步回 STREAM_RST。读循环触发的重置不能同步等写锁和写超时，
+// 否则慢连接会再次卡住整条读循环。失败由写超时机制关闭连接兜底。
+func (c *Client) sendStreamReset(conn net.Conn, streamID int32, requestID int64, code, message string) {
+	if conn == nil {
+		return
+	}
+	f := &frame.Frame{
+		FrameType:        frame.FrameStreamRst,
+		SerializeType:    frame.SerializeProtobuf,
+		ConsistencyLevel: frame.ConsistencyAP,
+		StreamID:         streamID,
+		RequestID:        requestID,
+		Attachments:      map[string]string{"errorCode": code, "error": message},
+	}
+	go func() {
+		_ = c.writeFrameBounded(conn, f, c.writeTimeout())
+	}()
 }

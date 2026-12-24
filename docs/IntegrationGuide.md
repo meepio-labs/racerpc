@@ -635,7 +635,7 @@ Provider 侧收到 `STREAM_RST` 后取消该流 handler 的 `ctx`，`StreamSende
 
 Provider 的 server-streaming handler 可以在推送循环中检查取消状态并提前退出。Java 使用 `StreamSender.isCancelled()`，取消后 `send()` 抛出 `RpcException`，错误码为 `BAD_REQUEST`，消息为 `stream cancelled by client`；Python 与 Node.js 分别使用 `sender.is_cancelled()` 和 `sender.isCancelled()`，取消后 `send()` 抛出 `StreamCancelledError`。三端的 `close()` 与 `error()` 在取消后都不再写连接。
 
-双向流也会在收到 RST 时唤醒正在等待输入的 handler。Java `BidiStreamReceiver.receive()` 抛出带取消原因的 `RpcException`，Python `BidiReceiver.recv()` 抛出 `StreamCancelledError`，Node.js 的入站接收 Promise 以取消原因 reject。取消只终止流会话，不会提前归还该流占用的全局 inflight、服务级或方法级配额；配额在 handler 真正返回后释放。
+双向流也会在收到 RST 时唤醒正在等待输入的 handler。Java `BidiStreamReceiver.receive()` 抛出带取消原因的 `RpcException`，Python `BidiReceiver.recv()` 抛出 `StreamCancelledError`，Node.js 的入站接收 Promise 以取消原因 reject，Go `BidiReceiver.Recv()` 返回 `server.ErrStreamCancelled`。取消只终止流会话，不会提前归还该流占用的全局 inflight、服务级或方法级配额；配额在 handler 真正返回后释放。
 
 四端现在统一在 handler 正常返回后自动结束流。server-streaming 和双向流的 handler 如果已经显式调用 `close()`，框架不会重复发送 `STREAM_CLOSE`；如果已经通过 `error()` 发送 `STREAM_RST`，框架也不会再补发正常结束帧。handler 返回异常时仍由框架发送 `STREAM_RST`，因此“正常返回”和“异常结束”不会同时出现在同一条流上。忘记显式关闭的客户端不会再一直等到调用超时。
 
@@ -673,6 +673,23 @@ Go Consumer 对每一帧写默认启用 10 秒超时，`Client.SetWriteTimeout` 
 cli, err := client.DialWithConfig(addr, client.Config{WriteTimeout: 10 * time.Second})
 cli.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
+
+### 双向流入站队列（Go）
+
+Go Consumer 的 `BidiStream` 与服务端 `BidiReceiver` 各自维护一个有界入站队列，默认 64 条，与 Java `BidiStream` 对齐。队列只缓冲对端推送、业务尚未 `Recv` 的消息，满时结束该流：
+
+- Consumer 侧队列满，`Recv` 排空已缓存消息后返回 `LIMIT`（`bidi receive queue full, stream reset`），框架同时回 `STREAM_RST`，Provider 的 `sender.Send` 随即拿到 `ErrStreamCancelled`。
+- Provider 侧队列满，框架以 `LIMIT: bidi receive queue full` 重置该流，业务 `Recv` 返回该错误。
+- 两种情况都只终止单个流，读循环继续处理同连接上的 unary、心跳和其他流，内存占用以队列上限为界。
+
+`Config.StreamRecvQueueSize` 调整 Consumer 队列，`Server.SetBidiRecvQueueSize` 调整 Provider 队列，分别在 `DialWithConfig` 与 `Start` 之前设置。
+
+```go
+cli, err := client.DialWithConfig(addr, client.Config{StreamRecvQueueSize: 64})
+srv.SetBidiRecvQueueSize(64) // 默认 64，传 <=0 会 panic
+```
+
+Consumer 侧的流超时与入站溢出都会主动回 `STREAM_RST`，附件分别带 `errorCode=TIMEOUT` 与 `errorCode=LIMIT`。Provider 收到 RST 后取消该流 handler 的 `ctx`，并唤醒阻塞在 `Recv` 的 bidi handler，配额在 handler 返回后释放。
 
 ### 服务端写超时（Python）
 

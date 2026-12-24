@@ -70,6 +70,10 @@ type Config struct {
 	// 注意零值就是 0：只写 Config{Compress: frame.CompressGzip} 会压缩全部非空正文，
 	// 想要默认阈值请显式传 frame.DefaultCompressMinBytes 或负数。
 	CompressMinBytes int
+	// StreamRecvQueueSize 单个双向流入站队列最多缓存的未消费消息条数。<=0 用默认 64。
+	// 业务不调用 Recv 导致队列满时，该流以 LIMIT 结束并回 STREAM_RST，
+	// 同连接上的其他请求不受影响。
+	StreamRecvQueueSize int
 }
 
 // TimeoutError 调用级超时错误，Code() 对齐 Java RpcErrorCode.TIMEOUT。
@@ -102,6 +106,9 @@ const (
 	defaultMaxPendingPerConnection = 1024
 	// defaultWriteTimeout 客户端单帧写超时，与服务端对齐：对端不读时不能无限占住写锁。
 	defaultWriteTimeout = 10 * time.Second
+	// defaultStreamRecvQueueSize 单个双向流入站队列上限，与 Java BidiStream 的 64 条对齐。
+	// 业务不 Recv 时队列满即结束该流，避免阻塞连接读循环或无限占用内存。
+	defaultStreamRecvQueueSize = 64
 )
 
 // Client 维护到单个服务端的 TCP 长连接，按 requestId 配对请求/响应，按 streamId 路由流帧。
@@ -134,6 +141,7 @@ type Client struct {
 	metadata         map[string]string
 	compress         frame.CompressType
 	compressMinBytes int
+	streamRecvQueue  int
 }
 
 // Dial 建立到 addr 的连接并启动读循环（默认超时）。
@@ -185,6 +193,10 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	if writeTimeout < 0 {
 		writeTimeout = 0
 	}
+	streamRecvQueue := cfg.StreamRecvQueueSize
+	if streamRecvQueue <= 0 {
+		streamRecvQueue = defaultStreamRecvQueueSize
+	}
 	tlsConfig := cloneTLSConfig(cfg.TLSConfig)
 	conn, err := dialRPC(addr, dialTimeout, tlsConfig)
 	if err != nil {
@@ -210,6 +222,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		metadata:          copyMetadata(cfg.Metadata),
 		compress:          cfg.Compress,
 		compressMinBytes:  cfg.CompressMinBytes,
+		streamRecvQueue:   streamRecvQueue,
 	}
 	c.writeTimeoutNanos.Store(int64(writeTimeout))
 	logger.Info("rpc connected", "addr", addr)
