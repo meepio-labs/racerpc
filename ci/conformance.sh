@@ -8,6 +8,7 @@
 #   4. 各语言单测（Go / Node / Python）—— 保证语言内自洽；Go 额外跑 vet 与 nacos 构建标签
 #      并跑三端 nacos smoke 的 static-check（不连真实 Nacos）
 #   5. Java：mvn test（racerpc-example 跑跨语言 conformance + racerpc-protocol 跑 golden hex）
+#   6. ZooKeeper 端到端验收：设置 RACERPC_ZK_ADDR 时跑 ZookeeperDiscoveryIT（真实注册与摘除）
 #
 # 任一步失败立即退出（set -euo pipefail）。
 # 可重入：Go 二进制与依赖增量构建。
@@ -137,6 +138,22 @@ run_java() {
       -Dsurefire.failIfNoSpecifiedTests=false
 }
 
+# 真实 ZooKeeper 端到端验收：Provider 独立 JVM 注册，Consumer 发现并调用，退出后临时节点摘除。
+run_zookeeper_discovery_it() {
+  if [ -z "${RACERPC_ZK_ADDR:-}" ]; then
+    log "zookeeper discovery IT skipped (RACERPC_ZK_ADDR not set)"
+    return
+  fi
+  log "mvn test zookeeper discovery IT [zookeeper=$RACERPC_ZK_ADDR]"
+  mvn -q -pl racerpc-example -am test \
+      -Pzookeeper-discovery-it \
+      -Dtest=ZookeeperDiscoveryIT \
+      -Dsurefire.failIfNoSpecifiedTests=false \
+      -DfailIfNoTests=false \
+      -Dracerpc.it.zookeeper.address="$RACERPC_ZK_ADDR" \
+      -Drpc.project.root="$ROOT"
+}
+
 # ---------- 编排 ----------
 if [ "$JAVA_ONLY" -eq 1 ]; then
   log "java-only mode: skipping build/unit, assuming artifacts ready"
@@ -144,6 +161,7 @@ if [ "$JAVA_ONLY" -eq 1 ]; then
   test -d racerpc-node/node_modules/protobufjs || fail "racerpc-node deps missing"
   test -x racerpc-python/.venv/bin/python || fail "racerpc-python venv missing"
   run_java
+  run_zookeeper_discovery_it
   log "DONE (java-only)"
   exit 0
 fi
@@ -163,4 +181,5 @@ if [ "$RUN_UNIT" -eq 1 ]; then
 fi
 
 run_java
+run_zookeeper_discovery_it
 log "DONE: all conformance stages passed"
