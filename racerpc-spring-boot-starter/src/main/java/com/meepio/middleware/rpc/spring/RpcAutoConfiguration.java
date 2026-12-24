@@ -41,6 +41,9 @@ import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
 import com.meepio.middleware.rpc.transport.TlsSettings;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.PrometheusMetricsProvider;
+import com.meepio.middleware.rpc.observation.NoopTraceProvider;
+import com.meepio.middleware.rpc.observation.SkyWalkingTraceProvider;
+import com.meepio.middleware.rpc.observation.TraceProvider;
 import io.prometheus.client.CollectorRegistry;
 import io.prometheus.client.exporter.HTTPServer;
 import org.springframework.beans.factory.ObjectProvider;
@@ -219,12 +222,32 @@ public class RpcAutoConfiguration {
         return client;
     }
 
+    /**
+     * 链路追踪 SPI 装配。{@code rpc.trace.type} 支持 noop（默认）与 skywalking，
+     * 其他值在启动阶段直接报错，避免配置写错后静默不采集。
+     */
+    @Bean
+    @ConditionalOnMissingBean(TraceProvider.class)
+    public TraceProvider rpcTraceProvider() {
+        String configured = props.getTrace().getType();
+        String type = configured == null ? null : configured.trim();
+        if (type == null || type.isEmpty() || "noop".equalsIgnoreCase(type)) {
+            return new NoopTraceProvider();
+        }
+        if ("skywalking".equalsIgnoreCase(type)) {
+            return new SkyWalkingTraceProvider();
+        }
+        throw new IllegalArgumentException(
+                "unsupported rpc.trace.type: " + type + " (supported: noop, skywalking)");
+    }
+
     @Bean
     public RpcServer rpcServer(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
                                ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryAdmission> admissions,
                                ObjectProvider<UnaryInterceptor> interceptors,
                                ObjectProvider<Authenticator> authenticator,
-                               ObjectProvider<AccessPolicy> accessPolicy) {
+                               ObjectProvider<AccessPolicy> accessPolicy,
+                               TraceProvider traceProvider) {
         TransportServer server = props.getProvider().getListeners().isEmpty()
                 ? transportFactory.createServer(props.getTransport().getPort())
                 : new ProtocolListeners(props.getProvider().getListeners(), transportFactory,
@@ -251,6 +274,7 @@ public class RpcAutoConfiguration {
         rpcServer.setRequireAuthentication(props.getSecurity().isRequireAuth());
         rpcServer.setWarnOnDisabledAuthentication(props.getSecurity().isWarnOnDisabled());
         metrics.ifAvailable(rpcServer::setMetricsProvider);
+        rpcServer.setTraceProvider(traceProvider);
         return rpcServer;
     }
 

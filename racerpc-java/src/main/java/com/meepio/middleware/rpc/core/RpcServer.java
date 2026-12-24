@@ -17,6 +17,9 @@ import com.meepio.middleware.rpc.security.Authenticator;
 import com.meepio.middleware.rpc.security.Principal;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import com.meepio.middleware.rpc.observation.TraceIds;
+import com.meepio.middleware.rpc.observation.TraceProvider;
+import com.meepio.middleware.rpc.observation.TraceSpan;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -103,12 +106,22 @@ public class RpcServer {
     private volatile AccessPolicy accessPolicy = AccessPolicy.ALLOW_ALL;
     private volatile boolean requireAuthentication;
     private volatile boolean warnOnDisabledAuthentication = true;
+    private volatile TraceProvider traceProvider;
 
     public void setAdmissions(List<UnaryAdmission> values) {
         admissions = Collections.unmodifiableList(new java.util.ArrayList<>(values));
     }
 
     public void setInterceptors(List<UnaryInterceptor> values) { hooks.set(values); }
+
+    /**
+     * 注入链路追踪 SPI。设置后 unary 请求会开启 {@code serviceKey#method} Span，
+     * 准入拒绝和 handler 异常分别以拒绝原因、业务异常收尾。未设置时只生成并透传
+     * traceId/spanId，不产生 Span。
+     */
+    public void setTraceProvider(TraceProvider traceProvider) {
+        this.traceProvider = traceProvider;
+    }
 
     /**
      * 启用调用方身份认证。为 null 时关闭认证（默认）。
@@ -690,6 +703,7 @@ public class RpcServer {
                     "method", method.method, "reason", code.name()));
             metrics.recordHistogram("rpc_server_rejection_seconds", System.nanoTime() - arrived, method.labels);
         }
+        traceRejection(frame, method, code, message);
         // 先记录拒绝再写回：客户端观察到 LIMIT 时，对应指标已经可见。
         sendError(frame, method, code, message);
     }
@@ -798,9 +812,14 @@ public class RpcServer {
         long start = System.nanoTime();
         MethodLoad route = unknownLoad;
         String result = "success";
+        TraceSpan span = null;
+        Throwable failure = null;
         try {
             requestsReceived.incrementAndGet();
-            InvocationContext.current(contextMapper.fromAttachments(frame.getAttachments()));
+            InvocationContext ctx = contextMapper.fromAttachments(frame.getAttachments());
+            ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+            ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
+            InvocationContext.current(ctx);
             Serializer serializer = serializerFactory.get(frame.getSerializeType());
             RpcRequest request = decoded != null ? decoded : serializer.deserialize(frame.getBody(), RpcRequest.class);
             route = methodLoad(request.getServiceKey(), request.getMethodName());
@@ -814,6 +833,7 @@ public class RpcServer {
             if (invoker == null) {
                 throw new RpcException(RpcErrorCode.BAD_REQUEST, "no method " + request.getMethodName() + " on " + request.getServiceKey());
             }
+            span = startProviderSpan(route);
             if (hooks.enabled()) {
                 hooks.begin(UnaryInterceptor.Stage.PROVIDER, route.service, route.method, frame.getInboundProtocol(),
                         frame.getAttachments(), request.getArguments(), outcome);
@@ -829,12 +849,14 @@ public class RpcServer {
                 result = "error";
             }
         } catch (Throwable t) {
+            failure = t;
             result = "error";
             log.error("handle request failed, reqId={}", frame.getRequestId(), t);
             if (outcome.completeExceptionally(t)) {
                 sendError(frame, route, RpcErrorCode.fromWire(UnaryHooks.outcome(t)), t.getMessage());
             }
         } finally {
+            endProviderSpan(span, failure);
             InvocationContext.clear();
             metrics.incrementCounter("rpc_server_requests_total",
                     tags("service", route.labels.get("service"), "method", route.labels.get("method"), "result", result));
@@ -845,6 +867,59 @@ public class RpcServer {
     private void recordServerOutcome(MethodLoad method, String outcome) {
         metrics.incrementCounter("rpc_server_outcomes_total",
                 tags("service", method.service, "method", method.method, "outcome", outcome));
+    }
+
+    /** 开启 Provider Span；追踪实现抛错时降级为不采集。 */
+    private TraceSpan startProviderSpan(MethodLoad method) {
+        TraceProvider provider = traceProvider;
+        if (provider == null || method == null || method == unknownLoad) {
+            return null;
+        }
+        try {
+            TraceSpan span = provider.startSpan(method.service + "#" + method.method);
+            if (span != null) {
+                span.tag("serviceKey", method.service);
+                span.tag("method", method.method);
+            }
+            return span;
+        } catch (RuntimeException failed) {
+            log.warn("trace provider startSpan failed", failed);
+            return null;
+        }
+    }
+
+    /** 结束 Provider Span；handler 异常记入 Span，追踪实现抛错同样被隔离。 */
+    private void endProviderSpan(TraceSpan span, Throwable failure) {
+        if (span == null) {
+            return;
+        }
+        try {
+            if (failure != null) {
+                span.record(failure);
+            }
+            span.close();
+        } catch (RuntimeException failed) {
+            log.warn("trace provider end span failed", failed);
+        }
+    }
+
+    /**
+     * 准入拒绝发生在 handler 之前，单独记一个以拒绝原因收尾的 Span。
+     * Span 先于拒绝响应写回关闭，调用方收到 UNAUTHORIZED/LIMIT 时 Span 已结束。
+     */
+    private void traceRejection(Frame frame, MethodLoad method, RpcErrorCode code, String message) {
+        if (traceProvider == null || method == null || method == unknownLoad) {
+            return;
+        }
+        InvocationContext ctx = contextMapper.fromAttachments(frame.getAttachments());
+        ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+        ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
+        InvocationContext.current(ctx);
+        try {
+            endProviderSpan(startProviderSpan(method), new RpcException(code, message));
+        } finally {
+            InvocationContext.clear();
+        }
     }
 
     private void sendError(Frame frame, MethodLoad route, RpcErrorCode code, String message) {

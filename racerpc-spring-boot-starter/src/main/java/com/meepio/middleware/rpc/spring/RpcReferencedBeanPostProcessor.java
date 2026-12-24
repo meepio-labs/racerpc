@@ -8,6 +8,8 @@ import com.meepio.middleware.rpc.cluster.LoadBalance;
 import com.meepio.middleware.rpc.cluster.LoadBalanceRegistry;
 import com.meepio.middleware.rpc.core.ReferFactory;
 import com.meepio.middleware.rpc.core.ServiceKeyUtil;
+import com.meepio.middleware.rpc.governance.trace.TracingClusterInvoker;
+import com.meepio.middleware.rpc.observation.TraceProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
@@ -67,6 +69,10 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
 
         LoadBalance loadBalance = loadBalanceRegistry.resolve(options.getLoadBalance());
         ClusterInvoker clusterInvoker = buildClusterInvoker(options.getCluster(), loadBalance);
+        TraceProvider traceProvider = ctx.getBeanProvider(TraceProvider.class).getIfAvailable();
+        if (traceProvider != null) {
+            clusterInvoker = new TracingClusterInvoker(clusterInvoker, traceProvider);
+        }
 
         Object proxy = referFactory.create(interfaceClass, serviceKey, options, loadBalance, clusterInvoker);
         field.setAccessible(true);

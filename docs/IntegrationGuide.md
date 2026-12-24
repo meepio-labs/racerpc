@@ -239,6 +239,7 @@ rpc:
 | rpc.governance.load-balance | random | random 按权重随机，权重支持 Nacos 下发的小数，非正权重实例在有正权重实例时不参与；consistenthash 同参数固定落到同一实例；leastactive 优先选客户端在途请求最少的实例。策略名大小写不敏感，未知策略回落默认实现并打 WARN。 |
 | rpc.serialize.type | HESSIAN2 | Consumer 的出站序列化格式。跨语言调用使用 PROTOBUF。 |
 | rpc.serialize.allowed-types | [PROTOBUF, HESSIAN2, JSON] | Java Provider 接受的入站序列化格式。可配置为非空子集，重启 Provider 后生效。Go、Python、Node 服务端只实现 PROTOBUF，收到其他格式时在解析正文前返回 SERIALIZE。 |
+| rpc.trace.type | noop | Java Starter 注册的 `TraceProvider`。`noop` 只透传 `traceId`/`spanId`，不产生 Span；`skywalking` 反射接入 toolkit，agent 不在场时自动降级为 noop。填入其他值会在启动阶段抛 `IllegalArgumentException`。 |
 
 ---
 
