@@ -16,6 +16,9 @@ const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultLogger } = require('../logging/logging.js');
 
+// 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
+const DEFAULT_MAX_PENDING = 1024;
+
 /**
  * 把单次调用的 opts 归一成 attachments 片段。
  * opts.metadata 直接使用，opts.context（CallContext）走它的 attachments()。
@@ -84,6 +87,10 @@ class Client {
     this._nextId = 1n;
     this._pending = new Map(); // requestId(BigInt) -> {resolve, reject, timer}
     this._streams = new Map(); // streamId(Number) -> streamState
+    this._maxPending = opts.maxPending ?? DEFAULT_MAX_PENDING;
+    if (!Number.isInteger(this._maxPending)) {
+      throw new RangeError('invalid maxPending');
+    }
     this._buf = Buffer.alloc(0);
     this._closed = false; // 主动 close 后永久 true，阻止重连
     this._sock = this._connect(connOpts, this.addr);
@@ -148,6 +155,25 @@ class Client {
   }
 
   /**
+   * 限制单连接上未完成的 unary 与流数量，<=0 表示不限。
+   * 与 Java setConnectionLimits 的 pendingPerConnection 语义一致。
+   */
+  setMaxPending(n) {
+    if (!Number.isInteger(n)) throw new RangeError('invalid maxPending');
+    this._maxPending = n;
+  }
+
+  _hasCapacity() {
+    if (this._maxPending < 1) return true;
+    // 只统计仍在收发的流；已收到 CLOSE/RST 的流不再占用配额。
+    let activeStreams = 0;
+    for (const st of this._streams.values()) {
+      if (!st.ended) activeStreams++;
+    }
+    return this._pending.size + activeStreams < this._maxPending;
+  }
+
+  /**
    * 合并静态 metadata、本次调用附加的 metadata 与路由 key。
    * 优先级从低到高：setMetadata < 调用参数 metadata < 路由 key（框架覆盖）。
    */
@@ -170,6 +196,11 @@ class Client {
       const timeoutMs = opts && opts.timeoutMs !== undefined ? opts.timeoutMs : this._callTimeoutMs;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
         return reject(new RangeError('invalid timeoutMs'));
+      }
+      if (!this._hasCapacity()) {
+        result = 'error';
+        metrics.clientRequestDone(serviceKey, methodName, result, start);
+        return reject(new RpcError('LIMIT', 'client connection pending limit reached'));
       }
       const body = wire.buildRequest(serviceKey, methodName, args);
       const reqId = this._nextId++;
@@ -236,6 +267,9 @@ class Client {
   // newMsg: () => Type 用于反序列化入站消息。
   invokeBidiStream(serviceKey, methodName, args, newMsg, opts) {
     if (this._closed) return Promise.reject(new Error('client closed'));
+    if (!this._hasCapacity()) {
+      return Promise.reject(new RpcError('LIMIT', 'client connection pending limit reached'));
+    }
     const body = wire.buildRequest(serviceKey, methodName, args);
     const reqId = this._nextId++;
     const streamId = Number(reqId & 0xFFFFFFFFn);

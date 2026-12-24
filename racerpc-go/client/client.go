@@ -95,6 +95,8 @@ func (e *RpcError) RpcCode() string { return e.Code }
 const (
 	defaultReconnectInitial = 100 * time.Millisecond
 	defaultReconnectMax     = 30 * time.Second
+	// defaultMaxPendingPerConnection 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
+	defaultMaxPendingPerConnection = 1024
 )
 
 // Client 维护到单个服务端的 TCP 长连接，按 requestId 配对请求/响应，按 streamId 路由流帧。
@@ -105,7 +107,8 @@ type Client struct {
 	mu                sync.Mutex
 	nextID            uint64
 	pending           map[int64]chan *frame.Frame
-	pendingMu         sync.Mutex
+	pendingMu         sync.Mutex // 同时保护 maxPending
+	maxPending        int
 	streams           map[int32]*streamState
 	streamMu          sync.RWMutex
 	closed            atomic.Bool
@@ -180,6 +183,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		addr:              addr,
 		conn:              conn,
 		pending:           map[int64]chan *frame.Frame{},
+		maxPending:        defaultMaxPendingPerConnection,
 		streams:           map[int32]*streamState{},
 		dialTimeout:       dialTimeout,
 		callTimeout:       callTimeout,
@@ -238,6 +242,26 @@ func (c *Client) SetLogger(l *slog.Logger) {
 	c.mu.Lock()
 	c.logger = l
 	c.mu.Unlock()
+}
+
+// SetMaxPendingPerConnection 限制单条连接上未完成的 unary 与流数量，<=0 表示不限。
+// 与 Java 的 setConnectionLimits(maxConnections, pendingPerConnection) 语义一致。
+func (c *Client) SetMaxPendingPerConnection(n int) {
+	c.pendingMu.Lock()
+	c.maxPending = n
+	c.pendingMu.Unlock()
+}
+
+// hasCapacityLocked 判断单连接是否还有在途名额。调用方必须持有 pendingMu，
+// 锁顺序固定为 pendingMu -> streamMu，与流注册路径保持一致。
+func (c *Client) hasCapacityLocked() bool {
+	if c.maxPending <= 0 {
+		return true
+	}
+	c.streamMu.RLock()
+	streams := len(c.streams)
+	c.streamMu.RUnlock()
+	return len(c.pending)+streams < c.maxPending
 }
 
 // Close 关闭连接。主动 Close 不会触发自动重连。
@@ -300,6 +324,11 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 	id := int64(atomic.AddUint64(&c.nextID, 1))
 	respCh := make(chan *frame.Frame, 1)
 	c.pendingMu.Lock()
+	if !c.hasCapacityLocked() {
+		c.pendingMu.Unlock()
+		result = "error"
+		return &RpcError{Code: "LIMIT", Message: "client connection pending limit reached"}
+	}
 	c.pending[id] = respCh
 	c.pendingMu.Unlock()
 	defer func() {

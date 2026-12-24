@@ -53,9 +53,15 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 		bidi:   true,
 		recvCh: make(chan proto.Message, 16),
 	}
+	c.pendingMu.Lock()
+	if !c.hasCapacityLocked() {
+		c.pendingMu.Unlock()
+		return nil, &RpcError{Code: "LIMIT", Message: "client connection pending limit reached"}
+	}
 	c.streamMu.Lock()
 	c.streams[streamID] = sh
 	c.streamMu.Unlock()
+	c.pendingMu.Unlock()
 
 	req := &frame.Frame{
 		FrameType:        frame.FrameStreamOpen,
