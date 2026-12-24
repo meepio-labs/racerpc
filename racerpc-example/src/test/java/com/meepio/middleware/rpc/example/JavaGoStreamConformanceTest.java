@@ -50,7 +50,7 @@ public class JavaGoStreamConformanceTest {
     public void testGoConsumerCallsJavaStreamProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18994;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();

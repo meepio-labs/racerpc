@@ -53,7 +53,7 @@ public class JavaNodeConformanceTest {
     public void testNodeConsumerCallsJavaProvider() throws Exception {
         assumeNodeReady();
 
-        int port = 18995;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();
@@ -81,7 +81,7 @@ public class JavaNodeConformanceTest {
     public void testJavaConsumerCallsNodeProvider() throws Exception {
         assumeNodeReady();
 
-        int port = 18996;
+        int port = TestPorts.free();
         Process p = new ProcessBuilder(NODE_BIN, CONFORMANCE_SCRIPT,
                 "-mode=server", "-port=" + port).redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));

@@ -55,7 +55,7 @@ public class JavaBenchmarkTest {
 
     @Test
     public void benchmarkJavaUnary() throws Exception {
-        int port = 18998;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();

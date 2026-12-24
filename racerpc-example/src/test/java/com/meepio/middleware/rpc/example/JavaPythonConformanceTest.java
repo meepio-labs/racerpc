@@ -53,7 +53,7 @@ public class JavaPythonConformanceTest {
     public void testPythonConsumerCallsJavaProvider() throws Exception {
         assumePythonReady();
 
-        int port = 18992;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();
@@ -81,7 +81,7 @@ public class JavaPythonConformanceTest {
     public void testJavaConsumerCallsPythonProvider() throws Exception {
         assumePythonReady();
 
-        int port = 18993;
+        int port = TestPorts.free();
         Process p = new ProcessBuilder(PYTHON_BIN, CONFORMANCE_SCRIPT,
                 "-mode=server", "-port=" + port).redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
