@@ -1,0 +1,32 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 15
+README.md
+  h_3407f4a8b1f0e2 83,87
+ci/conformance.sh
+  h_3407f4a8b1f0e2 74,77,112
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1058-1082,1104,1521
+docs/site/index.html
+  h_3407f4a8b1f0e2 274,286
+racerpc-node/package-lock.json
+  h_3407f4a8b1f0e2 16,229-235,707-720
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 32
+racerpc-node/registry/registry.js
+  h_3407f4a8b1f0e2 126-130
+racerpc-node/registry/zookeeper.js
+  h_3407f4a8b1f0e2 1-706
+racerpc-node/test/zookeeper_registry.test.js
+  h_3407f4a8b1f0e2 1-498
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1893c66fe1d9a77a76951f332050489f84adcfc8",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
