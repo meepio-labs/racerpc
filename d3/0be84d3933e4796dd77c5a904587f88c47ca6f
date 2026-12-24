@@ -1,0 +1,64 @@
+README.md
+  h_3407f4a8b1f0e2 125-137
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 306-399
+docs/site/index.html
+  h_3407f4a8b1f0e2 23,335-353
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ContextPropagationTest.java
+  h_3407f4a8b1f0e2 1-127
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoConformanceTest.java
+  h_3407f4a8b1f0e2 23,138-198
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 31-37,65
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 18,191-194,196-200,289
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 4,35-41,69
+racerpc-go/cmd/conformance/main.go
+  h_3407f4a8b1f0e2 16,23,25,36,46,78,89-99,101
+racerpc-go/rpccontext/context.go
+  h_3407f4a8b1f0e2 1-160
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 4,25-30,77-78,116,124-130
+racerpc-go/server/context.go
+  h_3407f4a8b1f0e2 1-21
+racerpc-go/server/context_test.go
+  h_3407f4a8b1f0e2 1-222
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 27-32,56,96,277-284,689-690,703-704,709-717,721-723,725-727,773-779
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 4,18-24,105-106,126-134
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/DefaultContextMapper.java
+  h_3407f4a8b1f0e2 52-58,61-72
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 17-28,134-139,143-144,151,154,212,221
+racerpc-node/context/context.js
+  h_3407f4a8b1f0e2 1-106
+racerpc-node/index.js
+  h_3407f4a8b1f0e2 8,16-17
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 10
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 17,95-106,439-443,491,493,505,507-508
+racerpc-node/test/context.test.js
+  h_3407f4a8b1f0e2 1-120
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 231-235,237,277-282,292,324,327-328,341
+racerpc-python/racerpc/context.py
+  h_3407f4a8b1f0e2 1-131
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 6,57-60,69-72,85-88,795,799-801,853,869-870,873,883-895,897,903-908,919-920,925,932-937
+racerpc-python/tests/test_context.py
+  h_3407f4a8b1f0e2 1-184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d30be84d3933e4796dd77c5a904587f88c47ca6f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
