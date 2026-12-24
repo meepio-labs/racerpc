@@ -689,7 +689,7 @@ client.setStreamRecvQueue(64);
 server.setBidiRecvQueue(64);
 ```
 
-Java 与 Go 的 Provider 另有按字节计的缓存预算，默认 32 MiB。单帧正文上限 10 MiB，只限制条数时一条流最多可缓存约 640 MiB，字节预算用于封住这个口子：入队累计、取走即归还，超限以 `LIMIT: bidi receive buffer full` 结束该流。`RpcServer.setBidiRecvBufferBytes` 与 `Server.SetBidiRecvBufferBytes` 可调，修改只对之后打开的流生效。
+Java、Go 与 Python 的 Provider 另有按字节计的缓存预算，默认 32 MiB。单帧正文上限 10 MiB，只限制条数时一条流最多可缓存约 640 MiB，字节预算用于封住这个口子：入队累计、取走即归还，超限以 `LIMIT: bidi receive buffer full` 结束该流。`RpcServer.setBidiRecvBufferBytes`、`Server.SetBidiRecvBufferBytes` 与 `Server.set_bidi_recv_buffer_bytes` 可调，修改只对之后打开的流生效。
 
 ```java
 server.setBidiRecvBufferBytes(32L * 1024 * 1024);
@@ -697,6 +697,10 @@ server.setBidiRecvBufferBytes(32L * 1024 * 1024);
 
 ```go
 srv.SetBidiRecvBufferBytes(32 << 20)
+```
+
+```python
+srv.set_bidi_recv_buffer_bytes(32 * 1024 * 1024)  # 默认值，必须为正整数
 ```
 
 `Config.StreamRecvQueueSize` 调整 Consumer 队列，`Server.SetBidiRecvQueueSize` 调整 Provider 队列，分别在 `DialWithConfig` 与 `Start` 之前设置。

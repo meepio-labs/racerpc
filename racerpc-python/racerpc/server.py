@@ -268,9 +268,9 @@ class _StreamSenders:
 class BidiReceiver:
     """服务端接收 client 推送。recv() 返回 proto.Message 或 None（EOF）。"""
 
-    def __init__(self, new_msg, recv_queue_size):
+    def __init__(self, new_msg, recv_queue_size, recv_buffer_bytes=0):
         self._new_msg = new_msg
-        self._q = _BidiQueue(recv_queue_size)
+        self._q = _BidiQueue(recv_queue_size, recv_buffer_bytes)
         self._once = threading.Lock()
         self._closed = False
         self._error = None
@@ -284,8 +284,8 @@ class BidiReceiver:
             return None
         return item
 
-    def _deliver(self, msg):
-        return self._q.put(msg)
+    def _deliver(self, msg, size=0):
+        return self._q.put(msg, size=size)
 
     def _bind_sender(self, sender):
         self._sender = sender
@@ -331,32 +331,50 @@ class BidiReceiver:
 
 _EOF = object()
 
+# _BidiQueue.put 的结果：接收成功 / 条数满 / 字节满。
+PUT_ACCEPTED = "accepted"
+PUT_QUEUE_FULL = "queue_full"
+PUT_BUFFER_FULL = "buffer_full"
+
 
 class _BidiQueue:
-    """单条投递队列：waiters（等待者）优先于 backlog。"""
+    """单条投递队列：waiters（等待者）优先于 backlog。
 
-    def __init__(self, max_size):
+    同时限制条目数与累计字节数：条数没满但字节超限同样拒绝，
+    避免单个大报文或一批中等报文把进程内存打满。
+    """
+
+    def __init__(self, max_size, max_bytes=0):
         self._lock = threading.Lock()
         self._items = []
         self._waiters = []
         self._max_size = max_size
+        self._max_bytes = max_bytes
+        self._bytes = 0
 
-    def put(self, item, force=False):
+    def put(self, item, size=0, force=False):
+        """投递一项，返回 PUT_ACCEPTED / PUT_QUEUE_FULL / PUT_BUFFER_FULL。"""
         with self._lock:
             if self._waiters:
                 w = self._waiters.pop(0)
                 w["item"] = item
                 w["event"].set()
-                return True
-            if not force and len(self._items) >= self._max_size:
-                return False
-            self._items.append(item)
-            return True
+                return PUT_ACCEPTED
+            if not force:
+                if len(self._items) >= self._max_size:
+                    return PUT_QUEUE_FULL
+                if self._max_bytes > 0 and self._bytes + size > self._max_bytes:
+                    return PUT_BUFFER_FULL
+            self._items.append((item, size))
+            self._bytes += size
+            return PUT_ACCEPTED
 
     def get(self, timeout):
         with self._lock:
             if self._items:
-                return self._items.pop(0)
+                item, size = self._items.pop(0)
+                self._bytes -= size
+                return item
             w = {"item": None, "event": threading.Event()}
             self._waiters.append(w)
         if timeout is not None:
@@ -384,6 +402,8 @@ class Server:
     DEFAULT_WRITE_TIMEOUT = 10.0
     # 单条 bidi 流入站队列上限，与 Java / Go 对齐。
     DEFAULT_BIDI_RECV_QUEUE = 64
+    # 单条 bidi 流入站累计字节上限（32 MiB），与 Java / Go 对齐。
+    DEFAULT_BIDI_RECV_BUFFER_BYTES = 32 * 1024 * 1024
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None):
@@ -430,6 +450,7 @@ class Server:
         # 单帧写超时（socket 级），连接准入时应用到该 socket
         self._write_timeout = self.DEFAULT_WRITE_TIMEOUT
         self._bidi_recv_queue = self.DEFAULT_BIDI_RECV_QUEUE
+        self._bidi_recv_buffer_bytes = self.DEFAULT_BIDI_RECV_BUFFER_BYTES
         # 服务注册（可选）：start 成功后注册，shutdown 在摘流与排空之间注销。
         self._registry = None
         self._instance = None
@@ -624,6 +645,17 @@ class Server:
         if size <= 0:
             raise ValueError("bidi_recv_queue must be a positive integer")
         self._bidi_recv_queue = size
+
+    def set_bidi_recv_buffer_bytes(self, n):
+        """设置之后创建的 bidi 流入站累计字节上限，必须为正整数。
+
+        条数上限与字节上限同时生效：先到者拒绝，回 LIMIT RST，
+        只重置该流，连接上其他流与 unary 调用不受影响。
+        """
+        size = int(n)
+        if size <= 0:
+            raise ValueError("bidi_recv_buffer_bytes must be a positive integer")
+        self._bidi_recv_buffer_bytes = size
 
     def set_tls_config(self, tls_config):
         """配置 native 监听 TLS；需要在 start 前调用。None 保持明文。"""
@@ -1310,7 +1342,8 @@ class Server:
 
     def _run_bidi(self, conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
                   principal="", release=None):
-        recv = BidiReceiver(bidi_h.new_client_message, self._bidi_recv_queue)
+        recv = BidiReceiver(bidi_h.new_client_message, self._bidi_recv_queue,
+                            self._bidi_recv_buffer_bytes)
         sender = self._make_sender(conn, f, conn_lock)
         recv._bind_sender(sender)
         with bidi_lock:
@@ -1361,17 +1394,24 @@ class Server:
             msg.ParseFromString(f.body)
         except Exception:
             return
-        if recv._deliver(msg):
+        delivered = recv._deliver(msg, len(f.body))
+        if delivered == PUT_ACCEPTED:
             return
-        reason = "LIMIT: bidi receive queue full"
+        if delivered == PUT_BUFFER_FULL:
+            log_msg = "rpc bidi receive buffer full"
+            reason = "LIMIT: bidi receive buffer full"
+        else:
+            log_msg = "rpc bidi receive queue full"
+            reason = "LIMIT: bidi receive queue full"
         if not recv._fail(StreamClosedError(reason)):
             return
         reset_frame = recv._claim_reset(reason)
         with bidi_lock:
             if bidi_streams.get(f.stream_id) is recv:
                 bidi_streams.pop(f.stream_id, None)
-        self._log("warn", "rpc bidi receive queue full",
-                  streamId=f.stream_id, queueSize=self._bidi_recv_queue)
+        self._log("warn", log_msg,
+                  streamId=f.stream_id, queueSize=self._bidi_recv_queue,
+                  bufferBytes=self._bidi_recv_buffer_bytes)
         if reset_frame is not None:
             threading.Thread(
                 target=recv._reset_sender,
