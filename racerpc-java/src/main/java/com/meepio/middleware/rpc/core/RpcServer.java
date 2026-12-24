@@ -571,14 +571,19 @@ public class RpcServer {
                 session.receiver.endInput();
                 break;
             case STREAM_RST:
-                terminateBidiSession(session, new RpcException(
-                        RpcErrorCode.fromWire(frame.getAttachment("errorCode")),
-                        frame.getAttachment("error") == null
-                                ? "client reset bidi stream" : frame.getAttachment("error")), false);
+                terminateBidiSession(session, resetReason(frame), false);
                 break;
             default:
                 break;
         }
+    }
+
+    /** 把对端 RST 的 errorCode/error 还原成异常，业务在 send 时能看到同一原因。 */
+    private static RpcException resetReason(Frame frame) {
+        return new RpcException(
+                RpcErrorCode.fromWire(frame.getAttachment("errorCode")),
+                frame.getAttachment("error") == null
+                        ? "client reset bidi stream" : frame.getAttachment("error"));
     }
 
     private void terminateBidiSession(BidiSession session, RpcException error, boolean notifyClient) {
@@ -597,7 +602,7 @@ public class RpcServer {
                 session.sender.error(error);
             }
         } else {
-            session.sender.abort();
+            session.sender.abort(error);
         }
         closeBidiSession(session);
     }
