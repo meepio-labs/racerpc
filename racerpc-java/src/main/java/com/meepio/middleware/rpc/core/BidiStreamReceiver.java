@@ -7,36 +7,55 @@ import com.meepio.middleware.rpc.serialize.Serializer;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Provider 端流式接收器。消息按到达顺序取出，客户端 CloseSend 后返回 null。
- * 队列满时由服务端发送 STREAM_RST 并结束本次流，避免无限占用内存。
+ * 条数或缓存字节超限时由服务端发送 STREAM_RST 并结束本次流，避免无限占用内存。
  */
 public final class BidiStreamReceiver<T> {
 
     public static final int DEFAULT_QUEUE_CAPACITY = 64;
+    /** 单条流未读消息的缓存字节上限，避免 64 条 10 MiB 大帧把堆撑爆。 */
+    public static final long DEFAULT_MAX_QUEUED_BYTES = 32L * 1024 * 1024;
+
+    /** offer 结果，区分条数溢出和字节溢出，便于回不同的日志与错误文案。 */
+    public enum OfferResult {
+        ACCEPTED, QUEUE_FULL, BUFFER_FULL, CLOSED
+    }
 
     private final Serializer serializer;
     private final Class<T> messageType;
     private final BlockingQueue<byte[]> queue;
+    private final long maxQueuedBytes;
+    private final AtomicLong queuedBytes = new AtomicLong();
     private volatile boolean inputClosed;
     private volatile RpcException failure;
     private volatile boolean drainQueueBeforeFailure;
 
     BidiStreamReceiver(Serializer serializer, Class<T> messageType) {
-        this(serializer, messageType, DEFAULT_QUEUE_CAPACITY);
+        this(serializer, messageType, DEFAULT_QUEUE_CAPACITY, DEFAULT_MAX_QUEUED_BYTES);
     }
 
     BidiStreamReceiver(Serializer serializer, Class<T> messageType, int queueCapacity) {
+        this(serializer, messageType, queueCapacity, DEFAULT_MAX_QUEUED_BYTES);
+    }
+
+    BidiStreamReceiver(Serializer serializer, Class<T> messageType, int queueCapacity,
+                       long maxQueuedBytes) {
         if (serializer == null || messageType == null) {
             throw new IllegalArgumentException("stream receiver requires serializer and message type");
         }
         if (queueCapacity <= 0) {
             throw new IllegalArgumentException("stream receiver queue capacity must be positive");
         }
+        if (maxQueuedBytes <= 0) {
+            throw new IllegalArgumentException("stream receiver buffer bytes must be positive");
+        }
         this.serializer = serializer;
         this.messageType = messageType;
         this.queue = new LinkedBlockingQueue<byte[]>(queueCapacity);
+        this.maxQueuedBytes = maxQueuedBytes;
     }
 
     /** 阻塞收取一条消息。客户端发送结束时返回 null。 */
@@ -73,6 +92,7 @@ public final class BidiStreamReceiver<T> {
                 throw new RpcException(RpcErrorCode.NETWORK, "interrupted while waiting for stream data", e);
             }
             if (body != null) {
+                queuedBytes.addAndGet(-body.length);
                 try {
                     return serializer.deserialize(body, messageType);
                 } catch (RuntimeException e) {
@@ -94,8 +114,20 @@ public final class BidiStreamReceiver<T> {
         return inputClosed;
     }
 
-    boolean offer(byte[] body) {
-        return !inputClosed && queue.offer(body);
+    OfferResult offer(byte[] body) {
+        if (inputClosed) {
+            return OfferResult.CLOSED;
+        }
+        int size = body == null ? 0 : body.length;
+        if (queuedBytes.addAndGet(size) > maxQueuedBytes) {
+            queuedBytes.addAndGet(-size);
+            return OfferResult.BUFFER_FULL;
+        }
+        if (!queue.offer(body)) {
+            queuedBytes.addAndGet(-size);
+            return OfferResult.QUEUE_FULL;
+        }
+        return OfferResult.ACCEPTED;
     }
 
     void endInput() {

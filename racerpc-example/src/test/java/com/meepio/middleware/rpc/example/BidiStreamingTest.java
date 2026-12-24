@@ -239,6 +239,48 @@ public class BidiStreamingTest {
     }
 
     @Test
+    public void providerBufferBudgetResetsStreamAndKeepsConnectionUsable() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<RpcException> providerError = new AtomicReference<RpcException>();
+        BidiStreamService<StreamReq, StreamResp> service =
+                service((receiver, sender) -> {
+                    entered.countDown();
+                    release.await(3, TimeUnit.SECONDS);
+                    try {
+                        while (receiver.receive(3000L) != null) {
+                            // 缓冲区已超限，排空后应以 LIMIT 结束。
+                        }
+                    } catch (RpcException failed) {
+                        providerError.set(failed);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+        // 8 字节预算装不下任意一条 StreamReq，首帧即触发字节上限。
+        try (Harness harness = Harness.start("provider-buffer", service, 64, 64, 0, 8L)) {
+            BidiStream<StreamResp> stream = harness.open("provider-buffer");
+            assertTrue("provider handler did not start", entered.await(3, TimeUnit.SECONDS));
+            try {
+                stream.send(new StreamReq("payload-larger-than-budget"));
+            } catch (RpcException reset) {
+                // RST 可能先于本次 send 返回。
+            }
+
+            RpcException clientError = assertThrows(RpcException.class,
+                    () -> stream.receive(3000L));
+            assertEquals(RpcErrorCode.LIMIT, clientError.getCode());
+            assertTrue(clientError.getMessage().contains("bidi receive buffer full"));
+            assertEquals("pong:still-alive", harness.unary("still-alive"));
+
+            release.countDown();
+            assertTrue("provider handler did not finish", done.await(3, TimeUnit.SECONDS));
+            assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
+        }
+    }
+
+    @Test
     public void providerKeepsAdmissionSlotUntilHandlerReturnsAfterReset() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch cancelled = new CountDownLatch(1);
@@ -345,12 +387,21 @@ public class BidiStreamingTest {
 
         static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
                              int providerQueue, int consumerQueue, int serviceLimit) {
+            return start(method, service, providerQueue, consumerQueue, serviceLimit, 0L);
+        }
+
+        static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
+                             int providerQueue, int consumerQueue, int serviceLimit,
+                             long providerBufferBytes) {
             SerializerFactory serializers = new SerializerFactory();
             NativeTransportFactory transports = new NativeTransportFactory();
             RpcServer server = new RpcServer(transports.createServer(0), serializers,
                     new DefaultContextMapper());
             server.setSendBackHook(new NativeResponseWriter());
             server.setBidiRecvQueue(providerQueue);
+            if (providerBufferBytes > 0) {
+                server.setBidiRecvBufferBytes(providerBufferBytes);
+            }
             if (serviceLimit > 0) {
                 server.setServiceMaxInflight(SERVICE_KEY, serviceLimit);
             }
