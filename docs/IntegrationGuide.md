@@ -962,6 +962,8 @@ magic(4B,0x52414345) | version(1B) | frameType(1B) | serializeType(1B)
 
 Java SDK 每帧允许最多 10 MiB 序列化正文和 64 KiB 编码后附件，等于上限仍然有效。原生传输收到越界帧头会关闭该连接。一次导出可以通过流返回多个合规分片。
 
+Provider 的 unary 成功响应在写连接前校验编码结果。正文超过 10 MiB 或业务消息无法序列化时，调用方收到 `SERIALIZE: provider failed to encode response`，连接保持可用，不会出现服务端只记日志、客户端一直等到超时的情况。
+
 完整规范见 TRD 第 3 章。跨语言 SDK 实现须严格遵循此字节布局。
 
 ### 原生端口心跳与连接探活

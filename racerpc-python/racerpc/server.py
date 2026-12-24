@@ -847,6 +847,20 @@ class Server:
         except OSError:
             pass
 
+    def _encode_unary_response(self, value, request_id):
+        """编码成功响应；失败时返回可传输的 SERIALIZE 错误正文。"""
+        try:
+            body = wire.build_response(value)
+            if len(body) > frame.MAX_BODY_LENGTH:
+                raise ValueError(
+                    f"bodyLength {len(body)} exceeds limit {frame.MAX_BODY_LENGTH}")
+            return body, True
+        except Exception as e:
+            self._log("warn", "rpc response encode failed",
+                      requestId=request_id, error=str(e))
+            return wire.build_error_response(
+                "SERIALIZE", "provider failed to encode response"), False
+
     def _dispatch_unary(self, conn, f, conn_lock):
         """read loop 线程执行：摘流/背压快路径判断同步完成并回拒绝响应；
         通过后提交 executor 异步执行 handler（批次 6⑧），让同连接多请求并发、
@@ -962,6 +976,7 @@ class Server:
                     "BAD_REQUEST", f"no method {parsed.method_name} on {parsed.service_key}")
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
+            result = "success"
             # 跑 handler，带超时。handler 完成收正常响应；超时回 TIMEOUT。
             # inflight 在内层线程真正结束时释放（含超时后 handler 仍跑完的情况）。
             box = {}  # {"value":..} 或 {"err":..}
@@ -999,7 +1014,10 @@ class Server:
                 result = "error"
                 body = wire.build_error_response("UNKNOWN", str(box["err"]))
             else:
-                body = wire.build_response(box.get("value"))
+                body, encoded = self._encode_unary_response(
+                    box.get("value"), f.request_id)
+                if not encoded:
+                    result = "error"
             self._send_unary_resp(conn, f, conn_lock, body)
         finally:
             metrics.server_request_done(svc, mth, result, start)
