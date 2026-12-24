@@ -1,0 +1,44 @@
+README.md
+  h_3407f4a8b1f0e2 83,87
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 47-48,1003-1042,1418
+docs/site/index.html
+  h_3407f4a8b1f0e2 273-286
+pom.xml
+  h_3407f4a8b1f0e2 22-23,62
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 27,65-74,199-208
+racerpc-registry-consul/pom.xml
+  h_3407f4a8b1f0e2 1-11
+racerpc-registry-consul/src/main/java/com/meepio/middleware/rpc/registry/consul/ConsulRegistry.java
+  h_3407f4a8b1f0e2 1-565
+racerpc-registry-consul/src/main/java/com/meepio/middleware/rpc/registry/consul/ConsulRegistryFactory.java
+  h_3407f4a8b1f0e2 1-21
+racerpc-registry-consul/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.registry.RegistryFactory
+  h_3407f4a8b1f0e2 1
+racerpc-registry-consul/src/test/java/com/meepio/middleware/rpc/registry/consul/ConsulRegistryTest.java
+  h_3407f4a8b1f0e2 1-318
+racerpc-registry-zookeeper/pom.xml
+  h_3407f4a8b1f0e2 1-20
+racerpc-registry-zookeeper/src/main/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistry.java
+  h_3407f4a8b1f0e2 1-533
+racerpc-registry-zookeeper/src/main/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistryFactory.java
+  h_3407f4a8b1f0e2 1-21
+racerpc-registry-zookeeper/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.registry.RegistryFactory
+  h_3407f4a8b1f0e2 1
+racerpc-registry-zookeeper/src/test/java/com/meepio/middleware/rpc/registry/zookeeper/ZookeeperRegistryTest.java
+  h_3407f4a8b1f0e2 1-137
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 153-154,157-158
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1d6808f5ddb055f253fe5842dbbcd68a07288436",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
