@@ -1080,6 +1080,14 @@ await registry.subscribe('default/demo.EchoService:1.0.0', null,
 
 Node.js 适配构造时不阻塞，`ready()` 等待会话建立，默认连接超时 15 秒，超时或鉴权失败时 reject。`node-zookeeper-client` 在会话过期后不复用原会话，适配器收到 `expired` 事件后关闭旧客户端，按 1 秒起步、上限 30 秒的指数退避重建会话，再重新创建临时节点并重挂所有子节点 watch。`list` 在会话不可用或读取失败时回退最近一次缓存，`subscribe` 首次即使空列表也回调，之后列表变化才回调。
 
+### ZooKeeper 端到端验收
+
+`racerpc-example` 的 `ZookeeperDiscoveryIT` 在真实 ZooKeeper 上启动两个 JVM：Provider 注册到独立 `basePath`，Consumer 通过服务发现选址并完成调用，Provider 退出后临时节点被摘除、发现列表归零。设置 `RACERPC_ZK_ADDR` 后 `ci/conformance.sh` 会自动执行该用例，CI 的 `services.zookeeper` 已覆盖。
+
+```bash
+RACERPC_ZK_ADDR=127.0.0.1:2181 ./ci/conformance.sh --java-only
+```
+
 ### Consul 注册中心
 
 引入 `com.meepio.middleware:racerpc-registry-consul`，`rpc.registry.type` 设为 `consul`，`address` 填 Agent HTTP 地址，可写 `host:port`，也可写带 scheme 的 `http://host:port`。
@@ -1516,7 +1524,7 @@ mvn -o test                      # 全量测试
 10. **配置中心联调**：Nacos 和 Apollo 的配置发布、监听与业务动态调参需要在相应环境另行验证。
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
-13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
+13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试；设置 `RACERPC_ZK_ADDR` 时追加 `ZookeeperDiscoveryIT` 端到端验收。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
 15. **ZooKeeper 四端适配齐全**：`racerpc-registry-zookeeper`（Java）、`racerpc-go/registry/zookeeper.go`、`racerpc-python/racerpc/registry/zookeeper.py` 与 `racerpc-node/registry/zookeeper.js` 使用同一套路径布局与节点数据，可以互相发现。Python 依赖 `kazoo`，Node.js 依赖 `node-zookeeper-client`，两者都是可选依赖，未安装时 SDK 仍可导入，只有构造对应适配器才报错。
 

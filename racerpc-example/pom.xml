@@ -23,6 +23,15 @@
                 </dependency>
             </dependencies>
         </profile>
+        <profile>
+            <id>zookeeper-discovery-it</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.meepio.middleware</groupId><artifactId>racerpc-registry-zookeeper</artifactId>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
     </profiles>
 
     <build>
