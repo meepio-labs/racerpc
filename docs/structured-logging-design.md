@@ -75,8 +75,8 @@ Server：
 - `_serve` sock error（133）：S5 conn read error
 - `_handleUnary` draining（151）：S6
 - `_handleUnary` inflight full（160）：S7
-- `_handleUnary` handler catch（191）：S8 handler panic
-- （Node 当前无 handler 超时，S9 暂不补，标注为已知缺口，后续随超时分级一起补）
+- `_handleUnary` handler catch：S8 handler panic
+- `_handleUnary` handler timeout：S9 handler timeout（service、method、requestId、timeout）
 
 Client：
 - `_connect` / `_scheduleReconnect` error（45/213）：C1 dial failed
@@ -94,11 +94,12 @@ Client：
 - `test_client_dial_failed_log`：连不存在的端口，断言 `dial failed`
 - `test_client_connected_log`：正常连接，断言 `connected`
 
-### Node（racerpc-node/test/logging.test.js）
+### Node（racerpc-node/test/logging.test.js；handler timeout 日志由 backpressure.test.js 覆盖）
 - `server listening log`
 - `server reject draining log`
 - `server reject inflight full log`
 - `server handler panic log`
+- `server handler timeout log`（位于 `racerpc-node/test/backpressure.test.js`）
 - `server shutdown logs`
 - `client dial failed log`
 - `client connected log`
@@ -108,7 +109,7 @@ Client：
 
 ## 6. 风险与权衡
 
-- **Node 无 handler 超时**：S9 无法补，标注为已知缺口。这与 6⑧ 端到端背压的 Node 侧缺口（背压释放时机未对齐 6⑧）同源——Node server 的处理程序异步化与超时是独立后续项，不在本次日志批次范围。需在 IntegrationGuide 记录。
+- **Node handler 超时已在批次七补齐**：S9 记录 `rpc handler timeout`。JS 单线程的定时器无法抢占同步 CPU 循环，该超时约束 Promise/异步 handler 的等待时间；CPU 密集逻辑需要移到 `worker_threads` 或独立服务。超时后 inflight 保留到原始 handler 真正结束。
 - **默认静默 vs Go io.Discard**：Python 用 NullHandler、Node 用 no-op，语义对齐。测试默认静默验证用例保证不回退。
 - **字段命名跨语言一致性**：以 Go 为准，Java SLF4J 字段名不强制对齐（Java 已生产化，改动成本高且无收益）。
 
@@ -116,7 +117,7 @@ Client：
 
 - `racerpc-python/racerpc/server.py` + `racerpc-python/racerpc/client.py`：日志门面 + 9+2 点注入
 - `racerpc-python/tests/test_logging.py`：8 测试
-- `racerpc-node/server/server.js` + `racerpc-node/client/client.js`：日志门面 + 8+2 点注入（S9 缺）
+- `racerpc-node/server/server.js` + `racerpc-node/client/client.js`：日志门面 + 9+2 点注入
 - `racerpc-node/test/logging.test.js`：7 测试
-- `docs/IntegrationGuide.md`：补 6⑩ 交付记录 + Node 超时缺口标注
+- `docs/IntegrationGuide.md`：补 6⑩ 交付记录 + Node handler 超时补齐记录
 - `docs/灰度上线方案.md`：就绪度表「结构化日志」行 Go/Python/Node → ✅，第 7 节 checklist 日志项 ✅

@@ -519,6 +519,22 @@ RpcFallback cachedOrder(OrderCache cache) {
 
 例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。跨语言监控读取 `rpc_governance_circuit_state{service,state}`，当前状态为 1，其余状态为 0。方法级规则的 service 形如 `服务键#方法名`。`rpc_consumer_circuit_state{service,method,state}` 保留 Java 侧的按方法明细。
 
+### Node.js Provider 背压与 handler 超时
+
+Node.js Provider 默认允许 1024 个在途 unary 请求，超过上限时快速返回 `LIMIT: server busy`。handler 默认有 10000 毫秒执行预算，超时返回 `TIMEOUT: handler timeout after <ms>ms`。两项都可以在启动前调整：
+
+```javascript
+const { Server } = require('racerpc-node');
+
+const server = new Server();
+server.setMaxInflight(1024);       // <=0 表示不限并发
+server.setHandlerTimeout(10000);   // <=0 表示关闭 handler 超时
+```
+
+超时只结束调用方等待。原始 handler 仍会运行并继续占用 inflight，直到 Promise/异步调用真正结束，迟到结果不会再次回写。Node 的单线程事件循环无法抢占同步 CPU 循环，CPU 密集 handler 应放入 `worker_threads` 或独立服务。
+
+请求正文无法按 `RpcRequestWire` 解码时，Provider 返回 `BAD_REQUEST: malformed request: <原因>`，并正常结束本次请求的指标和 inflight 配额，不会因解析异常累积在途计数。
+
 ### Node.js Consumer 超时、重试与熔断
 
 Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。每次尝试只拿到剩余预算，首次尝试耗尽预算后不会再发起重试，`retries` 默认 0，`retryIntervalMs` 默认 0，熔断器通过 `circuitBreaker` 传入。
@@ -1184,6 +1200,11 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
   - **测试**：`racerpc-example/.../JavaBackpressureTimeoutTest.java` 4 个（DefaultInflightCap 默认 1024、InflightLimit cap=2 发5 ≥2 个 LIMIT、HandlerTimeout 2s handler+200ms timeout <1500ms 收 TIMEOUT、InflightHeldUntilHandlerDone 不响应中断的 800ms handler+150ms timeout，超时后 inflight>0 handler 结束后归零）。
   - **验证**：mvn 测试 PASS（4 测试）；回归 JavaGoConformance/JavaPythonConformance/RpcIntegration/GovernanceIntegration/RpcConcurrency 8 测试全过（400 并发 0 丢失）。verification agent 判定 PASS（含 3×/5× 稳定性 + 线程池隔离死锁探针）。
   - **行为变更**：Java 默认 inflight 上限从无（计数无上限）改为 1024，对齐 Go/Python。文档第 9 节就绪度表 Java 列改 ✅，第 146 行"每请求一 Thread"描述修正（实际已是固定 businessExecutor 线程池 + 新增 handlerExecutor，非每请求一 Thread）。
+- ~~**批次七 ①：Node Provider 背压与 handler 超时对齐**~~：✅ 已交付（四端 unary 背压与超时语义统一）
+  - **问题**：Node `_maxInflight` 默认 0（不限），且 `_handleUnary` 直接 await handler，没有 server 侧超时；灰度文档宣称的 1024 默认值与实现不一致，慢 handler 会让调用方一直等到客户端超时。
+  - **实现**（`racerpc-node/server/server.js`）：默认 `DEFAULT_MAX_INFLIGHT=1024`、`DEFAULT_HANDLER_TIMEOUT_MS=10000`；新增 `setHandlerTimeout(ms)`（`<=0` 关闭）；handler 用 `Promise.race` 等待完成或定时器，超时回 `TIMEOUT: handler timeout after <ms>ms` 并记录 `rpc handler timeout`；`releaseInflightOnce` 保证释放幂等。
+  - **关键语义**：超时只结束响应等待，原始 handler 继续运行并占用 inflight，结束后才释放；迟到结果不再写响应，迟到异常记录 `rpc handler panic after timeout`。同连接后续请求继续由事件循环分发，不等待慢 handler。Node 无法抢占同步 CPU 循环，CPU 密集逻辑仍应移到 `worker_threads` 或独立服务。
+  - **测试**：`racerpc-node/test/backpressure.test.js` 8 项（新增默认值、畸形请求释放 inflight、超时后同连接快请求不被阻塞、超时后 inflight 保持到 handler 结束）；Node 全量 `npm test` 100 passed。
 
 ---
 
