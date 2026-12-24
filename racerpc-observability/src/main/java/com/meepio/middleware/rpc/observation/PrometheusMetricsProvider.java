@@ -52,6 +52,7 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     private final Gauge consumerCircuitState;
     private final Counter consumerCircuitRejections;
     private final Counter consumerFallback;
+    private final Counter governanceFallback;
 
     public PrometheusMetricsProvider() {
         this(CollectorRegistry.defaultRegistry);
@@ -112,6 +113,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                 .help("Calls short-circuited locally").labelNames("service", "method").register(registry);
         consumerFallback = Counter.build().name("rpc_consumer_fallback_total")
                 .help("Completed local fallback executions").labelNames("service", "method", "reason", "outcome").register(registry);
+        governanceFallback = Counter.build().name("rpc_governance_fallback_total")
+                .help("Consumer fallback decisions").labelNames("service", "reason", "outcome").register(registry);
         this.circuitState = Gauge.build()
                 .name("rpc_governance_circuit_state").help("Circuit breaker state (1 for current state, 0 otherwise)")
                 .labelNames("service", "state")
@@ -139,6 +142,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             consumerCircuitRejections.labels(lv(tags, "service", "method")).inc();
         } else if ("rpc_consumer_fallback_total".equals(name)) {
             consumerFallback.labels(lv(tags, "service", "method", "reason", "outcome")).inc();
+        } else if ("rpc_governance_fallback_total".equals(name)) {
+            governanceFallback.labels(lv(tags, "service", "reason", "outcome")).inc();
         } else if ("rpc_client_attempts_total".equals(name)) {
             clientAttempts.labels(lv(tags, "service", "method", "outcome")).inc();
         } else if ("rpc_server_admission_rejections_total".equals(name)) {

@@ -2,11 +2,14 @@ package governance
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/meepio-labs/racerpc/racerpc-go/errcode"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type testRpcError struct {
@@ -276,5 +279,161 @@ func TestInvokeShortCircuitsOnOpenCircuit(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) != 0 {
 		t.Fatalf("expected 0 calls when circuit open, got %d", calls)
+	}
+}
+
+// 默认降级：TIMEOUT 命中回退，熔断样本仍先按失败记录。
+func TestFallbackRecoversDefaultCodes(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, time.Hour, 1)
+	out := &wrapperspb.StringValue{}
+	var reason string
+	opts := CallOptions{
+		Timeout:        time.Second,
+		CircuitBreaker: cb,
+		Fallback: func(_ context.Context, _ string, cause error, msg proto.Message) error {
+			reason = ErrorCode(cause)
+			msg.(*wrapperspb.StringValue).Value = "cached"
+			return nil
+		},
+	}
+	err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error { return testRpcError{code: errcode.TIMEOUT} }, out)
+	if err != nil {
+		t.Fatalf("fallback should recover the call, got %v", err)
+	}
+	if reason != errcode.TIMEOUT {
+		t.Fatalf("fallback reason = %q, want TIMEOUT", reason)
+	}
+	if out.Value != "cached" {
+		t.Fatalf("fallback did not fill out: %q", out.Value)
+	}
+	if cb.State("svc") != StateOpen {
+		t.Fatal("the original failure must be sampled before fallback runs")
+	}
+}
+
+// 默认只降级 CIRCUIT、TIMEOUT、NETWORK；业务错误继续交给调用方。
+func TestFallbackSkipsUnconfiguredCode(t *testing.T) {
+	var calls int32
+	opts := CallOptions{
+		Timeout: time.Second,
+		Fallback: func(context.Context, string, error, proto.Message) error {
+			atomic.AddInt32(&calls, 1)
+			return nil
+		},
+	}
+	err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error { return testRpcError{code: errcode.BAD_REQUEST} }, &wrapperspb.StringValue{})
+	if err == nil {
+		t.Fatal("expected a business error")
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatalf("fallback should not run for BAD_REQUEST, got %d calls", calls)
+	}
+	if ErrorCode(err) != errcode.BAD_REQUEST {
+		t.Fatalf("wrapped error code = %q, want BAD_REQUEST", ErrorCode(err))
+	}
+}
+
+// 熔断开路直接降级，不再发起网络调用。
+func TestFallbackRunsOnOpenCircuit(t *testing.T) {
+	cb := NewSlidingWindowCircuitBreaker(0.5, time.Second, time.Hour, 1)
+	cb.OnError("svc", 1)
+	var calls int32
+	var reason string
+	opts := CallOptions{
+		Timeout:        time.Second,
+		CircuitBreaker: cb,
+		Fallback: func(_ context.Context, _ string, cause error, msg proto.Message) error {
+			reason = ErrorCode(cause)
+			msg.(*wrapperspb.StringValue).Value = "local"
+			return nil
+		},
+	}
+	err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error {
+			atomic.AddInt32(&calls, 1)
+			return nil
+		}, &wrapperspb.StringValue{})
+	if err != nil {
+		t.Fatalf("circuit fallback should recover, got %v", err)
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatalf("open circuit must skip the call, got %d", calls)
+	}
+	if reason != errcode.CIRCUIT {
+		t.Fatalf("fallback reason = %q, want CIRCUIT", reason)
+	}
+}
+
+// 降级自身失败时原样返回该错误，便于业务用 errors.Is 判断。
+func TestFallbackFailureIsReturnedUnwrapped(t *testing.T) {
+	sentinel := errors.New("cache unavailable")
+	opts := CallOptions{
+		Timeout: time.Second,
+		Fallback: func(context.Context, string, error, proto.Message) error {
+			return sentinel
+		},
+	}
+	err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error { return testRpcError{code: errcode.NETWORK} }, &wrapperspb.StringValue{})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("fallback error should propagate as-is, got %v", err)
+	}
+}
+
+// FallbackOn 显式配置后只对列出的错误码生效。
+func TestFallbackCodesCanBeOverridden(t *testing.T) {
+	var calls int32
+	out := &wrapperspb.StringValue{}
+	opts := CallOptions{
+		Timeout:    time.Second,
+		FallbackOn: []string{errcode.LIMIT},
+		Fallback: func(_ context.Context, _ string, _ error, msg proto.Message) error {
+			atomic.AddInt32(&calls, 1)
+			msg.(*wrapperspb.StringValue).Value = "throttled"
+			return nil
+		},
+	}
+	if err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error { return testRpcError{code: errcode.NETWORK} }, out); err == nil {
+		t.Fatal("NETWORK must not trigger a LIMIT-only fallback")
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatalf("fallback should not run for NETWORK, got %d calls", calls)
+	}
+	if err := InvokeWithGovernance(context.Background(), "svc", opts,
+		func(context.Context, proto.Message) error { return testRpcError{code: errcode.LIMIT} }, out); err != nil {
+		t.Fatalf("LIMIT should trigger the fallback, got %v", err)
+	}
+	if out.Value != "throttled" || calls != 1 {
+		t.Fatalf("unexpected fallback result value=%q calls=%d", out.Value, calls)
+	}
+}
+
+// 进入治理前 deadline 已过期时，TIMEOUT 仍可走本地降级。
+func TestFallbackRunsForExpiredContext(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	var called int32
+	opts := CallOptions{
+		Fallback: func(_ context.Context, _ string, cause error, msg proto.Message) error {
+			if ErrorCode(cause) != errcode.TIMEOUT {
+				t.Fatalf("expired deadline should map to TIMEOUT, got %q", ErrorCode(cause))
+			}
+			msg.(*wrapperspb.StringValue).Value = "expired-local"
+			return nil
+		},
+	}
+	err := InvokeWithGovernance(ctx, "svc", opts,
+		func(context.Context, proto.Message) error {
+			atomic.AddInt32(&called, 1)
+			return nil
+		}, &wrapperspb.StringValue{})
+	if err != nil {
+		t.Fatalf("expired context fallback should recover, got %v", err)
+	}
+	if atomic.LoadInt32(&called) != 0 {
+		t.Fatal("an expired context must not reach the network")
 	}
 }

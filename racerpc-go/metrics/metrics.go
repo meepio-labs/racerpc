@@ -9,6 +9,7 @@
 //	rpc_client_duration_seconds{service,method}
 //	rpc_governance_ratelimit_total{service,result}
 //	rpc_governance_circuit_state{service,state}
+//	rpc_governance_fallback_total{service,reason,outcome}
 package metrics
 
 import (
@@ -57,6 +58,11 @@ var (
 		Name: "rpc_governance_circuit_state",
 		Help: "Circuit breaker state (1 for current state, 0 otherwise)",
 	}, []string{"service", "state"})
+
+	fallbackTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "rpc_governance_fallback_total",
+		Help: "Consumer fallback decisions",
+	}, []string{"service", "reason", "outcome"})
 )
 
 var registerOnce sync.Once
@@ -65,7 +71,7 @@ var registerOnce sync.Once
 func Init() {
 	registerOnce.Do(func() {
 		prometheus.MustRegister(serverRequests, serverDuration, serverInflight,
-			clientRequests, clientDuration, ratelimitTotal, circuitState)
+			clientRequests, clientDuration, ratelimitTotal, circuitState, fallbackTotal)
 	})
 }
 
@@ -114,4 +120,9 @@ func CircuitState(service, state string) {
 		}
 		circuitState.WithLabelValues(service, candidate).Set(value)
 	}
+}
+
+// FallbackDecision 上报一次降级结果（outcome = "success" | "failure"）。
+func FallbackDecision(service, reason, outcome string) {
+	fallbackTotal.WithLabelValues(service, reason, outcome).Inc()
 }

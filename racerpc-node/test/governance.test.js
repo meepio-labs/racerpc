@@ -267,3 +267,124 @@ test('callWithGovernance caps a slow handler with the overall timeout across ret
     srv.stop();
   }
 });
+
+test('fallback recovers default errors and records the circuit failure first', async () => {
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 5, 1);
+  const reasons = [];
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    circuitBreaker: breaker,
+    fallback: async (_key, cause) => {
+      reasons.push(cause.code);
+      return 'cached';
+    },
+  });
+
+  const result = await invokeWithGovernance('svc', opts, async () => {
+    throw new RpcError('TIMEOUT', 'slow');
+  });
+  assert.strictEqual(result, 'cached');
+  assert.deepStrictEqual(reasons, ['TIMEOUT']);
+  assert.strictEqual(breaker.state('svc'), CircuitState.OPEN,
+    'the original failure must be sampled before fallback runs');
+});
+
+test('fallback skips business errors by default', async () => {
+  let fallbackCalls = 0;
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    fallback: async () => {
+      fallbackCalls += 1;
+      return 'cached';
+    },
+  });
+
+  await assert.rejects(
+    invokeWithGovernance('svc', opts, async () => {
+      throw new RpcError('BAD_REQUEST', 'invalid');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(fallbackCalls, 0);
+});
+
+test('an open circuit recovers locally without a wire call', async () => {
+  const breaker = new SlidingWindowCircuitBreaker(0.5, 10, 5, 1);
+  breaker.onError('svc');
+  let calls = 0;
+  const reasons = [];
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    circuitBreaker: breaker,
+    fallback: async (_key, cause) => {
+      reasons.push(cause.code);
+      return 'local';
+    },
+  });
+
+  const result = await invokeWithGovernance('svc', opts, async () => {
+    calls += 1;
+    return 'remote';
+  });
+  assert.strictEqual(result, 'local');
+  assert.strictEqual(calls, 0);
+  assert.deepStrictEqual(reasons, ['CIRCUIT']);
+});
+
+test('a failing fallback propagates its own error unchanged', async () => {
+  const sentinel = new Error('cache unavailable');
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    fallback: async () => {
+      throw sentinel;
+    },
+  });
+
+  await assert.rejects(
+    invokeWithGovernance('svc', opts, async () => {
+      throw new RpcError('NETWORK', 'reset');
+    }),
+    (error) => error === sentinel,
+  );
+});
+
+test('fallbackOn overrides the default error codes', async () => {
+  let fallbackCalls = 0;
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    fallbackOn: ['LIMIT'],
+    fallback: async () => {
+      fallbackCalls += 1;
+      return 'throttled';
+    },
+  });
+
+  await assert.rejects(
+    invokeWithGovernance('svc', opts, async () => {
+      throw new RpcError('NETWORK', 'reset');
+    }),
+    GovernanceError,
+  );
+  assert.strictEqual(fallbackCalls, 0);
+
+  const result = await invokeWithGovernance('svc', opts, async () => {
+    throw new RpcError('LIMIT', 'provider busy');
+  });
+  assert.strictEqual(result, 'throttled');
+  assert.strictEqual(fallbackCalls, 1);
+});
+
+test('callWithGovernance returns a local fallback result', async () => {
+  const client = {
+    call: async () => {
+      throw new RpcError('TIMEOUT', 'slow');
+    },
+  };
+  const opts = new CallOptions({
+    timeoutMs: 1000,
+    fallback: async () => ({ message: 'cached' }),
+  });
+  const result = await callWithGovernance(
+    client, 'svc', 'svc', 'echo', [], null, opts);
+  assert.deepStrictEqual(result, { message: 'cached' });
+});

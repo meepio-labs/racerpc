@@ -547,7 +547,7 @@ RpcFallback cachedOrder(OrderCache cache) {
 | 业务降级 | 配置 `fallback-bean` 即可启用，`fallback-on` 默认是 NETWORK、TIMEOUT、CIRCUIT。可显式加入 LIMIT 或 NO_PROVIDER。在调用线程执行本地回调，入参含反射方法、实参、原始 RPC 错误。返回值需符合方法签名，降级自身抛出的异常交给调用方。 |
 | 扩展 | 可声明自己的 `UnaryCallPolicy` Bean 接管代理策略，或向 `ReferFactory(discovery, client, policy)` 传入策略。策略绑定时获得服务键与接口类型，每次调用可执行本地逻辑或继续调用下游。 |
 
-例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。跨语言监控读取 `rpc_governance_circuit_state{service,state}`，当前状态为 1，其余状态为 0。方法级规则的 service 形如 `服务键#方法名`。`rpc_consumer_circuit_state{service,method,state}` 保留 Java 侧的按方法明细。
+例如窗口内 20 次调用有 10 次最终超时，即使缓存为这 10 次都提供了结果，熔断器仍会打开。日志与监控可用 `rpc_consumer_fallback_total` 区分本地成功与远端成功，用 `rpc_consumer_circuit_rejections_total` 确认短路次数。跨语言监控读取 `rpc_governance_circuit_state{service,state}` 和 `rpc_governance_fallback_total{service,reason,outcome}`，当前熔断状态为 1，其余状态为 0。方法级规则的 service 形如 `服务键#方法名`。`rpc_consumer_circuit_state{service,method,state}` 保留 Java 侧的按方法明细。
 
 ### Node.js Provider 背压与 handler 超时
 
@@ -565,7 +565,7 @@ server.setHandlerTimeout(10000);   // <=0 表示关闭 handler 超时
 
 请求正文无法按 `RpcRequestWire` 解码时，Provider 返回 `BAD_REQUEST: malformed request: <原因>`，并正常结束本次请求的指标和 inflight 配额，不会因解析异常累积在途计数。
 
-### Go Consumer 超时、重试与熔断
+### Go Consumer 超时、重试、熔断与降级
 
 `Client.CallWithGovernance(ctx, serviceKey, methodName, args, out, opts)` 在底层调用外增加整体超时、重试和熔断。建议从 `governance.DefaultCallOptions()` 开始配置，它提供 3 秒整体超时和 failfast。零值 `CallOptions{}` 的 `Timeout` 为 0，表示不限制整体时长。
 
@@ -577,6 +577,14 @@ opts.Idempotent = true
 opts.RetryOn = []string{errcode.NETWORK, errcode.TIMEOUT}
 opts.RecordOn = []string{errcode.NETWORK, errcode.TIMEOUT}
 opts.CircuitBreaker = breaker
+opts.FallbackOn = []string{errcode.CIRCUIT, errcode.TIMEOUT, errcode.NETWORK}
+opts.Fallback = func(ctx context.Context, key string, cause error, out proto.Message) error {
+    if governance.ErrorCode(cause) != errcode.TIMEOUT {
+        return cause
+    }
+    out.(*EchoResp).Message = cachedMessage
+    return nil
+}
 
 err := client.CallWithGovernance(
     ctx, serviceKey, "echo", []proto.Message{req}, resp, opts)
@@ -584,7 +592,7 @@ err := client.CallWithGovernance(
 
 只有 `Idempotent=true` 时 `Retries` 才生效。`RetryOn` 和 `RecordOn` 省略或传空切片时都使用 `NETWORK`、`TIMEOUT`。重试共用同一个 deadline，重试间隔也会按剩余预算截断。熔断器对每次逻辑调用只准入一次，结束时只记录一个最终结果。`RecordOn: []string{errcode.LIMIT}` 可以把 Provider 限流计入错误率。
 
-### Node.js Consumer 超时、重试与熔断
+### Node.js Consumer 超时、重试、熔断与降级
 
 Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。`retries` 默认 0，`retryIntervalMs` 默认 0，`idempotent` 默认 false。重试等待和每次尝试共用同一份预算。
 
@@ -615,13 +623,18 @@ const response = await callWithGovernance(
     retryOn: ['NETWORK', 'TIMEOUT'],
     recordOn: ['NETWORK', 'TIMEOUT'],
     circuitBreaker: breaker,
+    fallbackOn: ['CIRCUIT', 'TIMEOUT', 'NETWORK'],
+    fallback: async (key, cause) => {
+      if (cause.code !== 'TIMEOUT') throw cause;
+      return { message: await cache.get(key) };
+    },
   }),
 );
 ```
 
 `SlidingWindowCircuitBreaker(errorRateThreshold, windowSize, cooldown, minRequests)` 的窗口和冷却时间单位是秒。冷却后只放行一个探测请求，探测成功恢复 `CLOSED`，探测失败重新进入 `OPEN`。熔断状态键由调用方划分，建议把服务键、接口或方法编码进同一个键。只有显式 `idempotent: true` 的调用才允许按 `retryOn` 重试，默认只重试 `NETWORK` 和 `TIMEOUT`。熔断器在重试结束后按最终错误记录一个样本，最终错误不在 `recordOn` 中时不计入错误率。传 `recordOn: ['LIMIT']` 表示只把限流结果计入样本。
 
-### Python Consumer 超时、重试与熔断
+### Python Consumer 超时、重试、熔断与降级
 
 Python `Client.call` 默认等待 10 秒，可用 `timeout=` 覆盖单次等待秒数。`racerpc.client_governance.call_with_governance` 在底层调用外增加重试、熔断和整体超时。`CallOptions.timeout` 表示整次逻辑调用的截止时间，重试间隔和每次尝试都消耗同一份预算，剩余预算会作为 `timeout` 传给 `Client.call`。`idempotent` 默认 false，只有显式开启后 `retries` 才生效。
 
@@ -640,12 +653,22 @@ try:
                     idempotent=True,
                     retry_on=["NETWORK", "TIMEOUT"],
                     record_on=["NETWORK", "TIMEOUT"],
-                    circuit_breaker=breaker))
+                    circuit_breaker=breaker,
+                    fallback_on=["CIRCUIT", "TIMEOUT", "NETWORK"],
+                    fallback=lambda key, cause: cached_response(key)))
 finally:
     client.close()
 ```
 
 `retry_on` 省略或传空值时默认只重试 `NETWORK` 和 `TIMEOUT`。熔断器按一次逻辑调用准入，重试结束最多记录一个最终样本。`record_on` 省略或传空值时默认只把最终 `NETWORK`、`TIMEOUT` 计入错误率，传 `record_on=["LIMIT"]` 可改为只统计限流结果。半开探测遇到不计样本的错误会回到 `OPEN`，并保留已消耗的冷却时间供下一次探测。
+
+### 跨语言本地降级语义
+
+Go、Node.js 和 Python 的 `fallback_on` / `fallbackOn` / `FallbackOn` 省略时默认覆盖 `CIRCUIT`、`TIMEOUT`、`NETWORK`，与 Java `fallback-on` 一致。熔断器先记录原始失败样本，再执行降级，因此缓存命中不会掩盖熔断统计。降级回调收到的是原始 RPC 错误，Go 用 `governance.ErrorCode(cause)`、Node.js 用 `cause.code`、Python 用 `cause.code` 读取错误码。
+
+Go 的降级回调要把结果写入调用方传入的 `out` 并返回 `nil`，返回错误表示降级失败。Node.js 和 Python 直接返回降级结果，返回 `undefined` / `None` 也是有效结果。降级回调自身抛出的错误原样交给调用方，不会再被治理层包装。Go 无法在运行时校验 `out` 的动态类型，业务需保证填充的是原始方法的响应消息。
+
+四端都会上报 `rpc_governance_fallback_total{service,reason,outcome}`。`service` 使用治理键，方法级规则形如 `服务键#方法名`，`reason` 是触发降级的 RPC 错误码，`outcome` 为 `success` 或 `failure`。Java 另保留带 `method` 标签的 `rpc_consumer_fallback_total`。
 
 ## 4.1 从 .proto 生成框架接入代码（批次 4）
 
