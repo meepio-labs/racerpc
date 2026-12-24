@@ -89,8 +89,11 @@ class StreamSender:
         self._lock = lock
         self._sequence = 0
         self._encode = encode_fn or frame.encode
+        self._cancelled = threading.Event()
 
     def send(self, msg):
+        if self._cancelled.is_set():
+            raise StreamCancelledError()
         self._sequence += 1
         body = msg.SerializeToString() if msg is not None else b""
         f = frame.Frame(frame_type=frame.FRAME_STREAM_DATA,
@@ -105,6 +108,8 @@ class StreamSender:
             raise StreamClosedError()
 
     def close(self):
+        if self._cancelled.is_set():
+            return
         f = frame.Frame(frame_type=frame.FRAME_STREAM_CLOSE,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=self._consistency,
@@ -116,6 +121,8 @@ class StreamSender:
             pass
 
     def error(self, err):
+        if self._cancelled.is_set():
+            return
         msg = str(err)
         f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
@@ -128,9 +135,57 @@ class StreamSender:
         except OSError:
             pass
 
+    def cancel(self):
+        """客户端已用 STREAM_RST 取消本流：后续 send 抛 StreamCancelledError，不再写连接。"""
+        self._cancelled.set()
+
+    def is_cancelled(self):
+        return self._cancelled.is_set()
+
 
 class StreamClosedError(Exception):
     pass
+
+
+class StreamCancelledError(StreamClosedError):
+    """客户端已用 STREAM_RST 取消本次流。message 为对端给出的取消原因。"""
+
+    def __init__(self, reason="client cancelled stream"):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _StreamSenders:
+    """本连接上正在执行的 server-streaming 会话，供客户端 STREAM_RST 取消。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._senders = {}
+
+    def register(self, stream_id, sender):
+        with self._lock:
+            self._senders[stream_id] = sender
+
+    def unregister(self, stream_id, sender):
+        with self._lock:
+            if self._senders.get(stream_id) is sender:
+                del self._senders[stream_id]
+
+    def cancel(self, stream_id):
+        """取消指定流，返回是否命中正在执行的会话。"""
+        with self._lock:
+            sender = self._senders.pop(stream_id, None)
+        if sender is None:
+            return False
+        sender.cancel()
+        return True
+
+    def cancel_all(self):
+        with self._lock:
+            senders = list(self._senders.values())
+            self._senders.clear()
+        for sender in senders:
+            sender.cancel()
 
 
 class BidiReceiver:
@@ -141,10 +196,13 @@ class BidiReceiver:
         self._q = _BidiQueue()
         self._once = threading.Lock()
         self._closed = False
+        self._error = None
 
     def recv(self, timeout=None):
         item = self._q.get(timeout)
         if item is _EOF:
+            if self._error is not None:
+                raise self._error
             return None
         return item
 
@@ -156,6 +214,15 @@ class BidiReceiver:
             if self._closed:
                 return
             self._closed = True
+        self._q.put(_EOF)
+
+    def _fail(self, err):
+        """对端 RST：唤醒 recv 并抛出该错误，handler 可区分取消与正常 CloseSend。"""
+        with self._once:
+            if self._closed:
+                return
+            self._closed = True
+            self._error = err
         self._q.put(_EOF)
 
 
@@ -691,6 +758,7 @@ class Server:
         conn_lock = threading.Lock()
         bidi_streams = {}  # stream_id -> BidiReceiver
         bidi_lock = threading.Lock()
+        stream_senders = _StreamSenders()
         try:
             while True:
                 try:
@@ -699,9 +767,11 @@ class Server:
                     self._log("warn", "rpc conn read error",
                               addr=_peer_ok(conn), err=str(e))
                     self._fail_bidi_all(bidi_streams, bidi_lock)
+                    stream_senders.cancel_all()
                     return
                 if not chunk:
                     self._fail_bidi_all(bidi_streams, bidi_lock)
+                    stream_senders.cancel_all()
                     return
                 buf += chunk
                 while True:
@@ -723,8 +793,9 @@ class Server:
                         self._fail_bidi_all(bidi_streams, bidi_lock)
                         return
                     del buf[:consumed]
-                    self._handle(conn, f, conn_lock, bidi_streams, bidi_lock)
+                    self._handle(conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders)
         finally:
+            stream_senders.cancel_all()
             with self._conns_lock:
                 self._conns.discard(conn)
             try:
@@ -737,7 +808,7 @@ class Server:
             for recv in bidi_streams.values():
                 recv._close()
 
-    def _handle(self, conn, f, conn_lock, bidi_streams, bidi_lock):
+    def _handle(self, conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders):
         ft = f.frame_type
         if ft == frame.FRAME_HEARTBEAT_PING:
             pong = frame.Frame(frame_type=frame.FRAME_HEARTBEAT_PONG, request_id=f.request_id)
@@ -748,7 +819,7 @@ class Server:
             self._dispatch_unary(conn, f, conn_lock)
             return
         if ft == frame.FRAME_STREAM_OPEN:
-            self._handle_stream_open(conn, f, conn_lock, bidi_streams, bidi_lock)
+            self._handle_stream_open(conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders)
             return
         if ft == frame.FRAME_STREAM_DATA:
             self._deliver_bidi_data(f, bidi_streams, bidi_lock)
@@ -756,7 +827,15 @@ class Server:
         if ft == frame.FRAME_STREAM_CLOSE:
             self._close_bidi_recv(f, bidi_streams, bidi_lock)
             return
-        # STREAM_RST 等：忽略
+        if ft == frame.FRAME_STREAM_RST:
+            reason = (f.attachments or {}).get("error", "client cancelled stream")
+            if self._cancel_bidi(f, bidi_streams, bidi_lock, reason):
+                self._log("info", "rpc bidi stream cancelled by client",
+                          streamId=f.stream_id, reason=reason)
+            elif stream_senders.cancel(f.stream_id):
+                self._log("info", "rpc server stream cancelled by client",
+                          streamId=f.stream_id, reason=reason)
+            return
 
     def _send_unary_resp(self, conn, f, conn_lock, body):
         """串行化 conn 写（conn_lock 已是 per-conn）。"""
@@ -929,7 +1008,7 @@ class Server:
             if not handler_started:
                 _release_once()
 
-    def _handle_stream_open(self, conn, f, conn_lock, bidi_streams, bidi_lock):
+    def _handle_stream_open(self, conn, f, conn_lock, bidi_streams, bidi_lock, stream_senders):
         if f.serialize_type != frame.SERIALIZE_PROTOBUF:
             self._log("warn", "rpc reject: unsupported serializeType",
                       requestId=f.request_id, streamId=f.stream_id,
@@ -1002,13 +1081,16 @@ class Server:
                 transferred[0] = True
                 return
             if stream_h is not None:
+                sender = self._make_sender(conn, f, conn_lock)
                 try:
                     ex = self._get_executor()
+                    # 先登记再提交：紧随 STREAM_OPEN 到达的 STREAM_RST 一定能命中。
+                    stream_senders.register(f.stream_id, sender)
                     ex.submit(self._run_server_stream, conn, f, conn_lock, parsed,
-                              stream_h, principal, _release_stream)
+                              stream_h, principal, _release_stream, sender, stream_senders)
                     transferred[0] = True
                 except RuntimeError:
-                    sender = self._make_sender(conn, f, conn_lock)
+                    stream_senders.unregister(f.stream_id, sender)
                     sender.error("NETWORK: server shutting down")
                 return
             sender = self._make_sender(conn, f, conn_lock)
@@ -1035,8 +1117,8 @@ class Server:
         return ctx
 
     def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h, principal="",
-                           release=None):
-        sender = self._make_sender(conn, f, conn_lock)
+                           release=None, sender=None, stream_senders=None):
+        sender = sender or self._make_sender(conn, f, conn_lock)
         ctx = self._call_context(f, parsed, principal)
         start = time.time()
         metrics.server_request_start()
@@ -1055,6 +1137,8 @@ class Server:
                 result = "error"
                 sender.error(e)
         finally:
+            if stream_senders is not None:
+                stream_senders.unregister(f.stream_id, sender)
             metrics.server_request_done(parsed.service_key, parsed.method_name,
                                          result, start)
             metrics.server_request_end()
@@ -1118,3 +1202,12 @@ class Server:
         if recv is None:
             return
         recv._close()
+
+    def _cancel_bidi(self, f, bidi_streams, bidi_lock, reason):
+        """客户端 RST：摘掉 bidi 接收方并让 recv() 抛出取消原因。"""
+        with bidi_lock:
+            recv = bidi_streams.pop(f.stream_id, None)
+        if recv is None:
+            return False
+        recv._fail(StreamCancelledError(reason))
+        return True

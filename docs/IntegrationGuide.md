@@ -604,6 +604,14 @@ Provider 侧收到 `STREAM_RST` 后取消该流 handler 的 `ctx`，`StreamSende
 
 流从 `STREAM_OPEN` 起占用一个全局 inflight 名额以及服务级、方法级配额，直到 handler 返回才归还。客户端取消不会提前释放配额，否则慢 handler 可以用取消绕开并发上限。
 
+### Java、Python 与 Node.js 流式取消语义
+
+客户端放弃流时发送 `STREAM_RST`，Provider 按连接和 `streamId` 找到正在执行的会话并立即标记取消。Java 客户端等待超时后先摘除本地流注册，再发送附件 `error=client cancelled: stream timeout`；Python 与 Node.js 的 `BidiStream.close()` 分别发送 `client cancelled: stream closed`。连接断开时，Provider 也会取消该连接上仍未结束的流。
+
+Provider 的 server-streaming handler 可以在推送循环中检查取消状态并提前退出。Java 使用 `StreamSender.isCancelled()`，取消后 `send()` 抛出 `RpcException`，错误码为 `BAD_REQUEST`，消息为 `stream cancelled by client`；Python 与 Node.js 分别使用 `sender.is_cancelled()` 和 `sender.isCancelled()`，取消后 `send()` 抛出 `StreamCancelledError`。三端的 `close()` 与 `error()` 在取消后都不再写连接。
+
+双向流也会在收到 RST 时唤醒正在等待输入的 handler。Java `BidiStreamReceiver.receive()` 抛出带取消原因的 `RpcException`，Python `BidiReceiver.recv()` 抛出 `StreamCancelledError`，Node.js 的入站接收 Promise 以取消原因 reject。取消只终止流会话，不会提前归还该流占用的全局 inflight、服务级或方法级配额；配额在 handler 真正返回后释放。
+
 ### Node.js Consumer 超时、重试、熔断与降级
 
 Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。`retries` 默认 0，`retryIntervalMs` 默认 0，`idempotent` 默认 false。重试等待和每次尝试共用同一份预算。

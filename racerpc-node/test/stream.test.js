@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const protobuf = require('protobufjs');
 
-const { Server, recvAsync } = require('../server/server.js');
+const { Server, recvAsync, StreamCancelledError } = require('../server/server.js');
 const { Client } = require('../client/client.js');
 
 const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
@@ -107,6 +107,82 @@ test('node server stream self loop', async () => {
       got.push(r.message);
     }
     assert.deepStrictEqual(got, ['s1', 's2', 's3']);
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
+
+// 客户端 close() 发 STREAM_RST：Provider 停止推送，send 抛 StreamCancelledError。
+test('node server stream cancelled by client reset', async () => {
+  const srv = new Server();
+  let cancelled = false;
+  let afterCancel = null;
+  srv.registerStream(SERVICE_KEY, 'slow', async (paramTypes, paramBytes, sender) => {
+    for (let i = 0; i < 500; i++) {
+      if (sender.isCancelled()) {
+        cancelled = true;
+        try {
+          sender.send(EchoResp.create({ message: 'late' }));
+        } catch (e) {
+          afterCancel = e;
+        }
+        return;
+      }
+      sender.send(EchoResp.create({ message: 't' + i, from: 'slow' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    sender.close();
+  });
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port]);
+    const bs = await c.invokeBidiStream(SERVICE_KEY, 'slow',
+      [EchoReq.create({ message: 'go' })], () => EchoResp.create());
+    const first = await bs.recv();
+    assert.ok(first, 'expected first stream message');
+    bs.close();
+    const deadline = Date.now() + 3000;
+    while (!cancelled && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(cancelled, 'provider did not observe cancellation');
+    assert.ok(afterCancel instanceof StreamCancelledError,
+      'send after cancel should throw StreamCancelledError, got: ' + afterCancel);
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
+
+// bidi handler 在 recv 处收到客户端取消，而不是一直阻塞。
+test('node bidi handler observes client reset', async () => {
+  const srv = new Server();
+  let observed = null;
+  srv.registerBidiStream(SERVICE_KEY, 'hold', {
+    newMsg: () => EchoReq.create(),
+    handle: async (recv, sender) => {
+      try {
+        await recvAsync(recv);
+      } catch (e) {
+        observed = e;
+      }
+      sender.close();
+    },
+  });
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port]);
+    const bs = await c.invokeBidiStream(SERVICE_KEY, 'hold', [], () => EchoResp.create());
+    bs.close();
+    const deadline = Date.now() + 3000;
+    while (!observed && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(observed, 'bidi handler was not woken up by client reset');
+    assert.match(String(observed.message), /client cancelled/);
     c.close();
   } finally {
     srv.stop();

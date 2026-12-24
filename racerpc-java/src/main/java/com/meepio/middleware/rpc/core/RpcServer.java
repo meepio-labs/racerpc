@@ -154,6 +154,9 @@ public class RpcServer {
             new java.util.concurrent.ConcurrentHashMap<String, BidiStreamService<?, ?>>();
     private final Map<BidiStreamKey, BidiSession> bidiSessions =
             new java.util.concurrent.ConcurrentHashMap<BidiStreamKey, BidiSession>();
+    /** 正在执行的 server-streaming 会话，供客户端 STREAM_RST 按连接+streamId 取消。 */
+    private final Map<BidiStreamKey, StreamSender> serverStreams =
+            new java.util.concurrent.ConcurrentHashMap<BidiStreamKey, StreamSender>();
     public static final int DEFAULT_MAX_BIDI_STREAMS = 256;
     private volatile int maxBidiStreams = DEFAULT_MAX_BIDI_STREAMS;
     private final ThreadPoolExecutor bidiExecutor;
@@ -530,7 +533,15 @@ public class RpcServer {
             return;
         }
         BidiSession session = bidiSessions.get(new BidiStreamKey(connection, frame.getStreamId()));
-        if (session == null || session.finished.get()) {
+        if (session == null) {
+            StreamSender cancelled = serverStreams.remove(new BidiStreamKey(connection, frame.getStreamId()));
+            if (cancelled != null) {
+                cancelled.cancel();
+                log.debug("server stream cancelled by client, streamId={}", frame.getStreamId());
+            }
+            return;
+        }
+        if (session.finished.get()) {
             return;
         }
         switch (frame.getFrameType()) {
@@ -581,6 +592,12 @@ public class RpcServer {
             if (session.connection == connection) {
                 terminateBidiSession(session,
                         new RpcException(RpcErrorCode.NETWORK, "provider connection closed"), false);
+            }
+        }
+        for (Map.Entry<BidiStreamKey, StreamSender> entry : serverStreams.entrySet()) {
+            if (entry.getKey().connection == connection
+                    && serverStreams.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().cancel();
             }
         }
     }
@@ -821,10 +838,19 @@ public class RpcServer {
             StreamSender sender = new StreamSender(frame, this::write, serializer);
             Object arg = (req.getArguments() != null && req.getArguments().length > 0)
                     ? req.getArguments()[0] : null;
+            Object connection = frame.getInboundConnection();
+            BidiStreamKey key = connection == null ? null : new BidiStreamKey(connection, streamId);
+            if (key != null) {
+                serverStreams.put(key, sender);
+            }
             try {
                 service.handle(arg, sender);
             } catch (Exception e) {
                 sender.error(e);
+            } finally {
+                if (key != null) {
+                    serverStreams.remove(key, sender);
+                }
             }
         } catch (Throwable t) {
             log.error("handle stream open failed, streamId={}", streamId, t);

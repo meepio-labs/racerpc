@@ -26,6 +26,7 @@ public class StreamSender {
     private final com.meepio.middleware.rpc.serialize.Serializer serializer;
     private final AtomicInteger sequence = new AtomicInteger();
     private final AtomicBoolean terminal = new AtomicBoolean();
+    private final AtomicBoolean cancelled = new AtomicBoolean();
 
     public StreamSender(TransportServer server, Consumer<Frame> sendBackHook, int streamId,
                         SerializeType serializeType, ConsistencyLevel cl,
@@ -48,6 +49,9 @@ public class StreamSender {
     }
 
     public synchronized void send(Object data) {
+        if (cancelled.get()) {
+            throw new RpcException(RpcErrorCode.BAD_REQUEST, "stream cancelled by client");
+        }
         if (terminal.get()) {
             throw new RpcException(RpcErrorCode.BAD_REQUEST, "stream already closed");
         }
@@ -91,6 +95,18 @@ public class StreamSender {
     /** 当前流是否已发送 CLOSE/RST，或已被对端终止。 */
     public boolean isClosed() {
         return terminal.get();
+    }
+
+    /** 客户端已用 STREAM_RST 取消本流：后续 send 抛错，close/error 不再写连接。 */
+    public void cancel() {
+        if (cancelled.compareAndSet(false, true)) {
+            abort();
+        }
+    }
+
+    /** 客户端是否已取消本流，长耗时推送循环可据此提前退出。 */
+    public boolean isCancelled() {
+        return cancelled.get();
     }
 
     static Frame resetFrame(Frame request, RpcErrorCode code, String message) {
