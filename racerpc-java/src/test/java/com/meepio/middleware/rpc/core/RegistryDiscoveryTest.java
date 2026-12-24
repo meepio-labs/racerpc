@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -113,11 +114,30 @@ public class RegistryDiscoveryTest {
         assertEquals(1, discovery.listInstances(KEY).size());
 
         discovery.close();
-        assertEquals(1, registry.unsubscribeCalls.get());
+        assertEquals(1, registry.listenerUnsubscribeCalls.get());
 
         assertEquals(1, discovery.listInstances(KEY).size());
         assertEquals(1, registry.subscribeCalls.get());
         assertEquals(1, registry.listCalls.get());
+    }
+
+    @Test
+    public void closeDoesNotDetachOtherSubscribers() {
+        FakeRegistry registry = new FakeRegistry();
+        registry.instances = Collections.singletonList(instance("127.0.0.1", 9001, "native"));
+        RegistryDiscovery discovery = new RegistryDiscovery(registry);
+        assertEquals(1, discovery.listInstances(KEY).size());
+
+        final AtomicInteger externalEvents = new AtomicInteger();
+        registry.subscribe(KEY, SubscribeOptions.defaultInstance(), (key, instances) ->
+                externalEvents.incrementAndGet());
+        assertEquals(2, registry.listenerCount());
+        externalEvents.set(0);
+
+        discovery.close();
+        assertEquals(1, registry.listenerCount());
+        registry.push(Collections.singletonList(instance("10.0.0.1", 9101, "native")));
+        assertEquals(1, externalEvents.get());
     }
 
     @Test
@@ -161,9 +181,10 @@ public class RegistryDiscoveryTest {
         private volatile List<InstanceInfo> instances = new ArrayList<InstanceInfo>();
         private volatile boolean notifyOnSubscribe = true;
         private volatile boolean failSubscribe;
-        private volatile NotifyListener listener;
+        private final List<NotifyListener> listeners = new CopyOnWriteArrayList<NotifyListener>();
         private final AtomicInteger subscribeCalls = new AtomicInteger();
         private final AtomicInteger unsubscribeCalls = new AtomicInteger();
+        private final AtomicInteger listenerUnsubscribeCalls = new AtomicInteger();
         private final AtomicInteger listCalls = new AtomicInteger();
 
         @Override
@@ -180,7 +201,7 @@ public class RegistryDiscoveryTest {
             if (failSubscribe) {
                 throw new RegistryException("subscribe failed");
             }
-            listener = notifyListener;
+            listeners.add(notifyListener);
             if (notifyOnSubscribe) {
                 notifyListener.notify(serviceKey, new ArrayList<InstanceInfo>(instances));
             }
@@ -189,7 +210,13 @@ public class RegistryDiscoveryTest {
         @Override
         public void unsubscribe(String serviceKey) {
             unsubscribeCalls.incrementAndGet();
-            listener = null;
+            listeners.clear();
+        }
+
+        @Override
+        public void unsubscribe(String serviceKey, NotifyListener notifyListener) {
+            listenerUnsubscribeCalls.incrementAndGet();
+            listeners.remove(notifyListener);
         }
 
         @Override
@@ -204,10 +231,13 @@ public class RegistryDiscoveryTest {
 
         void push(List<InstanceInfo> next) {
             instances = new ArrayList<InstanceInfo>(next);
-            NotifyListener current = listener;
-            if (current != null) {
-                current.notify(KEY, new ArrayList<InstanceInfo>(next));
+            for (NotifyListener listener : listeners) {
+                listener.notify(KEY, new ArrayList<InstanceInfo>(next));
             }
+        }
+
+        int listenerCount() {
+            return listeners.size();
         }
     }
 }

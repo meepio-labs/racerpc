@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -94,6 +95,37 @@ public class ZookeeperRegistryTest {
         registry.unregister(third);
         assertEquals(2, awaitSize(events, 2).size());
         assertEquals(2, registry.list(SERVICE_KEY).size());
+    }
+
+    @Test
+    public void subscriptionsShareWatchAndUnsubscribeIndependently() throws Exception {
+        BlockingQueue<List<InstanceInfo>> firstEvents =
+                new LinkedBlockingQueue<List<InstanceInfo>>();
+        BlockingQueue<List<InstanceInfo>> secondEvents =
+                new LinkedBlockingQueue<List<InstanceInfo>>();
+        NotifyListener first = new QueueNotifyListener(firstEvents);
+        NotifyListener second = new QueueNotifyListener(secondEvents);
+
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), first);
+        registry.subscribe(SERVICE_KEY, SubscribeOptions.defaultInstance(), second);
+        assertEquals(0, awaitSize(firstEvents, 0).size());
+        assertEquals(0, awaitSize(secondEvents, 0).size());
+
+        registry.register(instance("127.0.0.1", 19031, 1.0d), RegisterOptions.defaultInstance());
+        assertEquals(1, awaitSize(firstEvents, 1).size());
+        assertEquals(1, awaitSize(secondEvents, 1).size());
+
+        registry.unsubscribe(SERVICE_KEY, first);
+        registry.register(instance("127.0.0.1", 19032, 1.0d), RegisterOptions.defaultInstance());
+        assertEquals(2, awaitSize(secondEvents, 2).size());
+        assertNull("unsubscribed listener must not receive later updates",
+                firstEvents.poll(500, TimeUnit.MILLISECONDS));
+
+        registry.unregister(instance("127.0.0.1", 19032, 1.0d));
+        assertEquals(1, awaitSize(secondEvents, 1).size());
+        registry.unsubscribe(SERVICE_KEY, second);
+        registry.register(instance("127.0.0.1", 19033, 1.0d), RegisterOptions.defaultInstance());
+        assertNull("closed watch must stop notifying", secondEvents.poll(700, TimeUnit.MILLISECONDS));
     }
 
     @Test
@@ -167,5 +199,19 @@ public class ZookeeperRegistryTest {
                 .setWeight(weight)
                 .setTransportType("native")
                 .setMetadata(metadata);
+    }
+
+    private static final class QueueNotifyListener implements NotifyListener {
+
+        private final BlockingQueue<List<InstanceInfo>> events;
+
+        private QueueNotifyListener(BlockingQueue<List<InstanceInfo>> events) {
+            this.events = events;
+        }
+
+        @Override
+        public void notify(String serviceKey, List<InstanceInfo> instances) {
+            events.add(instances);
+        }
     }
 }

@@ -52,6 +52,17 @@ public class StaticRegistry implements Registry {
     }
 
     @Override
+    public void unsubscribe(String serviceKey, NotifyListener listener) {
+        if (listener == null) {
+            return;
+        }
+        listeners.computeIfPresent(serviceKey, (key, current) -> {
+            current.remove(listener);
+            return current.isEmpty() ? null : current;
+        });
+    }
+
+    @Override
     public List<InstanceInfo> list(String serviceKey) {
         List<InstanceInfo> list = store.get(serviceKey);
         if (list == null) {
