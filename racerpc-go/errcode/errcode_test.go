@@ -7,7 +7,7 @@ import (
 // 黄金清单：与 docs/error-codes.md 表格逐字一致，与 Java RpcErrorCode enum 逐字一致。
 var golden = []string{
 	"TIMEOUT", "NO_PROVIDER", "SERIALIZE", "NETWORK",
-	"LIMIT", "CIRCUIT", "BAD_REQUEST", "UNKNOWN",
+	"LIMIT", "CIRCUIT", "BAD_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "UNKNOWN",
 }
 
 func TestAllMatchesGolden(t *testing.T) {

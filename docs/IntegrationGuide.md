@@ -247,6 +247,62 @@ UnaryAdmission exportAdmission(ExportMaintenance maintenance) {
 
 `ExportMaintenance` 由业务提供，检查应只读本地状态。准入和完成回调可能运行在 I/O、业务或定时器线程，应保持非阻塞。已返回的完成回调对一次调用最多执行一次，收到超时结果的回调不会再收到迟到的成功。消费端重试、服务端实际占用时间和线上响应结果可以在[方法监控说明](../monitoring/README.md)中查看。
 
+### 调用方认证与授权
+
+认证默认关闭。Provider 设置认证器后，unary 和流式请求都会在限流与业务调用之前完成认证和授权。凭证缺失或非法回 `UNAUTHORIZED`，已认证但权限不足回 `FORBIDDEN`，被拒绝的请求不占用并发和 QPS 配额。
+
+调用方把凭证放在附件 `authToken` 里。Provider 校验后返回可信主体名，框架用这个名字覆盖附件 `caller`，业务读取覆盖后的值，所以调用方自报的 `caller` 不能当作身份依据。流式请求认证失败只回 `STREAM_RST`，附件 `error` 形如 `UNAUTHORIZED: missing authToken`，不会推送任何业务数据。未知方法同样先认证，未认证调用方拿不到方法是否存在的信息。
+
+| SDK | Provider 启用 | Consumer 传凭证 |
+| --- | --- | --- |
+| Java | `RpcServer.setAuthenticator` 与 `RpcServer.setAccessPolicy`；Spring 中声明 `Authenticator`、`AccessPolicy` Bean 即可自动装配 | `InvocationContext` 的 `authToken`、`caller` 随调用写入附件 |
+| Go | `Server.SetAuthenticator` 与 `Server.SetAccessPolicy` | `client.Config.Metadata` 或 `Client.SetMetadata` |
+| Node.js | `Server.setAuthenticator` 与 `Server.setAccessPolicy` | `new Client(addr, { metadata })` 或 `Client.setMetadata` |
+| Python | `Server.set_authenticator` 与 `Server.set_access_policy` | `Client(addr, metadata=...)` 或 `Client.set_metadata` |
+
+Java 侧自带 `StaticTokenAuthenticator` 和 `AclAccessPolicy`。`allow("orders-app", serviceKey)` 放行整个接口，`allow("orders-app", serviceKey + "#queryOrder")` 只放行单个方法，`*` 表示全部放行。
+
+```java
+RpcServer server = new RpcServer(nativeTransport, serializers, new DefaultContextMapper());
+Map<String, String> tokens = new HashMap<>();
+tokens.put("orders-token", "orders-app");
+server.setAuthenticator(new StaticTokenAuthenticator(tokens));
+server.setAccessPolicy(AclAccessPolicy.builder()
+        .allow("orders-app", "default/com.example.OrderService:1.0.0#queryOrder")
+        .allow("admin-app", "default/com.example.OrderService:1.0.0")
+        .build());
+```
+
+Go 的认证器签名是 `func(AuthRequest) (string, error)`，返回主体名；授权策略是 `func(principal string, req AuthRequest) bool`。`AuthRequest` 提供 `ServiceKey`、`MethodName`、`Protocol`、`Caller`、`Token` 和完整 `Metadata`。
+
+```go
+srv.SetAuthenticator(server.StaticTokenAuthenticator(map[string]string{"orders-token": "orders-app"}))
+srv.SetAccessPolicy(func(principal string, req server.AuthRequest) bool {
+    return principal == "orders-app" && req.MethodName == "queryOrder"
+})
+c, err := client.DialWithConfig(addr, client.Config{
+    Metadata: map[string]string{"authToken": "orders-token", "caller": "orders-app"},
+})
+```
+
+Node.js 的认证器同步返回主体名或抛错，入参为 `{ serviceKey, methodName, protocol, caller, token, metadata }`。
+
+```js
+srv.setAuthenticator((req) => tokens[req.token]);
+srv.setAccessPolicy((principal, req) => principal === 'orders-app' && req.methodName === 'queryOrder');
+const c = new Client([host, port], { metadata: { authToken: 'orders-token', caller: 'orders-app' } });
+```
+
+Python 的认证器接收 dict 并返回主体名或抛错，授权策略签名为 `(principal, req) -> bool`。
+
+```python
+srv.set_authenticator(lambda req: tokens.get(req["token"]))
+srv.set_access_policy(lambda principal, req: principal == "orders-app" and req["method_name"] == "queryOrder")
+c = Client((host, port), metadata={"authToken": "orders-token", "caller": "orders-app"})
+```
+
+四个 SDK 的 `metadata` 会与本次调用的路由键合并，框架写入的 `serviceKey`、`methodName` 覆盖同名键。认证器和授权策略在请求线程同步执行，应快速返回，需要远程校验时在实现内部缓存结果。标准 gRPC 入口把这两个错误分别映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`，Thrift 客户端收到以 `UNAUTHORIZED:` 或 `FORBIDDEN:` 开头的应用异常。
+
 ### Java Provider 接入 Sentinel QPS 限流
 
 在 Provider 项目已有的 Spring Boot Starter 旁引入适配器。使用 RaceRPC BOM 时可直接复制下方依赖，独立声明时指定与 Starter 相同的版本。
@@ -920,7 +976,7 @@ failover 只对网络错误和超时生效。非幂等调用即使配置了重�
   - **测试**（`racerpc-go/client/timeout_test.go`，3 个）：`TestClientCallCtxTimeout`（handler 500ms、ctx 80ms → `*TimeoutError`+`Code=="TIMEOUT"`+300ms 内返回，实测 0.08s）、`TestClientDialTimeout`、`TestClientLogsCallTimeout`（注入 buf slog handler 断言 `level=WARN`+`timeout`）。`go build ./...` 通过，`go test ./client/ ./server/ -count=1` PASS（连跑 3 轮无 flake），verification agent 判定 PASS。
 - ~~**批次六 ⑥：错误码跨语言对齐**~~：✅ 已交付（P4 灰度门禁）
   - **问题**：四语言在线路层 `RpcResponseWire.error_code` 用裸字符串传错误码，无单一事实源、wire 层不校验，漂移会让 consumer 误判重试/熔断策略。
-  - **对齐**：以 Java `RpcErrorCode` enum（8 码：TIMEOUT/NO_PROVIDER/SERIALIZE/NETWORK/LIMIT/CIRCUIT/BAD_REQUEST/UNKNOWN）为权威源，Go/Python/Node 各建错误码常量模块（`racerpc-go/errcode/errcode.go`、`racerpc-python/racerpc/errcode.py`、`racerpc-node/errcode/errcode.js`），值与顺序逐字对齐。三端 `BuildErrorResponse`/`build_error_response`/`buildErrorResponse` 写入前校验 code ∈ 集合，非法码回落 `UNKNOWN` 并记日志（防漂移）。
+  - **对齐**：以 Java `RpcErrorCode` enum（10 码：TIMEOUT/NO_PROVIDER/SERIALIZE/NETWORK/LIMIT/CIRCUIT/BAD_REQUEST/UNAUTHORIZED/FORBIDDEN/UNKNOWN）为权威源，Go/Python/Node 各建错误码常量模块（`racerpc-go/errcode/errcode.go`、`racerpc-python/racerpc/errcode.py`、`racerpc-node/errcode/errcode.js`），值与顺序逐字对齐。三端 `BuildErrorResponse`/`build_error_response`/`buildErrorResponse` 写入前校验 code ∈ 集合，非法码回落 `UNKNOWN` 并记日志（防漂移）。
   - **黄金清单文档**：`docs/error-codes.md`——8 码含义/产生方/线路表示/防漂移机制/一致性测试说明，作为跨端对齐基线。
   - **一致性测试**：四端各一份断言自身错误码集合与黄金清单逐字一致——Java `ErrorCodeConformanceTest`（3，锁 enum 名称顺序）、Go `errcode_test.go`（4）+`wire_errcode_test.go`（2，含未知码回落 + 合法码 passthrough）、Python `test_errcode.py`（6）、Node `errcode.test.js`（6）。全部 PASS。
   - **验证**：verification agent 判定 PASS，含跨端运行时提取常量值确认四端与黄金清单逐字一致、wire 回落探针（`network`/`Network`/尾空格/小写/`BOGUS`/空串 全回落 UNKNOWN）、向后兼容核查（现有 server 调用点传码均合法）。Go 全包回归 ok。

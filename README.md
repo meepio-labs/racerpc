@@ -109,6 +109,19 @@ rpc:
 
 查询和导出仍然共享业务线程与下游资源。仓库提供混合负载测试，在导出打满时同时检查超额拒绝耗时、查询成功率和查询 P99，可按部署环境调整延迟目标。[慢接口验收与指标说明](monitoring/README.md) · [跨协议配额测试](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderProtocolsTest.java)
 
+## 认证与授权
+
+认证默认关闭。Provider 设置认证器后，unary 和流式请求都会在限流与业务调用之前完成认证与授权，凭证缺失或非法回 `UNAUTHORIZED`，已认证但权限不足回 `FORBIDDEN`。调用方把凭证放在附件 `authToken`，Provider 认证后返回主体名并用它覆盖附件 `caller`，业务读取到的 `caller` 始终是可信值。
+
+| SDK | Provider 启用 | Consumer 传凭证 |
+| --- | --- | --- |
+| Java | `RpcServer.setAuthenticator`、`RpcServer.setAccessPolicy`，Spring 中声明 `Authenticator`、`AccessPolicy` Bean 自动装配 | `InvocationContext` 的 `authToken`、`caller` 随调用写入附件 |
+| Go | `Server.SetAuthenticator`、`Server.SetAccessPolicy` | `client.Config.Metadata` 或 `Client.SetMetadata` |
+| Node.js | `Server.setAuthenticator`、`Server.setAccessPolicy` | `new Client(addr, { metadata })` 或 `Client.setMetadata` |
+| Python | `Server.set_authenticator`、`Server.set_access_policy` | `Client(addr, metadata=...)` 或 `Client.set_metadata` |
+
+Java 自带 `StaticTokenAuthenticator` 和 `AclAccessPolicy`，后者支持接口级、方法级规则和 `*` 通配。认证先于路由命中判断，未知方法对未认证调用方也回 `UNAUTHORIZED`。流式请求认证失败回 `STREAM_RST`，不推送业务数据。标准 gRPC 入口把两个错误映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`。[接入示例](docs/IntegrationGuide.md) · [错误码](docs/error-codes.md)
+
 ## 观测、调试与验证
 
 - **看方法耗时。** Java Starter 设置 `rpc.metrics.enabled=true` 后在默认 `9464` 端口提供 `/metrics`。服务端可查看各方法的在途数、排队耗时和过载拒绝。调用方分别统计逻辑调用与单次尝试，还可查看熔断和降级结果。同机启动两个采集端时，分别配置 `rpc.metrics.port`。[Prometheus 示例配置](monitoring/prometheus.yml) · [Grafana 面板](monitoring/racerpc-methods.json)

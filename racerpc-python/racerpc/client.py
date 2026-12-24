@@ -167,9 +167,12 @@ class Client:
     def __init__(self, addr, auto_reconnect=False, reconnect_initial=0.1,
                  reconnect_max=30.0, dial_timeout=3.0, logger=None,
                  heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL,
-                 heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None):
+                 heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None,
+                 metadata=None):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连。
-        tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。"""
+        tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
+        metadata: 随每次调用发送的 attachments（authToken/caller/traceId 等），
+        路由键 serviceKey/methodName 由框架写入，不允许覆盖。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
@@ -177,6 +180,7 @@ class Client:
         self._heartbeat_timeout = heartbeat_timeout
         self.addr = addr
         self._logger = logger if logger is not None else _NULL
+        self._metadata = dict(metadata or {})
         self._tls_config = tls_config
         self._tls_context = None
         self._tls_server_name = None
@@ -215,6 +219,21 @@ class Client:
 
     def is_reconnecting(self):
         return self._reconnecting.is_set()
+
+    def set_metadata(self, metadata):
+        """替换随每次调用发送的 attachments。"""
+        self._metadata = dict(metadata or {})
+
+    def metadata(self):
+        """返回 attachments 快照。"""
+        return dict(self._metadata)
+
+    def _attachments(self, service_key, method_name):
+        """合并静态 metadata 与本次调用路由；路由键始终由框架覆盖。"""
+        merged = dict(self._metadata)
+        merged["serviceKey"] = service_key
+        merged["methodName"] = method_name
+        return merged
 
     def _log(self, level, msg, **fields):
         try:
@@ -262,7 +281,7 @@ class Client:
             cond = threading.Event()
             self._pending[req_id] = [None, cond]
         f = frame.Frame(frame_type=frame.FRAME_REQUEST, request_id=req_id, body=body,
-                        attachments={"serviceKey": service_key, "methodName": method_name})
+                        attachments=self._attachments(service_key, method_name))
         with self._lock:
             sock = self._sock_ref
             if sock is None:
@@ -309,7 +328,8 @@ class Client:
         f = frame.Frame(frame_type=frame.FRAME_STREAM_OPEN,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,
-                        stream_id=stream_id, request_id=req_id, body=body)
+                        stream_id=stream_id, request_id=req_id, body=body,
+                        attachments=self._attachments(service_key, method_name))
         with self._lock:
             sock = self._sock_ref
             if sock is None:

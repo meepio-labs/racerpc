@@ -12,6 +12,8 @@ public enum RpcErrorCode {
     LIMIT,
     CIRCUIT,
     BAD_REQUEST,
+    UNAUTHORIZED,
+    FORBIDDEN,
     UNKNOWN;
 
     public static RpcErrorCode fromWire(String name) {

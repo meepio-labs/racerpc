@@ -4,7 +4,7 @@ from racerpc import errcode, wire
 
 GOLDEN = (
     "TIMEOUT", "NO_PROVIDER", "SERIALIZE", "NETWORK",
-    "LIMIT", "CIRCUIT", "BAD_REQUEST", "UNKNOWN",
+    "LIMIT", "CIRCUIT", "BAD_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "UNKNOWN",
 )
 
 

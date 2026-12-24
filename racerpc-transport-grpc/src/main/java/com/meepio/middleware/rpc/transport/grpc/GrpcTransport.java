@@ -134,6 +134,8 @@ public class GrpcTransport implements Transport {
                         case RESOURCE_EXHAUSTED: code = "LIMIT"; break;
                         case DEADLINE_EXCEEDED: code = "TIMEOUT"; break;
                         case INVALID_ARGUMENT: code = "BAD_REQUEST"; break;
+                        case UNAUTHENTICATED: code = "UNAUTHORIZED"; break;
+                        case PERMISSION_DENIED: code = "FORBIDDEN"; break;
                         default: code = "NETWORK";
                     }
                     err.addAttachment("errorCode", code);

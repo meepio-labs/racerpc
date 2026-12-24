@@ -35,6 +35,8 @@ class Client {
     this._reconnectMaxMs = opts.reconnectMaxMs || 30000;
     // TLS options are passed to node:tls for every initial connect and reconnect.
     this._tls = opts.tls || null;
+    // 随每次调用发送的 attachments（authToken/caller/traceId 等）；路由键由框架覆盖。
+    this._metadata = Object.assign({}, opts.metadata || {});
     this._heartbeatInterval = opts.heartbeatIntervalMs ?? 30000;
     this._heartbeatTimeout = opts.heartbeatTimeoutMs ?? 5000;
     // 单次 unary 调用的等待上限，覆盖建连与重连前的排队时间
@@ -107,6 +109,20 @@ class Client {
     return this._reconnecting;
   }
 
+  /** 替换随每次调用发送的 attachments。 */
+  setMetadata(metadata) {
+    this._metadata = Object.assign({}, metadata || {});
+  }
+
+  /** 返回 attachments 快照。 */
+  getMetadata() {
+    return Object.assign({}, this._metadata);
+  }
+
+  _attachments(serviceKey, methodName) {
+    return Object.assign({}, this._metadata, { serviceKey, methodName });
+  }
+
   // args: array of proto.Message；outCtor: 返回值类型的构造器（用于 new）
   call(serviceKey, methodName, args, outCtor) {
     const start = Date.now();
@@ -115,7 +131,10 @@ class Client {
       if (this._closed) return reject(new Error('client closed'));
       const body = wire.buildRequest(serviceKey, methodName, args);
       const reqId = this._nextId++;
-      const frame = new Frame({ frameType: FRAME_REQUEST, requestId: reqId, body, attachments: { serviceKey, methodName } });
+      const frame = new Frame({
+        frameType: FRAME_REQUEST, requestId: reqId, body,
+        attachments: this._attachments(serviceKey, methodName),
+      });
       const entry = { resolve, reject, timer: null };
       this._pending.set(reqId, entry);
       entry.timer = setTimeout(() => {
@@ -181,6 +200,7 @@ class Client {
     this._streams.set(streamId, st);
     const openFrame = new Frame({
       frameType: FRAME_STREAM_OPEN, streamId, requestId: reqId, body,
+      attachments: this._attachments(serviceKey, methodName),
     });
     if (!this._sock || this._sock.destroyed) {
       this._streams.delete(streamId);
@@ -239,6 +259,8 @@ class Client {
     } else if (f.frameType === FRAME_STREAM_RST) {
       const err = new Error((f.attachments && f.attachments.error) || 'stream reset');
       st.ended = true;
+      // RST 可能先于 recv() 到达：保留错误，后续 recv() 直接拒绝而不是当成正常 EOF。
+      st.error = err;
       while (st.waiters.length) st.waiters.shift()(null, err);
     }
   }

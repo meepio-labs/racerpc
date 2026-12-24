@@ -20,7 +20,7 @@
 <a href="#java">Java</a><a href="#go">Go</a><a href="#node">Node.js</a><a href="#python">Python</a>
 <p class="nav-title">可选适配</p><a href="#multiprotocol">多协议示例</a>
 <p class="nav-title">发现与运维</p>
-<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
+<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#auth">调用认证与授权</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
 </nav><a class="manual" href="../IntegrationGuide.md">完整技术手册 ↗</a></div></aside>
 <main id="content" tabindex="-1">
 <section data-page id="overview">
@@ -305,6 +305,33 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
 <h2>确认限流生效</h2><p>可在本地将导出方法的 <code>qps</code> 暂设为 0，启动后分别请求导出和查询。导出应立即收到 <code>LIMIT</code>，同接口的查询仍可在共享额度内成功。标准 gRPC 客户端收到 <code>RESOURCE_EXHAUSTED</code>，Thrift 收到以 <code>LIMIT:</code> 开头的应用异常。</p>
 <p>按服务和方法查看 <code>rpc_server_admission_rejections_total{reason="LIMIT"}</code>。规则按 Provider JVM 独立生效，当前适用于 unary 请求。</p>
 <a class="next" href="#limits">设置服务端并发和超时 →</a></section>
+<section data-page id="auth"><div class="crumb">发现与运维 / Java Provider</div><h1>调用认证与授权</h1>
+<p class="lead">给订单查询加上 token 校验，让未认证请求在进入业务前收到 UNAUTHORIZED，越权调用收到 FORBIDDEN。</p>
+<h2>Provider 设置认证器与授权策略</h2>
+<p>在 Spring 配置类中声明 <code>Authenticator</code> 和 <code>AccessPolicy</code> Bean，Starter 会装配到 <code>RpcServer</code>。认证器返回可信主体名，授权策略决定该主体能访问的接口和方法，<code>allow</code> 第二个参数写成 <code>serviceKey#method</code> 表示只放行单个方法。</p>
+<pre data-label="SecurityConfig.java"><code>@Configuration
+public class SecurityConfig {
+    @Bean
+    public Authenticator authenticator() {
+        Map&lt;String, String&gt; tokens = new HashMap&lt;&gt;();
+        tokens.put(&quot;orders-token&quot;, &quot;orders-app&quot;);
+        return new StaticTokenAuthenticator(tokens);
+    }
+
+    @Bean
+    public AccessPolicy accessPolicy() {
+        return AclAccessPolicy.builder()
+                .allow(&quot;orders-app&quot;, &quot;default/com.example.OrderService:1.0.0#queryOrder&quot;)
+                .allow(&quot;admin-app&quot;, &quot;default/com.example.OrderService:1.0.0&quot;)
+                .build();
+    }
+}</code></pre>
+<h2>Consumer 带上凭证</h2>
+<p>Java 调用方把 token 放进 <code>InvocationContext</code>，它会随调用写入 <code>authToken</code> 附件。其他 SDK 通过各自的 metadata 传同一个键：Go 用 <code>client.Config.Metadata</code> 或 <code>SetMetadata</code>，Node.js 用 <code>new Client(addr, { metadata })</code> 或 <code>setMetadata</code>，Python 用 <code>Client(addr, metadata=...)</code> 或 <code>set_metadata</code>。</p>
+<pre data-label="OrderConsumer.java"><code>InvocationContext.current().setAuthToken(&quot;orders-token&quot;);
+Order order = orderService.queryOrder(&quot;SO-1001&quot;);</code></pre>
+<h2>确认拒绝行为</h2><p>不带 token 调用 <code>queryOrder</code> 应立即收到 <code>UNAUTHORIZED</code>，没有权限的方法收到 <code>FORBIDDEN</code>，被拒绝的请求不占用并发和 QPS 配额。认证通过的调用里，业务读取到的 <code>InvocationContext.current().getCaller()</code> 是 Provider 认证出的主体名，调用方自报的 <code>caller</code> 会被覆盖。流式调用认证失败只收到 <code>STREAM_RST</code>，不会收到业务数据。标准 gRPC 客户端分别看到 <code>UNAUTHENTICATED</code> 和 <code>PERMISSION_DENIED</code>，Thrift 客户端收到以错误码开头的应用异常。</p>
+<a class="next" href="#consumer-governance">配置消费端熔断与降级 →</a></section>
 <section data-page id="consumer-governance"><div class="crumb">发现与运维 / Java Consumer</div><h1>消费端熔断与降级</h1>
 <p class="lead">当订单查询持续超时，让客户端直接返回本地缓存，同时允许同一接口的其他方法继续访问服务端。</p>
 <h2>按方法配置</h2><pre data-label="Consumer · application.yml"><code>rpc:

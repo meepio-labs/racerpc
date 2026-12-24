@@ -20,6 +20,7 @@ public class DefaultContextMapper implements ContextMapper {
         if (ctx.getGrayTag() != null) map.put(ProtocolConstants.ATTACH_GRAY_TAG, ctx.getGrayTag());
         if (ctx.getTenantId() != null) map.put(ProtocolConstants.ATTACH_TENANT_ID, ctx.getTenantId());
         if (ctx.getAuthToken() != null) map.put(ProtocolConstants.ATTACH_AUTH_TOKEN, ctx.getAuthToken());
+        if (ctx.getCaller() != null) map.put(ProtocolConstants.ATTACH_CALLER, ctx.getCaller());
         if (ctx.getServiceKey() != null) map.put(ProtocolConstants.ATTACH_SERVICE_KEY, ctx.getServiceKey());
         if (ctx.getMethodName() != null) map.put(ProtocolConstants.ATTACH_METHOD_NAME, ctx.getMethodName());
         map.put("consistencyLevel", ctx.getConsistencyLevel().name());
@@ -37,6 +38,7 @@ public class DefaultContextMapper implements ContextMapper {
         ctx.setGrayTag(attachments.get(ProtocolConstants.ATTACH_GRAY_TAG));
         ctx.setTenantId(attachments.get(ProtocolConstants.ATTACH_TENANT_ID));
         ctx.setAuthToken(attachments.get(ProtocolConstants.ATTACH_AUTH_TOKEN));
+        ctx.setCaller(attachments.get(ProtocolConstants.ATTACH_CALLER));
         ctx.setServiceKey(attachments.get(ProtocolConstants.ATTACH_SERVICE_KEY));
         ctx.setMethodName(attachments.get(ProtocolConstants.ATTACH_METHOD_NAME));
         String cl = attachments.get("consistencyLevel");

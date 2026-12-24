@@ -36,6 +36,7 @@ public final class ProtocolConstants {
     public static final String ATTACH_GRAY_TAG = "grayTag";
     public static final String ATTACH_TENANT_ID = "tenantId";
     public static final String ATTACH_AUTH_TOKEN = "authToken";
+    public static final String ATTACH_CALLER = "caller";
     public static final String ATTACH_SERVICE_KEY = "serviceKey";
     public static final String ATTACH_METHOD_NAME = "methodName";
 

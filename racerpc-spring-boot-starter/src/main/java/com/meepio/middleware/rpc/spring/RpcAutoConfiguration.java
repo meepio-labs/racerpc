@@ -19,6 +19,8 @@ import com.meepio.middleware.rpc.core.UnaryCallPolicy;
 import com.meepio.middleware.rpc.governance.consumer.ConsumerGovernance;
 import com.meepio.middleware.rpc.governance.consumer.RpcFallback;
 import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import com.meepio.middleware.rpc.security.AccessPolicy;
+import com.meepio.middleware.rpc.security.Authenticator;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
 import com.meepio.middleware.rpc.core.UnaryInterceptor;
@@ -215,7 +217,9 @@ public class RpcAutoConfiguration {
     @Bean
     public RpcServer rpcServer(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
                                ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryAdmission> admissions,
-                               ObjectProvider<UnaryInterceptor> interceptors) {
+                               ObjectProvider<UnaryInterceptor> interceptors,
+                               ObjectProvider<Authenticator> authenticator,
+                               ObjectProvider<AccessPolicy> accessPolicy) {
         TransportServer server = props.getProvider().getListeners().isEmpty()
                 ? transportFactory.createServer(props.getTransport().getPort())
                 : new ProtocolListeners(props.getProvider().getListeners(), transportFactory,
@@ -233,6 +237,8 @@ public class RpcAutoConfiguration {
         }
         rpcServer.setAdmissions(admissions.orderedStream().collect(Collectors.toList()));
         rpcServer.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
+        authenticator.ifAvailable(rpcServer::setAuthenticator);
+        accessPolicy.ifAvailable(rpcServer::setAccessPolicy);
         metrics.ifAvailable(rpcServer::setMetricsProvider);
         return rpcServer;
     }
