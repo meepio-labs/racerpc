@@ -21,6 +21,7 @@ import com.meepio.middleware.rpc.registry.StaticRegistry;
 import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.transport.nativec.NativeResponseWriter;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
+import org.junit.After;
 import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -35,8 +36,15 @@ import static org.junit.Assert.assertTrue;
  */
 public class TracingIntegrationTest {
 
+    @After
+    public void clearContext() {
+        InvocationContext.clear();
+    }
+
     @Test
     public void testTraceIdPropagation() throws Exception {
+        // 用例从干净上下文开始，避免同线程上一个用例遗留的 traceId 被当成上游透传值
+        InvocationContext.clear();
         StaticRegistry registry = new StaticRegistry();
         SerializerFactory sf = new SerializerFactory();
         DefaultContextMapper mapper = new DefaultContextMapper();
@@ -44,7 +52,8 @@ public class TracingIntegrationTest {
 
         final AtomicReference<String> providerTraceId = new AtomicReference<String>();
 
-        RpcServer server = new RpcServer(tf.createServer(18993), sf, mapper);
+        int port = TestPorts.free();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
         NativeResponseWriter writer = new NativeResponseWriter();
         server.setSendBackHook(writer);
         String serviceKey = ServiceKeyUtil.build("default", HelloService.class.getName(), "1.0.0");
@@ -56,10 +65,10 @@ public class TracingIntegrationTest {
                 return new HelloResp("hello, " + req.getName());
             }
         });
-        server.start(18993);
+        server.start(port);
 
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(18993)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
 
@@ -84,15 +93,14 @@ public class TracingIntegrationTest {
         String consumerTraceId = InvocationContext.current().getTraceId();
         assertNotNull("consumer traceId should be set", consumerTraceId);
         assertNotNull("provider should receive traceId", providerTraceId.get());
-        assertTrue("traceId should start with trace- prefix, got: " + providerTraceId.get(),
-                providerTraceId.get().startsWith("trace-"));
+        assertTrue("traceId should be 32 hex chars, got: " + providerTraceId.get(),
+                providerTraceId.get().matches("[0-9a-f]{32}"));
         // SkyWalking toolkit 不在场，toolkitAvailable 应为 false（验证优雅降级）
         assertTrue("SW toolkit should be absent in test env", !swProvider.isToolkitAvailable());
         assertEquals("skywalking", swProvider.type());
 
         client.close();
         server.getTransportServer().shutdownGracefully();
-        InvocationContext.clear();
     }
 
     @Test

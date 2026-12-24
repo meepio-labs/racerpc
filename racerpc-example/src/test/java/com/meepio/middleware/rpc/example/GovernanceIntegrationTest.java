@@ -46,7 +46,8 @@ public class GovernanceIntegrationTest {
         DefaultContextMapper mapper = new DefaultContextMapper();
         NativeTransportFactory tf = new NativeTransportFactory();
 
-        RpcServer server = new RpcServer(tf.createServer(18995), sf, mapper);
+        int port = TestPorts.free();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
         NativeResponseWriter writer = new NativeResponseWriter();
         server.setSendBackHook(writer);
 
@@ -57,10 +58,10 @@ public class GovernanceIntegrationTest {
         RateLimiter limiter = new TokenBucketRateLimiter(2, 0);
         RateLimitFilter filter = new RateLimitFilter(limiter, server.getFrameProcessor(), sf,
                 f -> { writer.accept(f); return null; });
-        server.start(18995, filter);
+        server.start(port, filter);
 
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(18995)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
 
@@ -99,15 +100,16 @@ public class GovernanceIntegrationTest {
         NativeTransportFactory tf = new NativeTransportFactory();
 
         // 起一个总是抛错的 provider
-        RpcServer server = new RpcServer(tf.createServer(18994), sf, mapper);
+        int port = TestPorts.free();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
         NativeResponseWriter writer = new NativeResponseWriter();
         server.setSendBackHook(writer);
         String serviceKey = ServiceKeyUtil.build("default", HelloService.class.getName(), "1.0.0");
         server.export(serviceKey, HelloService.class, new FailingHelloServiceImpl());
-        server.start(18994);
+        server.start(port);
 
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(18994)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
 

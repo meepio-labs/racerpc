@@ -59,7 +59,7 @@ public class JavaGoConformanceTest {
     public void testGoConsumerCallsJavaProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18990;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();
@@ -88,7 +88,7 @@ public class JavaGoConformanceTest {
     public void testJavaConsumerCallsGoProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18991;
+        int port = TestPorts.free();
         // 启动 Go provider（固定端口）
         Process p = new ProcessBuilder(CONFORMANCE_BIN, "-mode=server", "-port=" + port)
                 .redirectErrorStream(true).start();
@@ -143,7 +143,7 @@ public class JavaGoConformanceTest {
     public void testGoConsumerGzipToJavaProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18993;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory().withCompression(CompressionConfig.gzip(0));
@@ -172,7 +172,7 @@ public class JavaGoConformanceTest {
     public void testJavaConsumerGzipToGoProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18994;
+        int port = TestPorts.free();
         Process p = new ProcessBuilder(CONFORMANCE_BIN, "-mode=server", "-port=" + port, "-compress=gzip")
                 .redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
@@ -225,7 +225,7 @@ public class JavaGoConformanceTest {
     public void testGoCallContextReachesJavaProvider() throws Exception {
         assumeBinaryExists();
 
-        int port = 18992;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();

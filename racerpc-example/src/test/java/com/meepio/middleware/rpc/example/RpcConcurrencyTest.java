@@ -45,16 +45,17 @@ public class RpcConcurrencyTest {
         DefaultContextMapper mapper = new DefaultContextMapper();
         NativeTransportFactory tf = new NativeTransportFactory();
 
-        RpcServer server = new RpcServer(tf.createServer(18997), sf, mapper);
+        int port = TestPorts.free();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
         server.setSendBackHook(new NativeResponseWriter());
 
         String serviceKey = ServiceKeyUtil.build("default", HelloService.class.getName(), "1.0.0");
         server.export(serviceKey, HelloService.class, new HelloServiceImpl());
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(18997)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
-        server.start(18997);
+        server.start(port);
 
         RpcClient client = new RpcClient(tf, sf, mapper, SerializeType.HESSIAN2);
         RegistryDiscovery discovery = new RegistryDiscovery(registry);

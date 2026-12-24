@@ -42,7 +42,8 @@ public class GracefulShutdownTest {
         DefaultContextMapper mapper = new DefaultContextMapper();
         NativeTransportFactory tf = new NativeTransportFactory();
 
-        RpcServer server = new RpcServer(tf.createServer(18992), sf, mapper);
+        int port = TestPorts.free();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
         NativeResponseWriter writer = new NativeResponseWriter();
         server.setSendBackHook(writer);
 
@@ -63,12 +64,12 @@ public class GracefulShutdownTest {
         });
 
         InstanceInfo instance = new InstanceInfo()
-                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(18992)
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
                 .setTransportType("native").setWeight(1);
         registry.register(instance, RegisterOptions.defaultInstance());
 
         LifecycleManager lifecycle = new LifecycleManager(server, registry, instance, 3000);
-        lifecycle.online(18992);
+        lifecycle.online(port);
 
         RpcClient client = new RpcClient(tf, sf, mapper, SerializeType.HESSIAN2);
         RegistryDiscovery discovery = new RegistryDiscovery(registry);

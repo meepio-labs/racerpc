@@ -51,7 +51,7 @@ public class JavaPythonStreamConformanceTest {
     public void testPythonConsumerCallsJavaStreamProvider() throws Exception {
         assumePythonReady();
 
-        int port = 18995;
+        int port = TestPorts.free();
         SerializerFactory sf = new SerializerFactory();
         sf.setDefaultType(SerializeType.PROTOBUF);
         NativeTransportFactory tf = new NativeTransportFactory();
