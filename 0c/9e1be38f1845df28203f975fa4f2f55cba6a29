@@ -1,0 +1,16 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 982-983,988
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 18,22,67,69,103-106,118,132-134,136,142-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0c9e1be38f1845df28203f975fa4f2f55cba6a29",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
