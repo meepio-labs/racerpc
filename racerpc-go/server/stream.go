@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -115,6 +116,12 @@ type StreamSender struct {
 // Cancelled 报告客户端是否已取消本次流。
 func (s *StreamSender) Cancelled() bool {
 	return s.session != nil && s.session.cancelled.Load()
+}
+
+// DataFrames 返回已推送的 STREAM_DATA 帧数。只在 handler 返回后由框架调用，
+// 与 Send 处于同一 goroutine，因此无需额外同步。
+func (s *StreamSender) DataFrames() int32 {
+	return s.sequence
 }
 
 func (s *StreamSender) Send(msg proto.Message) error {
@@ -268,6 +275,7 @@ func (s *Server) RegisterStream(serviceKey, methodName string, h StreamHandler) 
 func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 	parsed, err := wire.ParseRequest(f.Body)
 	if err != nil {
+		s.traceStreamRejected(f, "", "", "BAD_REQUEST", "parse request: "+err.Error())
 		s.rejectStream(conn, cs, f, "BAD_REQUEST", "parse request: "+err.Error())
 		s.releaseInflight()
 		return
@@ -282,6 +290,7 @@ func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 	if code != "" {
 		s.log().Warn("rpc auth rejected", "requestId", f.RequestID, "service", parsed.ServiceKey,
 			"method", parsed.MethodName, "code", code)
+		s.traceStreamRejected(f, parsed.ServiceKey, parsed.MethodName, code, message)
 		s.rejectStream(conn, cs, f, code, message)
 		s.releaseInflight()
 		return
@@ -291,11 +300,14 @@ func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Warn("rpc reject: inflight limit full", "requestId", f.RequestID,
 			"service", parsed.ServiceKey, "method", parsed.MethodName,
 			"scope", scope, "inflight", s.InFlight())
+		s.traceStreamRejected(f, parsed.ServiceKey, parsed.MethodName, "LIMIT", "server busy")
 		s.rejectStream(conn, cs, f, "LIMIT", "server busy")
 		s.releaseInflight()
 		return
 	}
 	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
+		s.traceStreamRejected(f, parsed.ServiceKey, parsed.MethodName, "LIMIT",
+			"rate limited for "+parsed.ServiceKey)
 		s.rejectStream(conn, cs, f, "LIMIT", "rate limited for "+parsed.ServiceKey)
 		if releaseLimit != nil {
 			releaseLimit()
@@ -304,6 +316,8 @@ func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 		return
 	}
 	if !isBidi && !isStream {
+		s.traceStreamRejected(f, parsed.ServiceKey, parsed.MethodName, "BAD_REQUEST",
+			"no method "+parsed.MethodName+" on "+parsed.ServiceKey)
 		s.rejectStream(conn, cs, f, "BAD_REQUEST", "no method "+parsed.MethodName+" on "+parsed.ServiceKey)
 		if releaseLimit != nil {
 			releaseLimit()
@@ -327,9 +341,11 @@ func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 // runServerStream 异步执行 server-streaming handler，流结束才归还 inflight 与配额。
 func (s *Server) runServerStream(conn net.Conn, cs *connState, f *frame.Frame,
 	parsed *wire.ParsedRequest, h StreamHandler, principal string, releaseStream func()) {
+	// 一条流一个 Span：STREAM_OPEN 时开启，CLOSE/RST/取消/断连/panic 时结束。
+	span, traceID, spanID := s.startStreamSpan(f, parsed.ServiceKey, parsed.MethodName)
 	sender := s.newStreamSender(conn, cs, f)
 	ctx, cancel := context.WithCancel(
-		s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal))
+		rpccontext.WithTrace(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal), traceID, spanID))
 	session := &streamSession{cancel: cancel}
 	sender.session = session
 	// 先注册再起 goroutine：紧随 STREAM_OPEN 到达的 STREAM_RST 一定能命中。
@@ -342,17 +358,28 @@ func (s *Server) runServerStream(conn net.Conn, cs *connState, f *frame.Frame,
 		if cs != nil {
 			defer cs.unregisterStream(f.StreamID, session)
 		}
-		var err error
+		var handlerErr error
+		// handler panic 不能拖垮进程，也不能让这条流的 Span 永远悬挂：
+		// 转成错误回 RST，再按失败原因收尾 Span。
+		defer func() {
+			if r := recover(); r != nil {
+				s.log().Warn("rpc stream handler panic", "requestId", f.RequestID,
+					"service", parsed.ServiceKey, "method", parsed.MethodName, "panic", r)
+				handlerErr = errors.New("UNKNOWN: stream handler panic")
+				_ = sender.Error(handlerErr)
+			}
+			endStreamSpan(span, sender, streamSpanFailure(handlerErr, sender))
+		}()
 		if sh, ok := h.(StreamHandlerWithContext); ok {
-			err = sh.HandleWithContext(ctx, parsed.ParamTypes, parsed.ParamBytes, sender)
+			handlerErr = sh.HandleWithContext(ctx, parsed.ParamTypes, parsed.ParamBytes, sender)
 		} else {
-			err = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
+			handlerErr = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
 		}
 		if sender.Cancelled() {
 			return
 		}
-		if err != nil {
-			_ = sender.Error(err)
+		if handlerErr != nil {
+			_ = sender.Error(handlerErr)
 		} else {
 			_ = sender.Close()
 		}

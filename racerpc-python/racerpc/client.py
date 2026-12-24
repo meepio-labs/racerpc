@@ -20,16 +20,61 @@ class _StreamEOF(Exception):
     """流正常结束（收到 STREAM_CLOSE）。"""
 
 
+class _StreamTrace:
+    """一条流会话的 Span 生命周期。
+
+    STREAM_OPEN 时创建，收到 STREAM_CLOSE/STREAM_RST、超时、取消或连接断开时
+    一次性结束。流式调用按"一条流一个 Span"采集，STREAM_DATA 只累加计数，
+    避免每帧都触发追踪后端上报。end 可能被读线程、看门狗和业务线程并发触发，
+    加锁保证只生效一次。
+    """
+
+    def __init__(self, span, role, service_key, method_name):
+        self._span = span
+        self._role = role
+        self._lock = threading.Lock()
+        self._data_frames = 0
+        self._ended = False
+        tracing.tag_span(span, "serviceKey", service_key)
+        tracing.tag_span(span, "method", method_name)
+        tracing.tag_span(span, "streamRole", role)
+
+    def on_data_frame(self):
+        """记录一个 STREAM_DATA 帧；不触发追踪后端 IO。"""
+        if self._span is None:
+            return
+        with self._lock:
+            self._data_frames += 1
+
+    def end(self, error=None):
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            span = self._span
+            frames = self._data_frames
+        if span is None:
+            return
+        tracing.tag_span(span, "stream", "true")
+        tracing.tag_span(span, "streamDataFrames", str(frames))
+        try:
+            span.end(error)
+        except Exception:
+            # 追踪实现异常不能影响流的终态与业务回调。
+            pass
+
+
 class _StreamState:
     """readLoop 与 BidiStream 之间的桥接。bidi 模式走 queue，不走回调。"""
 
-    def __init__(self, new_msg, recv_queue_size, recv_buffer_bytes=0):
+    def __init__(self, new_msg, recv_queue_size, recv_buffer_bytes=0, trace=None):
         self.new_msg = new_msg
         self.done = threading.Event()
         self._once = threading.Lock()
         self._closed = False
         self.recv_q = _BidiQueue(recv_queue_size, recv_buffer_bytes)
         self.recv_err = None  # 异常结束时的 error
+        self.trace = trace
 
     def finish(self, err=None):
         with self._once:
@@ -37,6 +82,9 @@ class _StreamState:
                 return False
             self._closed = True
             self.recv_err = err
+        # 先收尾 Span 再唤醒等待者：调用方从 recv()/invoke 返回时 Span 已关闭。
+        if self.trace is not None:
+            self.trace.end(err)
         self.recv_q.put(_EOF, force=True)
         self.done.set()
         return True
@@ -524,26 +572,37 @@ class Client:
         timeout_millis: 0 表示不限。
         metadata: 本次调用额外的 attachments（traceId/tenantId 等）。"""
         body = wire.build_request(service_key, method_name, args)
+        # 一条流一个 Span：STREAM_OPEN 时开启，流终止时由 _StreamState.finish 结束。
+        trace_id, span_id, span = self._start_trace(service_key, method_name, metadata)
+        trace = _StreamTrace(span, "consumer", service_key, method_name)
         with self._lock:
             if not self._has_capacity_locked():
-                raise RpcError("LIMIT", "client connection pending limit reached")
+                err = RpcError("LIMIT", "client connection pending limit reached")
+                trace.end(err)
+                raise err
             req_id = self._next_id
             self._next_id += 1
             stream_id = req_id & 0x7FFFFFFF
             state = _StreamState(new_msg, self._stream_recv_queue,
-                                 self._stream_recv_buffer_bytes)
+                                 self._stream_recv_buffer_bytes, trace=trace)
             with self._streams_lock:
                 self._streams[stream_id] = state
+        # traceId/spanId 随 STREAM_OPEN 透传，缺失时用本端生成的值，保证整条链路一致。
+        atts = self._attachments(service_key, method_name, metadata)
+        atts[tracing.TRACE_ID_HEADER] = trace_id
+        atts[tracing.SPAN_ID_HEADER] = span_id
         f = frame.Frame(frame_type=frame.FRAME_STREAM_OPEN,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,
                         stream_id=stream_id, request_id=req_id, body=body,
-                        attachments=self._attachments(service_key, method_name, metadata))
+                        attachments=atts)
         sock = self._sock_ref
         if sock is None:
             with self._streams_lock:
                 self._streams.pop(stream_id, None)
-            raise RpcError("NETWORK", "connection unavailable: reconnecting")
+            err = RpcError("NETWORK", "connection unavailable: reconnecting")
+            state.finish(err)
+            raise err
         try:
             payload = self._encode(f)
         except Exception:
@@ -714,6 +773,7 @@ class Client:
             return
         ft = f.frame_type
         if ft == frame.FRAME_STREAM_DATA:
+            state.trace.on_data_frame()
             try:
                 msg = state.new_msg()
                 msg.ParseFromString(f.body)

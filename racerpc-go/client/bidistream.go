@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -36,10 +37,19 @@ func (c *Client) InvokeBidiStream(serviceKey, methodName string, args []proto.Me
 // InvokeBidiStreamCtx 是 InvokeBidiStream 的带 ctx 版本，ctx 中的 rpccontext
 // 会随 STREAM_OPEN 的 attachments 透传给 Provider。
 func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message,
-	newMsg NewMsgFn, timeoutMillis int64) (*BidiStream, error) {
+	newMsg NewMsgFn, timeoutMillis int64) (stream *BidiStream, callErr error) {
 	if c.closed.Load() {
 		return nil, errors.New("client closed")
 	}
+	// 追踪先于建请求体：序列化失败同样留一条失败 Span。
+	traceID, spanID, trace := c.startStreamTrace(ctx, serviceKey, methodName, "consumer")
+	// 建流失败（序列化、容量、断连、写失败）都在此结束 Span。成功返回后
+	// Span 归 streamState 所有，由 finish 在流终止时结束。
+	defer func() {
+		if callErr != nil {
+			trace.end(callErr)
+		}
+	}()
 	body, err := wire.BuildRequest(serviceKey, methodName, args)
 	if err != nil {
 		return nil, err
@@ -59,6 +69,7 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 		recvCh:       make(chan bidiInbound, c.streamRecvQueue),
 		maxRecvBytes: c.streamRecvBufferBytes.Load(),
 		conn:         conn,
+		trace:        trace,
 	}
 	c.pendingMu.Lock()
 	if !c.hasCapacityLocked() {
@@ -70,6 +81,9 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 	c.streamMu.Unlock()
 	c.pendingMu.Unlock()
 
+	atts := c.attachments(ctx, serviceKey, methodName)
+	atts[rpccontext.TraceIDKey] = traceID
+	atts[rpccontext.SpanIDKey] = spanID
 	req := &frame.Frame{
 		FrameType:        frame.FrameStreamOpen,
 		SerializeType:    frame.SerializeProtobuf,
@@ -77,7 +91,7 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
-		Attachments:      c.attachments(ctx, serviceKey, methodName),
+		Attachments:      atts,
 	}
 	err = c.writeFrameBounded(conn, req, c.writeTimeout())
 	if err != nil {

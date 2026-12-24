@@ -16,6 +16,9 @@ import com.meepio.middleware.rpc.transport.Transport;
 import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.MetricsRegistry;
+import com.meepio.middleware.rpc.observation.TraceIds;
+import com.meepio.middleware.rpc.observation.TraceProvider;
+import com.meepio.middleware.rpc.observation.TraceSpan;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -118,6 +121,7 @@ public class RpcClient {
             streams.forEach((id, stream) -> {
                 if (streams.remove(id, stream)) {
                     stream.cancelTimer();
+                    stream.trace.end(error);
                     DESERIALIZE_EXECUTOR.execute(() -> stream.handler.onError(error));
                 }
             });
@@ -131,10 +135,12 @@ public class RpcClient {
 
     private static final class PendingStream {
         final StreamHandler handler;
+        final StreamTrace trace;
         volatile ScheduledFuture<?> timer;
 
-        PendingStream(StreamHandler handler) {
+        PendingStream(StreamHandler handler, StreamTrace trace) {
             this.handler = handler;
+            this.trace = trace == null ? new StreamTrace(null) : trace;
         }
 
         void cancelTimer() {
@@ -181,6 +187,21 @@ public class RpcClient {
 
     public void setMetricsProvider(MetricsProvider metrics) {
         this.metrics = new SafeMetrics(metrics == null ? MetricsRegistry.get() : metrics);
+    }
+
+    /**
+     * 流式调用（invokeStream / invokeBidiStream）的追踪实现。unary 调用由治理链上的
+     * TracingClusterInvoker 负责采集，不读取此字段。
+     */
+    private volatile TraceProvider traceProvider;
+
+    /** 设置流式调用的追踪实现；为 null 表示不采集。 */
+    public void setTraceProvider(TraceProvider traceProvider) {
+        this.traceProvider = traceProvider;
+    }
+
+    public TraceProvider getTraceProvider() {
+        return traceProvider;
     }
 
     // 诊断计数（并发问题排查用）
@@ -430,6 +451,12 @@ public class RpcClient {
      */
     public void invokeStream(InstanceInfo instance, RpcRequest request, InvocationContext ctx,
                              long timeoutMillis, final com.meepio.middleware.rpc.stream.StreamHandler handler) {
+        if (ctx == null) {
+            ctx = new InvocationContext();
+        }
+        ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+        ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
+
         long requestId = nextRequestId();
         int streamId = (int) requestId;
 
@@ -443,22 +470,32 @@ public class RpcClient {
                 .setBody(body);
         open.setAttachments(contextMapper.toAttachments(ctx));
 
-        PendingStream stream = new PendingStream(handler);
-        Connection connection = acquire(instance, c -> c.streams.put(streamId, stream));
+        StreamTrace trace = startStreamTrace(request, ctx);
+        PendingStream stream = new PendingStream(handler, trace);
+        Connection connection;
+        try {
+            connection = acquire(instance, c -> c.streams.put(streamId, stream));
+        } catch (RuntimeException failed) {
+            trace.end(failed);
+            throw failed;
+        }
         if (timeoutMillis > 0) {
             stream.timer = RpcTimers.CLIENT.schedule(() -> {
                 if (connection.streams.remove(streamId, stream)) {
                     // 超时即放弃本次流：先摘本地注册，再告知 Provider 取消，避免对方继续推送。
+                    RpcException timeout = new RpcException(RpcErrorCode.TIMEOUT,
+                            "stream " + streamId + " timeout after " + timeoutMillis + "ms");
+                    stream.trace.end(timeout);
                     sendStreamCancel(connection.transport, open.response(FrameType.STREAM_RST)
                             .addAttachment("error", "client cancelled: stream timeout"));
-                    DESERIALIZE_EXECUTOR.execute(() -> handler.onError(new RpcException(RpcErrorCode.TIMEOUT,
-                            "stream " + streamId + " timeout after " + timeoutMillis + "ms")));
+                    DESERIALIZE_EXECUTOR.execute(() -> handler.onError(timeout));
                 }
             }, timeoutMillis, TimeUnit.MILLISECONDS);
         }
         send(connection.transport, open, error -> {
             if (connection.streams.remove(streamId, stream)) {
                 stream.cancelTimer();
+                stream.trace.end(error);
                 DESERIALIZE_EXECUTOR.execute(() -> handler.onError(error));
             }
         });
@@ -483,6 +520,8 @@ public class RpcClient {
         if (ctx == null) {
             ctx = new InvocationContext();
         }
+        ctx.setTraceId(TraceIds.orNewTraceId(ctx.getTraceId()));
+        ctx.setSpanId(TraceIds.orNewSpanId(ctx.getSpanId()));
         long requestId = nextRequestId();
         int streamId = (int) requestId;
         Serializer serializer = serializerFactory.get(defaultSerializeType);
@@ -509,19 +548,28 @@ public class RpcClient {
                 .setBody(body)
                 .setAttachments(attachments);
 
+        StreamTrace trace = startStreamTrace(request, ctx);
         AtomicReference<BidiStream<T>> created = new AtomicReference<BidiStream<T>>();
-        Connection connection = acquire(instance, c -> {
-            final BidiStream<T>[] holder = new BidiStream[1];
-            holder[0] = new BidiStream<T>(c.transport, serializer, responseType, streamId, requestId,
-                    defaultSerializeType, open.getConsistencyLevel(), streamWriteTimeoutMillis,
-                    streamRecvQueueSize, streamRecvBufferBytes,
-                    stream -> c.bidiStreams.remove(streamId, stream));
-            c.bidiStreams.put(streamId, holder[0]);
-            created.set(holder[0]);
-        });
+        Connection connection;
+        try {
+            connection = acquire(instance, c -> {
+                final BidiStream<T>[] holder = new BidiStream[1];
+                holder[0] = new BidiStream<T>(c.transport, serializer, responseType, streamId, requestId,
+                        defaultSerializeType, open.getConsistencyLevel(), streamWriteTimeoutMillis,
+                        streamRecvQueueSize, streamRecvBufferBytes,
+                        stream -> c.bidiStreams.remove(streamId, stream), trace);
+                c.bidiStreams.put(streamId, holder[0]);
+                created.set(holder[0]);
+            });
+        } catch (RuntimeException failed) {
+            trace.end(failed);
+            throw failed;
+        }
         BidiStream<T> stream = created.get();
         if (stream == null) {
-            throw new RpcException(RpcErrorCode.NETWORK, "failed to register bidi stream");
+            RpcException failed = new RpcException(RpcErrorCode.NETWORK, "failed to register bidi stream");
+            trace.end(failed);
+            throw failed;
         }
         if (timeoutMillis > 0) {
             stream.setTimeout(RpcTimers.CLIENT.schedule(() -> stream.fail(
@@ -545,6 +593,7 @@ public class RpcClient {
 
         switch (f.getFrameType()) {
             case STREAM_DATA:
+                stream.trace.onDataFrame();
                 stream.handler.onData(f.getSequence(), f.getBody());
                 break;
             case STREAM_CLOSE:
@@ -552,16 +601,47 @@ public class RpcClient {
                 if (connection.streams.remove(streamId, stream)) {
                     stream.cancelTimer();
                     if (f.getFrameType() == FrameType.STREAM_CLOSE) {
+                        stream.trace.end(null);
                         stream.handler.onComplete();
                     } else {
                         String message = f.getAttachment("error");
-                        stream.handler.onError(new RpcException(RpcErrorCode.fromWire(f.getAttachment("errorCode")),
-                                message != null ? message : "stream reset"));
+                        RpcException reset = new RpcException(RpcErrorCode.fromWire(f.getAttachment("errorCode")),
+                                message != null ? message : "stream reset");
+                        stream.trace.end(reset);
+                        stream.handler.onError(reset);
                     }
                 }
                 break;
             default:
                 break;
+        }
+    }
+
+    /**
+     * 为一条流开启 Span；追踪实现抛错时降级为不采集。流式 Span 覆盖 STREAM_OPEN 到终止帧，
+     * STREAM_DATA 只累加计数。
+     */
+    private StreamTrace startStreamTrace(RpcRequest request, InvocationContext ctx) {
+        TraceProvider provider = traceProvider;
+        String service = request.getServiceKey() == null ? "unknown" : request.getServiceKey();
+        String method = request.getMethodName() == null ? "unknown" : request.getMethodName();
+        if (provider == null) {
+            return new StreamTrace(null);
+        }
+        try {
+            TraceSpan span = provider.startSpan(service + "#" + method);
+            if (span == null) {
+                return new StreamTrace(null);
+            }
+            span.tag("serviceKey", service);
+            span.tag("method", method);
+            span.tag("streamRole", "consumer");
+            span.tag("traceId", ctx.getTraceId());
+            span.tag("spanId", ctx.getSpanId());
+            return new StreamTrace(span);
+        } catch (RuntimeException failed) {
+            log.warn("trace provider start stream span failed", failed);
+            return new StreamTrace(null);
         }
     }
 

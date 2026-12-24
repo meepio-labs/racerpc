@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -39,17 +40,26 @@ func (c *Client) InvokeStream(serviceKey, methodName string, args []proto.Messag
 // InvokeStreamCtx 是 InvokeStream 的带 ctx 版本，ctx 中的 rpccontext 会随
 // STREAM_OPEN 的 attachments 透传给 Provider（traceId/tenantId/grayTag 等）。
 func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message,
-	newMsg NewMsgFn, handler StreamHandler, timeoutMillis int64) error {
+	newMsg NewMsgFn, handler StreamHandler, timeoutMillis int64) (callErr error) {
 	if c.closed.Load() {
 		return errors.New("client closed")
 	}
+	// 追踪先于建请求体：与 unary 一致，序列化失败也留一条失败 Span。
+	traceID, spanID, trace := c.startStreamTrace(ctx, serviceKey, methodName, "consumer")
+	sh := &streamState{handler: handler, newMsg: newMsg, done: make(chan struct{}), trace: trace}
+	// 兜底：建链失败、写失败、超时等早退路径都必须结束 Span。正常收到
+	// CLOSE/RST 时 finish 已经结束过，这里只是一次 CAS 空转。
+	defer func() {
+		if callErr != nil {
+			sh.finish(callErr)
+		}
+	}()
 	body, err := wire.BuildRequest(serviceKey, methodName, args)
 	if err != nil {
 		return err
 	}
 	id := int64(atomic.AddUint64(&c.nextID, 1))
 	streamID := int32(id)
-	sh := &streamState{handler: handler, newMsg: newMsg, done: make(chan struct{})}
 	c.pendingMu.Lock()
 	if !c.hasCapacityLocked() {
 		c.pendingMu.Unlock()
@@ -65,6 +75,11 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 		c.streamMu.Unlock()
 	}()
 
+	// traceId/spanId 随 STREAM_OPEN 透传给 Provider，缺失时用本端生成的值，
+	// 保证整条链路共享一个 traceId。
+	atts := c.attachments(ctx, serviceKey, methodName)
+	atts[rpccontext.TraceIDKey] = traceID
+	atts[rpccontext.SpanIDKey] = spanID
 	req := &frame.Frame{
 		FrameType:        frame.FrameStreamOpen,
 		SerializeType:    frame.SerializeProtobuf,
@@ -72,7 +87,7 @@ func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName str
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
-		Attachments:      c.attachments(ctx, serviceKey, methodName),
+		Attachments:      atts,
 	}
 	c.connMu.RLock()
 	conn := c.conn
@@ -115,6 +130,8 @@ type streamState struct {
 	handler StreamHandler
 	newMsg  NewMsgFn
 	done    chan struct{} // OnComplete/OnError 后关闭
+	// trace 覆盖 STREAM_OPEN 到流终止的 Span，在 finish 里一次性结束。
+	trace *streamTrace
 	// finished 保证终止原因只写一次。close(done) 必须在写 terminalErr 之后，
 	// 读端先等 done 关闭再读 terminalErr，因此不需要额外的锁。
 	finished atomic.Bool
@@ -170,6 +187,8 @@ func (s *streamState) finish(err error) bool {
 		return false
 	}
 	s.terminalErr = err
+	// 先收尾 Span 再唤醒等待者：调用方从 InvokeStream 返回时 Span 一定已关闭。
+	s.trace.end(err)
 	close(s.done)
 	return true
 }
@@ -187,6 +206,9 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 	c.streamMu.RUnlock()
 	if !ok {
 		return
+	}
+	if f.FrameType == frame.FrameStreamData {
+		sh.trace.onDataFrame()
 	}
 	// bidi 模式：走 chan，不走回调 handler
 	if sh.bidi {

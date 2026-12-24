@@ -186,9 +186,27 @@ public class StreamSender {
         }
     }
 
+    /** 客户端已取消本流，并记录对端给出的原因，供链路追踪收尾。 */
+    void cancel(RpcException reason) {
+        if (reason != null) {
+            closeReason = reason;
+        }
+        cancel();
+    }
+
     /** 客户端是否已取消本流，长耗时推送循环可据此提前退出。 */
     public boolean isCancelled() {
         return cancelled.get();
+    }
+
+    /** 对端取消或连接断开时记录的原因；正常 close 时为 null。 */
+    RpcException getCloseReason() {
+        return closeReason;
+    }
+
+    /** 已写出的 STREAM_DATA 帧数量，供链路追踪记录。 */
+    int getDataFrames() {
+        return sequence.get();
     }
 
     /** 当前流已提交但尚未写完的正文总字节数。 */

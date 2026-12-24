@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -147,17 +148,22 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	}
 	s.mu.Unlock()
 	if duplicate {
+		s.traceStreamRejected(f, parsed.ServiceKey, parsed.MethodName, "BAD_REQUEST",
+			"duplicate bidi stream id")
 		_ = s.newStreamSender(conn, cs, f).Error(
 			errors.New("BAD_REQUEST: duplicate bidi stream id"))
 		releaseStream()
 		return
 	}
 
+	// 一条流一个 Span：STREAM_OPEN 时开启，CLOSE/RST/取消/断连/panic 时结束。
+	span, traceID, spanID := s.startStreamSpan(f, parsed.ServiceKey, parsed.MethodName)
 	sender := s.newStreamSender(conn, cs, f)
 	recv.sender = sender
 	// 与 server-streaming 一致登记会话：客户端 STREAM_RST 能取消 ctx 并让 sender
 	// 停止推送，避免业务 handler 在 Recv 或推送循环里长期占用 inflight。
-	handlerCtx, cancel := context.WithCancel(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal))
+	handlerCtx, cancel := context.WithCancel(
+		rpccontext.WithTrace(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal), traceID, spanID))
 	session := &streamSession{cancel: cancel}
 	session.onCancel = func() {
 		recv.fail(ErrStreamCancelled)
@@ -168,24 +174,32 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
 	// 清理在 goroutine 结束时执行，保证 Handle 期间 bidiStreams 可用
 	go func() {
+		var handlerErr error
 		defer func() {
+			// handler panic 不能拖垮进程，也不能让这条流的 Span 永远悬挂。
+			if r := recover(); r != nil {
+				s.log().Warn("rpc bidi handler panic", "requestId", f.RequestID,
+					"service", parsed.ServiceKey, "method", parsed.MethodName, "panic", r)
+				handlerErr = errors.New("UNKNOWN: bidi handler panic")
+				_ = sender.Error(handlerErr)
+			}
+			endStreamSpan(span, sender, streamSpanFailure(handlerErr, sender))
 			cs.unregisterStream(f.StreamID, session)
 			cancel()
 			s.removeBidiStream(key, recv)
 			recv.once.Do(func() { close(recv.closed) })
 			releaseStream()
 		}()
-		var err error
 		if ch, ok := h.(BidiStreamHandlerWithContext); ok {
-			err = ch.HandleWithContext(handlerCtx, recv, sender)
+			handlerErr = ch.HandleWithContext(handlerCtx, recv, sender)
 		} else {
-			err = h.Handle(recv, sender)
+			handlerErr = h.Handle(recv, sender)
 		}
 		if sender.Cancelled() {
 			return
 		}
-		if err != nil {
-			_ = sender.Error(err)
+		if handlerErr != nil {
+			_ = sender.Error(handlerErr)
 		} else {
 			_ = sender.Close()
 		}
