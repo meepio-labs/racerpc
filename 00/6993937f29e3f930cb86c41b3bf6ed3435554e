@@ -1,0 +1,56 @@
+README.md
+  h_3407f4a8b1f0e2 40
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1112-1113
+docs/协议演进与兼容.md
+  h_3407f4a8b1f0e2 1-62
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 107,120
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 634-638
+racerpc-go/client/unknown_frame_test.go
+  h_3407f4a8b1f0e2 1-69
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 734,736-741
+racerpc-go/server/unknown_frame_test.go
+  h_3407f4a8b1f0e2 1-97
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 378-382
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 601-604
+racerpc-node/test/unknown_frame.test.js
+  h_3407f4a8b1f0e2 1-93
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultFrameCodec.java
+  h_3407f4a8b1f0e2 21-24,30,33,37,41,45-53,56,118-121,123,125-133,135-155,157-198
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/FrameType.java
+  h_3407f4a8b1f0e2 36-50
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/UnknownFrameTypeListener.java
+  h_3407f4a8b1f0e2 1-18
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameCompatibilityTest.java
+  h_3407f4a8b1f0e2 1-97
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameLimitsTest.java
+  h_3407f4a8b1f0e2 76-78,84-87
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 660-663
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 1014-1016
+racerpc-python/tests/test_unknown_frame.py
+  h_3407f4a8b1f0e2 1-77
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/FrameDecoder.java
+  h_3407f4a8b1f0e2 7,23-30
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 113-114
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportServer.java
+  h_3407f4a8b1f0e2 125-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "006993937f29e3f930cb86c41b3bf6ed3435554e",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
