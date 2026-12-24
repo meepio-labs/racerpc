@@ -703,6 +703,21 @@ func (s *Server) writeFrame(conn net.Conn, cs *connState, f *frame.Frame) {
 	_, _ = conn.Write(wire)
 }
 
+// encodeUnaryResponse 编码成功响应；失败时返回可传输的 SERIALIZE 错误正文。
+func (s *Server) encodeUnaryResponse(value proto.Message, requestID int64) ([]byte, bool) {
+	body, err := wire.BuildResponse(value)
+	if err == nil && len(body) > frame.MaxBodyLength {
+		err = fmt.Errorf("bodyLength %d exceeds limit %d", len(body), frame.MaxBodyLength)
+	}
+	if err == nil {
+		return body, true
+	}
+	s.log().Warn("rpc response encode failed", "requestId", requestID, "error", err)
+	errorBody, _ := wire.BuildErrorResponse(
+		"SERIALIZE", "provider failed to encode response")
+	return errorBody, false
+}
+
 // dispatchUnary 在 read loop 线程执行：摘流/背压/限流等快路径判断同步完成并回拒绝响应；
 // 通过后起 goroutine 异步执行 handler（批次 6⑧），让同连接多请求并发、inflight 上限端到端生效。
 func (s *Server) dispatchUnary(conn net.Conn, cs *connState, f *frame.Frame) {
@@ -996,7 +1011,11 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 				result = "error"
 				body, _ = wire.BuildErrorResponse("UNKNOWN", r.err.Error())
 			} else {
-				body, _ = wire.BuildResponse(r.value)
+				var encoded bool
+				body, encoded = s.encodeUnaryResponse(r.value, f.RequestID)
+				if !encoded {
+					result = "error"
+				}
 			}
 		case <-timer.C:
 			result = "error"
@@ -1011,7 +1030,11 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 			result = "error"
 			body, _ = wire.BuildErrorResponse("UNKNOWN", r.err.Error())
 		} else {
-			body, _ = wire.BuildResponse(r.value)
+			var encoded bool
+			body, encoded = s.encodeUnaryResponse(r.value, f.RequestID)
+			if !encoded {
+				result = "error"
+			}
 		}
 	}
 	s.writeFrame(conn, cs, &frame.Frame{

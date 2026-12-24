@@ -11,7 +11,8 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   FRAME_STREAM_OPEN, FRAME_STREAM_DATA, FRAME_STREAM_CLOSE, FRAME_STREAM_RST,
   SERIALIZE_PROTOBUF, SERIALIZE_HESSIAN2, SERIALIZE_JSON,
   COMPRESS_NONE, COMPRESS_GZIP, DEFAULT_COMPRESS_MIN_BYTES,
-  ShortReadError, MagicMismatchError, UnsupportedHeaderError } = require('../frame/frame.js');
+  MAX_BODY_LENGTH, ShortReadError, MagicMismatchError,
+  UnsupportedHeaderError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultRegisterOptions } = require('../registry/registry.js');
@@ -642,11 +643,15 @@ class Server {
               } else if ('error' in outcome) {
                 throw outcome.error;
               } else {
-                body = wire.buildResponse(outcome.value);
+                const encoded = this._encodeUnaryResponse(outcome.value, f.requestId);
+                body = encoded.body;
+                if (!encoded.ok) result = 'error';
               }
             } else {
               const value = await handlerPromise;
-              body = wire.buildResponse(value);
+              const encoded = this._encodeUnaryResponse(value, f.requestId);
+              body = encoded.body;
+              if (!encoded.ok) result = 'error';
             }
           } catch (e) {
             result = 'error';
@@ -676,6 +681,24 @@ class Server {
     }
     const resp = new Frame({ frameType: FRAME_RESPONSE, requestId: f.requestId, body });
     try { sock.write(this._encode(resp)); } catch (_) {}
+  }
+
+  _encodeUnaryResponse(value, requestId) {
+    try {
+      const body = wire.buildResponse(value);
+      if (body.length > MAX_BODY_LENGTH) {
+        throw new RangeError(
+          'bodyLength ' + body.length + ' exceeds limit ' + MAX_BODY_LENGTH);
+      }
+      return { ok: true, body };
+    } catch (e) {
+      this._log('warn', 'rpc response encode failed',
+        { requestId: String(requestId), error: String(e && e.message || e) });
+      return {
+        ok: false,
+        body: wire.buildErrorResponse('SERIALIZE', 'provider failed to encode response'),
+      };
+    }
   }
 
   _handleStreamOpen(sock, f, bidiStreams, streamSenders) {
