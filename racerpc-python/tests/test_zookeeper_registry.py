@@ -83,6 +83,7 @@ def _bare_registry(client):
     registry._needs_reregister = set()
     registry._session_lost = False
     registry._mu = threading.RLock()
+    registry._sub_mu = threading.Lock()
     registry._registration_mu = threading.Lock()
     registry._maintenance_mu = threading.Lock()
     registry.closed = False
@@ -114,6 +115,21 @@ class ZooKeeperLayoutTest(unittest.TestCase):
         self.assertEqual(
             ["10.0.0.1:2181", "10.0.0.2:2181"],
             _servers(" 10.0.0.1:2181,10.0.0.2:2181 , "))
+
+    def test_multiple_listeners_share_one_watcher(self):
+        registry = _bare_registry(_FakeClient())
+        first_events, second_events = [], []
+        first = lambda key, insts: first_events.append(list(insts))
+        second = lambda key, insts: second_events.append(list(insts))
+        registry.subscribe(SERVICE_KEY, SubscribeOptions(), first)
+        registry.subscribe(SERVICE_KEY, SubscribeOptions(), second)
+        self.assertEqual(1, len(registry._watchers))
+        self.assertTrue(_wait(lambda: first_events and second_events))
+
+        registry.unsubscribe_listener(SERVICE_KEY, first)
+        self.assertEqual(1, len(registry._watchers))
+        registry.unsubscribe_listener(SERVICE_KEY, second)
+        self.assertEqual({}, registry._watchers)
 
     def test_instance_payload_matches_java_layout(self):
         payload = instance_payload(_instance(8080, weight=0))

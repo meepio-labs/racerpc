@@ -46,11 +46,13 @@ type ConsulRegistry struct {
 	pollers    map[string]*consulPoller
 	registered map[string]*consulRegistration
 	closed     bool
+	// subMu 串行化订阅与退订，避免同一服务键并发创建出多个轮询器。
+	subMu sync.Mutex
 }
 
 type consulPoller struct {
 	serviceKey string
-	listener   NotifyListener
+	group      *listenerGroup
 	stop       chan struct{}
 	done       chan struct{}
 }
@@ -191,35 +193,51 @@ func (r *ConsulRegistry) Unregister(instance InstanceInfo) error {
 
 // Subscribe 启动该服务键的轮询订阅，列表变化才回调。
 func (r *ConsulRegistry) Subscribe(serviceKey string, opts SubscribeOptions, listener NotifyListener) error {
+	_, err := r.SubscribeWithHandle(serviceKey, opts, listener)
+	return err
+}
+
+// SubscribeWithHandle 挂载监听器并返回精确退订句柄。同一服务键只保留一个
+// 轮询器，列表变化扇出给全部本地监听器。
+func (r *ConsulRegistry) SubscribeWithHandle(serviceKey string, opts SubscribeOptions, listener NotifyListener) (Subscription, error) {
 	if strings.TrimSpace(serviceKey) == "" {
-		return fmt.Errorf("consul subscribe serviceKey required")
+		return nil, fmt.Errorf("consul subscribe serviceKey required")
 	}
 	if listener == nil {
-		return fmt.Errorf("consul subscribe listener required")
+		return nil, fmt.Errorf("consul subscribe listener required")
 	}
-	poller := &consulPoller{
-		serviceKey: serviceKey,
-		listener:   listener,
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
-	}
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return fmt.Errorf("consul registry closed")
+		return nil, fmt.Errorf("consul registry closed")
 	}
-	previous := r.pollers[serviceKey]
-	r.pollers[serviceKey] = poller
+	poller := r.pollers[serviceKey]
+	first := poller == nil
+	if first {
+		poller = &consulPoller{
+			serviceKey: serviceKey,
+			group:      newListenerGroup(),
+			stop:       make(chan struct{}),
+			done:       make(chan struct{}),
+		}
+		r.pollers[serviceKey] = poller
+	}
+	id, snapshot, hasSnapshot := poller.group.add(listener)
 	r.mu.Unlock()
-	if previous != nil {
-		close(previous.stop)
+	if first {
+		go r.poll(poller)
+	} else if hasSnapshot {
+		notifyListener(listener, serviceKey, snapshot)
 	}
-	go r.poll(poller)
-	return nil
+	return newSubscription(func() { r.unsubscribeOne(serviceKey, id) }), nil
 }
 
 // Unsubscribe 停止服务键的轮询订阅。
 func (r *ConsulRegistry) Unsubscribe(serviceKey string) {
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
 	r.mu.Lock()
 	poller := r.pollers[serviceKey]
 	delete(r.pollers, serviceKey)
@@ -227,6 +245,25 @@ func (r *ConsulRegistry) Unsubscribe(serviceKey string) {
 	if poller != nil {
 		close(poller.stop)
 	}
+}
+
+// unsubscribeOne 只移除一个监听器；最后一个监听器移除后才停止轮询。
+func (r *ConsulRegistry) unsubscribeOne(serviceKey string, id uint64) {
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
+	r.mu.Lock()
+	poller := r.pollers[serviceKey]
+	if poller == nil {
+		r.mu.Unlock()
+		return
+	}
+	if poller.group.remove(id) > 0 {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.pollers, serviceKey)
+	r.mu.Unlock()
+	close(poller.stop)
 }
 
 // List 查询当前实例，Consul 不可用时回退最近缓存。
@@ -249,9 +286,12 @@ func (r *ConsulRegistry) List(serviceKey string) []InstanceInfo {
 
 // Close 停止轮询与续约，并尽力注销本进程登记的实例。
 func (r *ConsulRegistry) Close() {
+	// 与 SubscribeWithHandle / Unsubscribe 共用 subMu，避免关闭期间又创建出轮询器。
+	r.subMu.Lock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		r.subMu.Unlock()
 		return
 	}
 	r.closed = true
@@ -266,6 +306,7 @@ func (r *ConsulRegistry) Close() {
 	}
 	r.registered = make(map[string]*consulRegistration)
 	r.mu.Unlock()
+	r.subMu.Unlock()
 
 	for _, poller := range pollers {
 		close(poller.stop)
@@ -283,19 +324,13 @@ func (r *ConsulRegistry) poll(poller *consulPoller) {
 	defer close(poller.done)
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
-	var last []InstanceInfo
-	notified := false
 	for {
 		instances, err := r.fetch(poller.serviceKey)
 		if err == nil {
 			r.mu.Lock()
 			r.cache[poller.serviceKey] = instances
 			r.mu.Unlock()
-			if !notified || !sameConsulInstances(last, instances) {
-				last = instances
-				notified = true
-				r.notify(poller, instances)
-			}
+			poller.group.publish(poller.serviceKey, instances)
 		}
 		select {
 		case <-poller.stop:
@@ -303,11 +338,6 @@ func (r *ConsulRegistry) poll(poller *consulPoller) {
 		case <-ticker.C:
 		}
 	}
-}
-
-func (r *ConsulRegistry) notify(poller *consulPoller, instances []InstanceInfo) {
-	defer func() { _ = recover() }()
-	poller.listener(poller.serviceKey, copyInstances(instances))
 }
 
 func (r *ConsulRegistry) keepalive(serviceID string, registration *consulRegistration) {
@@ -486,20 +516,6 @@ func dedupeConsulInstances(instances []InstanceInfo) []InstanceInfo {
 		out = append(out, instance)
 	}
 	return out
-}
-
-func sameConsulInstances(left, right []InstanceInfo) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for i := range left {
-		if left[i].Address() != right[i].Address() ||
-			left[i].Weight != right[i].Weight ||
-			left[i].TransportType != right[i].TransportType {
-			return false
-		}
-	}
-	return true
 }
 
 func normalizeConsulBaseURL(address string) string {

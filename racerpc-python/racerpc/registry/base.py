@@ -73,6 +73,10 @@ class Registry(ABC):
     def unsubscribe(self, service_key):
         pass
 
+    def unsubscribe_listener(self, service_key, listener):
+        """只退订指定监听器；旧实现默认退化为整键退订。"""
+        self.unsubscribe(service_key)
+
     @abstractmethod
     def list(self, service_key):
         pass

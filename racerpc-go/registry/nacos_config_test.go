@@ -65,3 +65,30 @@ func TestNacosRegistryFactoryWithoutNamingFailsCleanly(t *testing.T) {
 		t.Fatal("expected address validation error")
 	}
 }
+
+func TestNacosCloseWakesPendingSubscribers(t *testing.T) {
+	sub := &nacosSubscription{group: newListenerGroup(), done: make(chan struct{})}
+	registry := &NacosRegistry{
+		groups:    map[string]*nacosSubscription{"svc": sub},
+		subs:      map[string]func(){},
+		cache:     map[string][]InstanceInfo{},
+		ephemeral: map[string]bool{},
+	}
+	registry.Close()
+	select {
+	case <-sub.done:
+	default:
+		t.Fatal("close did not wake pending subscribers")
+	}
+	if sub.err != errNacosRegistryClosed {
+		t.Fatalf("pending subscription error = %v, want %v", sub.err, errNacosRegistryClosed)
+	}
+}
+
+func TestNacosSubscribeRejectedAfterClose(t *testing.T) {
+	registry := &NacosRegistry{closed: true}
+	_, err := registry.SubscribeWithHandle("svc", SubscribeOptions{}, func(string, []InstanceInfo) {})
+	if err != errNacosRegistryClosed {
+		t.Fatalf("subscribe after close = %v, want %v", err, errNacosRegistryClosed)
+	}
+}

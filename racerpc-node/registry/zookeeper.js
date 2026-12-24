@@ -13,6 +13,7 @@
 // 配置项（extra）：basePath / sessionTimeoutMs / connectionTimeoutMs。
 
 const { InstanceInfo, Registry } = require('./registry.js');
+const { ListenerGroup, notify } = require('./listeners.js');
 
 const DEFAULT_BASE_PATH = '/racerpc';
 const DEFAULT_SESSION_TIMEOUT_MS = 30000;
@@ -135,16 +136,22 @@ class ZooKeeperRegistry extends Registry {
     this._assertOpen();
     if (!String(serviceKey || '').trim()) throw new TypeError('zookeeper serviceKey is required');
     if (typeof listener !== 'function') throw new TypeError('registry listener is required');
-    this.unsubscribe(serviceKey);
+
+    const existing = this._subscriptions.get(serviceKey);
+    if (existing && existing.active) {
+      const joined = existing.group.add(listener);
+      if (joined.hasSnapshot) notify(serviceKey, joined.snapshot, listener);
+      return Promise.resolve();
+    }
+
     const subscription = {
       serviceKey,
       path: this.servicePath(serviceKey),
-      listener,
+      group: new ListenerGroup(),
       active: true,
-      notified: false,
-      last: null,
       chain: Promise.resolve(),
     };
+    subscription.group.add(listener);
     this._subscriptions.set(serviceKey, subscription);
     // 会话未建立时不向调用方抛错，等会话恢复时由 _refreshSubscriptions 挂载 watch。
     return this._ready.then(
@@ -157,6 +164,16 @@ class ZooKeeperRegistry extends Registry {
     if (!subscription) return;
     subscription.active = false;
     this._subscriptions.delete(serviceKey);
+  }
+
+  unsubscribeListener(serviceKey, listener) {
+    const subscription = this._subscriptions.get(serviceKey);
+    if (!subscription) return false;
+    if (!subscription.group.remove(listener)) return false;
+    if (subscription.group.size > 0) return true;
+    subscription.active = false;
+    this._subscriptions.delete(serviceKey);
+    return true;
   }
 
   async list(serviceKey) {
@@ -399,16 +416,9 @@ class ZooKeeperRegistry extends Registry {
   }
 
   _notify(subscription, instances) {
-    if (!subscription.active) return;
+    if (!subscription.active || this._closed) return;
     // 首次回调即使为空列表也要通知，调用方据此建立空视图。
-    if (subscription.notified && sameInstances(subscription.last, instances)) return;
-    subscription.last = instances.slice();
-    subscription.notified = true;
-    try {
-      subscription.listener(subscription.serviceKey, instances.slice());
-    } catch (_) {
-      // 监听器异常不能中断 watch。
-    }
+    subscription.group.publish(subscription.serviceKey, instances);
   }
 
   _notifyCached(subscription) {
@@ -637,19 +647,6 @@ function dedupeAndSort(instances) {
     result.push(instance);
   }
   return result;
-}
-
-function sameInstances(left, right) {
-  if (!left || !right || left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    const a = left[index];
-    const b = right[index];
-    if (a.address() !== b.address() || Number(a.weight) !== Number(b.weight) ||
-        String(a.transportType || '') !== String(b.transportType || '')) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function parseServers(address) {

@@ -107,15 +107,46 @@ test('cluster close unsubscribes and ignores late registry updates', () => {
   const registry = new StaticRegistry();
   const cluster = new ClusterClient(registry, {});
   cluster.subscribe(SERVICE_KEY);
-  assert.strictEqual(registry._listeners.has(SERVICE_KEY), true);
+  assert.strictEqual(registry._groups.has(SERVICE_KEY), true);
   cluster.close();
-  assert.strictEqual(registry._listeners.has(SERVICE_KEY), false);
+  assert.strictEqual(registry._groups.has(SERVICE_KEY), false);
   registry.register(new InstanceInfo({
     serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 1,
   }));
   assert.strictEqual(cluster._pools.size, 0);
-  assert.strictEqual(cluster._subscriptions.size, 0);
+  assert.strictEqual(cluster._subscriptions.length, 0);
   assert.throws(() => cluster.subscribe(SERVICE_KEY), /cluster client closed/);
+});
+
+test('cluster close keeps sibling subscriptions on the same service key', () => {
+  const registry = new StaticRegistry();
+  const first = new ClusterClient(registry, {});
+  const second = new ClusterClient(registry, {});
+  first.subscribe(SERVICE_KEY);
+  second.subscribe(SERVICE_KEY);
+  assert.strictEqual(registry._groups.get(SERVICE_KEY).size, 2);
+
+  first.close();
+  assert.strictEqual(registry._groups.get(SERVICE_KEY).size, 1);
+
+  registry.register(new InstanceInfo({
+    serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 18888,
+  }));
+  assert.strictEqual((second._pools.get(SERVICE_KEY) || []).length, 1);
+  second.close();
+  assert.strictEqual(registry._groups.has(SERVICE_KEY), false);
+  registry.close();
+});
+
+test('cluster subscribe is idempotent for one service key', () => {
+  const registry = new StaticRegistry();
+  const cluster = new ClusterClient(registry, {});
+  cluster.subscribe(SERVICE_KEY);
+  cluster.subscribe(SERVICE_KEY);
+  assert.strictEqual(registry._groups.get(SERVICE_KEY).size, 1);
+  cluster.close();
+  assert.strictEqual(registry._groups.has(SERVICE_KEY), false);
+  registry.close();
 });
 
 test('cluster close is idempotent and rejects later calls', async () => {

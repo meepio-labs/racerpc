@@ -196,6 +196,62 @@ test('consul subscribe notifies on change and stops after unsubscribe', async ()
   await registry.close();
 });
 
+test('consul multicast shares one poller and unsubscribes listeners independently', async () => {
+  const { state, transport } = fakeConsul();
+  const registry = new racerpc.ConsulRegistry({
+    address: 'consul.internal:8500', pollIntervalMs: 200, transport,
+  });
+  const name = registry._serviceName(SERVICE_KEY);
+  state.healthy.set(name, [healthEntry(SERVICE_KEY, '10.0.0.11', 18888)]);
+  const healthCalls = () => state.requests.filter((request) =>
+    request.method === 'GET' &&
+    new URL(request.url).pathname.startsWith('/v1/health/service/')).length;
+
+  const first = [];
+  const second = [];
+  const firstListener = (serviceKey, instances) =>
+    first.push(instances.map((item) => item.address()));
+  const secondListener = (serviceKey, instances) =>
+    second.push(instances.map((item) => item.address()));
+
+  await registry.subscribe(SERVICE_KEY, undefined, firstListener);
+  assert.deepStrictEqual(first, [['10.0.0.11:18888']]);
+  const callsAfterFirst = healthCalls();
+
+  await registry.subscribe(SERVICE_KEY, undefined, secondListener);
+  assert.deepStrictEqual(second, [['10.0.0.11:18888']],
+    'late listener should receive the latest snapshot immediately');
+  assert.strictEqual(healthCalls(), callsAfterFirst,
+    'joining listener must reuse the existing poller');
+  assert.strictEqual(registry._subscriptions.size, 1);
+  assert.strictEqual(registry._subscriptions.get(SERVICE_KEY).group.size, 2);
+
+  state.healthy.set(name, [
+    healthEntry(SERVICE_KEY, '10.0.0.11', 18888),
+    healthEntry(SERVICE_KEY, '10.0.0.12', 18888),
+  ]);
+  await waitFor(() => first.length === 2 && second.length === 2);
+  assert.deepStrictEqual(first[1], ['10.0.0.11:18888', '10.0.0.12:18888']);
+  assert.deepStrictEqual(second[1], ['10.0.0.11:18888', '10.0.0.12:18888']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, firstListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), true);
+  state.healthy.set(name, [healthEntry(SERVICE_KEY, '10.0.0.13', 18888)]);
+  await waitFor(() => second.length === 3);
+  assert.strictEqual(first.length, 2, 'removed listener must stop receiving updates');
+  assert.deepStrictEqual(second[2], ['10.0.0.13:18888']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, secondListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), false);
+  const callsAtStop = healthCalls();
+  state.healthy.set(name, [healthEntry(SERVICE_KEY, '10.0.0.14', 18888)]);
+  await sleep(450);
+  assert.strictEqual(healthCalls(), callsAtStop,
+    'last listener removal must stop the poller');
+  assert.strictEqual(second.length, 3);
+  await registry.close();
+});
+
 test('consul service name is hashed and id is sanitized', () => {
   const registry = new racerpc.ConsulRegistry({ address: 'consul.internal:8500', transport: async () => ({ statusCode: 200, body: '[]', headers: {} }) });
   const name = registry._serviceName(SERVICE_KEY);
@@ -222,3 +278,15 @@ test('consul rejects missing address and closed registry', async () => {
   assert.throws(() => registry.subscribe(SERVICE_KEY, undefined, () => {}),
     /consul registry closed/);
 });
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition');
+    await sleep(10);
+  }
+}
+
+function sleep(millis) {
+  return new Promise((resolve) => setTimeout(resolve, millis));
+}

@@ -32,24 +32,38 @@ class ClusterClient:
         self._mu = threading.RLock()
         self._pools = {}        # service_key -> list[Endpoint]
         self._instances = {}    # service_key -> list[InstanceInfo]
-        self._subscriptions = []  # 本客户端发起的订阅，close 时逐个退订
+        self._subscriptions = []  # [(service_key, listener)]，close 时逐个精确退订
         self._closed = False
 
     def subscribe(self, service_key):
         if self._closed:
             raise RuntimeError("cluster client closed")
+        listener = lambda svc, insts: self._on_instances(svc, insts)
         with self._mu:
-            if service_key not in self._subscriptions:
-                self._subscriptions.append(service_key)
+            if any(key == service_key for key, _ in self._subscriptions):
+                return
+            self._subscriptions.append((service_key, listener))
         try:
-            return self._registry.subscribe(
+            result = self._registry.subscribe(
                 service_key, SubscribeOptions(consistency_level=AP),
-                lambda svc, insts: self._on_instances(svc, insts))
+                listener)
         except Exception:
             with self._mu:
-                if service_key in self._subscriptions:
-                    self._subscriptions.remove(service_key)
+                self._subscriptions = [
+                    entry for entry in self._subscriptions if entry[1] is not listener]
             raise
+        with self._mu:
+            closed = self._closed
+        if closed:
+            # 订阅建立期间 close 已摘除并尝试退订本监听器；此时再精确移除一次，
+            # 避免监听器在 close 之后才注册成功而泄漏。
+            precise = getattr(self._registry, "unsubscribe_listener", None)
+            if callable(precise):
+                precise(service_key, listener)
+            else:
+                self._registry.unsubscribe(service_key)
+            raise RuntimeError("cluster client closed")
+        return result
 
     def _on_instances(self, service_key, insts):
         with self._mu:
@@ -128,12 +142,16 @@ class ClusterClient:
         raise last_error
 
     def close(self):
-        self._closed = True
         with self._mu:
+            self._closed = True
             subscriptions, self._subscriptions = self._subscriptions, []
-        for service_key in subscriptions:
+        for service_key, listener in subscriptions:
             try:
-                self._registry.unsubscribe(service_key)
+                precise = getattr(self._registry, "unsubscribe_listener", None)
+                if callable(precise):
+                    precise(service_key, listener)
+                else:
+                    self._registry.unsubscribe(service_key)
             except Exception:
                 pass
         with self._mu:

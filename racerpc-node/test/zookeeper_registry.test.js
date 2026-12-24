@@ -382,6 +382,52 @@ test('zookeeper subscription isolates listener failures', async () => {
   await registry.close();
 });
 
+test('zookeeper multicast shares one watch and unsubscribes listeners independently', async () => {
+  const { sdk, clients } = fakeSdk();
+  const registry = new ZooKeeperRegistry({ address: '127.0.0.1:2181', sdk });
+  await registry.ready();
+  const client = clients[0];
+  const path = registry.servicePath(SERVICE_KEY);
+
+  const first = [];
+  const second = [];
+  const firstListener = (key, instances) =>
+    first.push(instances.map((instance) => instance.address()));
+  const secondListener = (key, instances) =>
+    second.push(instances.map((instance) => instance.address()));
+
+  await registry.subscribe(SERVICE_KEY, null, firstListener);
+  assert.deepStrictEqual(first, [[]]);
+  await registry.subscribe(SERVICE_KEY, null, secondListener);
+  assert.deepStrictEqual(second, [[]],
+    'late listener should receive the current snapshot immediately');
+  assert.strictEqual(client.childWatchers.size, 1, 'listeners must share one watch');
+
+  client.addInstance(path + '/10.0.0.8_20880-0000000001', newInstance());
+  client.fireChildrenChanged(path);
+  await waitFor(() => first.length === 2 && second.length === 2);
+  assert.deepStrictEqual(first[1], ['10.0.0.8:20880']);
+  assert.deepStrictEqual(second[1], ['10.0.0.8:20880']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, firstListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), true);
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, () => {}), false);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), true);
+
+  client.addInstance(path + '/10.0.0.9_20880-0000000002', newInstance({
+    host: '10.0.0.9',
+  }));
+  await waitFor(() => client.childWatchers.has(path));
+  client.fireChildrenChanged(path);
+  await waitFor(() => second.length === 3);
+  assert.strictEqual(first.length, 2, 'removed listener must stop receiving updates');
+  assert.deepStrictEqual(second[2], ['10.0.0.8:20880', '10.0.0.9:20880']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, secondListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), false);
+  await registry.close();
+});
+
 test('zookeeper session expiry rebuilds the client and re-registers instances', async () => {
   const { sdk, clients } = fakeSdk();
   const registry = new ZooKeeperRegistry({

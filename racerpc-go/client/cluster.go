@@ -39,10 +39,15 @@ type ClusterClient struct {
 	mu        sync.RWMutex
 	pools     map[string][]clusterEndpoint
 	instances map[string][]registry.InstanceInfo
-	// subscribed 记录本客户端发起的订阅，Close 时逐个退订。
+	// subscriptions 记录本客户端发起的订阅句柄，Close 时逐个精确退订。
 	// 订阅由 ClusterClient 自己发起，调用方拿不到句柄，因此必须由这里负责回收。
-	subscribed []string
-	closed     atomic.Bool
+	subscriptions map[string]*clusterSubscription
+	closed        atomic.Bool
+}
+
+type clusterSubscription struct {
+	serviceKey string
+	handle     registry.Subscription
 }
 
 // NewClusterClient constructs a cluster client with weighted-random selection
@@ -64,13 +69,14 @@ func NewClusterClientWithOptions(reg registry.Registry, config Config, options C
 		retries = 0
 	}
 	return &ClusterClient{
-		config:     config,
-		registry:   reg,
-		balancer:   newLoadBalancer(options.LoadBalance, config.Logger),
-		retries:    retries,
-		idempotent: options.Idempotent,
-		pools:      make(map[string][]clusterEndpoint),
-		instances:  make(map[string][]registry.InstanceInfo),
+		config:        config,
+		registry:      reg,
+		balancer:      newLoadBalancer(options.LoadBalance, config.Logger),
+		retries:       retries,
+		idempotent:    options.Idempotent,
+		pools:         make(map[string][]clusterEndpoint),
+		instances:     make(map[string][]registry.InstanceInfo),
+		subscriptions: make(map[string]*clusterSubscription),
 	}
 }
 
@@ -80,25 +86,44 @@ func (c *ClusterClient) Subscribe(serviceKey string) error {
 		return errors.New("cluster client closed")
 	}
 	c.mu.Lock()
-	for _, key := range c.subscribed {
-		if key == serviceKey {
-			c.mu.Unlock()
-			return nil
-		}
+	if _, exists := c.subscriptions[serviceKey]; exists {
+		c.mu.Unlock()
+		return nil
 	}
-	c.subscribed = append(c.subscribed, serviceKey)
+	entry := &clusterSubscription{serviceKey: serviceKey}
+	c.subscriptions[serviceKey] = entry
 	c.mu.Unlock()
 
-	err := c.registry.Subscribe(serviceKey, registry.SubscribeOptions{ConsistencyLevel: registry.AP},
-		func(svc string, insts []registry.InstanceInfo) {
-			c.onInstances(svc, insts)
-		})
+	listener := func(svc string, insts []registry.InstanceInfo) {
+		c.onInstances(svc, insts)
+	}
+	opts := registry.SubscribeOptions{ConsistencyLevel: registry.AP}
+	var handle registry.Subscription
+	var err error
+	if precise, ok := c.registry.(registry.SubscriptionRegistry); ok {
+		handle, err = precise.SubscribeWithHandle(serviceKey, opts, listener)
+	} else {
+		err = c.registry.Subscribe(serviceKey, opts, listener)
+	}
 	if err != nil {
 		c.mu.Lock()
-		c.removeSubscribedLocked(serviceKey)
+		delete(c.subscriptions, serviceKey)
 		c.mu.Unlock()
+		return err
 	}
-	return err
+	c.mu.Lock()
+	if c.closed.Load() {
+		c.mu.Unlock()
+		if handle != nil {
+			handle.Unsubscribe()
+		} else {
+			c.registry.Unsubscribe(serviceKey)
+		}
+		return errors.New("cluster client closed")
+	}
+	entry.handle = handle
+	c.mu.Unlock()
+	return nil
 }
 
 func (c *ClusterClient) onInstances(serviceKey string, insts []registry.InstanceInfo) {
@@ -223,11 +248,16 @@ func (c *ClusterClient) Close() {
 		return
 	}
 	c.mu.Lock()
-	subscribed := c.subscribed
-	c.subscribed = nil
+	subscriptions := c.subscriptions
+	c.subscriptions = make(map[string]*clusterSubscription)
 	c.mu.Unlock()
-	for _, serviceKey := range subscribed {
-		c.registry.Unsubscribe(serviceKey)
+	_, precise := c.registry.(registry.SubscriptionRegistry)
+	for _, entry := range subscriptions {
+		if entry.handle != nil {
+			entry.handle.Unsubscribe()
+		} else if !precise {
+			c.registry.Unsubscribe(entry.serviceKey)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -236,14 +266,5 @@ func (c *ClusterClient) Close() {
 			_ = endpoint.client.Close()
 		}
 		delete(c.pools, serviceKey)
-	}
-}
-
-func (c *ClusterClient) removeSubscribedLocked(serviceKey string) {
-	for i, key := range c.subscribed {
-		if key == serviceKey {
-			c.subscribed = append(c.subscribed[:i], c.subscribed[i+1:]...)
-			return
-		}
 	}
 }

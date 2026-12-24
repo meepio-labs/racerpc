@@ -3,6 +3,7 @@ package client
 import (
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,26 @@ func (s *spyRegistry) Unsubscribe(serviceKey string) {
 	s.StaticRegistry.Unsubscribe(serviceKey)
 }
 
+func (s *spyRegistry) SubscribeWithHandle(serviceKey string, opts registry.SubscribeOptions,
+	listener registry.NotifyListener) (registry.Subscription, error) {
+	handle, err := s.StaticRegistry.SubscribeWithHandle(serviceKey, opts, listener)
+	if err != nil {
+		return nil, err
+	}
+	return &spySubscription{inner: handle, spy: s, serviceKey: serviceKey}, nil
+}
+
+type spySubscription struct {
+	inner      registry.Subscription
+	spy        *spyRegistry
+	serviceKey string
+}
+
+func (s *spySubscription) Unsubscribe() {
+	s.spy.unsubscribed = append(s.spy.unsubscribed, s.serviceKey)
+	s.inner.Unsubscribe()
+}
+
 // 关闭后注册中心在途推送不能把连接重新建回来，并且本客户端发起的订阅必须退订。
 func TestClusterClientCloseUnsubscribesAndIgnoresLateUpdates(t *testing.T) {
 	reg := &spyRegistry{StaticRegistry: registry.NewStaticRegistry()}
@@ -43,7 +64,7 @@ func TestClusterClientCloseUnsubscribesAndIgnoresLateUpdates(t *testing.T) {
 		registry.RegisterOptions{ConsistencyLevel: registry.AP})
 	c.mu.RLock()
 	pool := len(c.pools[clusterServiceKey])
-	subscribed := len(c.subscribed)
+	subscribed := len(c.subscriptions)
 	c.mu.RUnlock()
 	if pool != 0 {
 		t.Fatalf("pool rebuilt after close: %d endpoints", pool)
@@ -212,4 +233,111 @@ func portOf(addr string) int {
 	_, portStr, _ := net.SplitHostPort(addr)
 	p, _ := strconv.Atoi(portStr)
 	return p
+}
+
+// multicastRegistry 验证 ClusterClient 只退订自己注册的监听器。
+type multicastRegistry struct {
+	mu               sync.Mutex
+	listeners        map[string]map[int]registry.NotifyListener
+	nextID           int
+	fullUnsubscribes int
+}
+
+func newMulticastRegistry() *multicastRegistry {
+	return &multicastRegistry{listeners: make(map[string]map[int]registry.NotifyListener)}
+}
+
+func (m *multicastRegistry) Register(registry.InstanceInfo, registry.RegisterOptions) error {
+	return nil
+}
+
+func (m *multicastRegistry) Unregister(registry.InstanceInfo) error { return nil }
+
+func (m *multicastRegistry) Subscribe(serviceKey string, _ registry.SubscribeOptions,
+	listener registry.NotifyListener) error {
+	m.addListener(serviceKey, listener)
+	return nil
+}
+
+func (m *multicastRegistry) SubscribeWithHandle(serviceKey string, _ registry.SubscribeOptions,
+	listener registry.NotifyListener) (registry.Subscription, error) {
+	id := m.addListener(serviceKey, listener)
+	return subscriptionFunc(func() { m.removeListener(serviceKey, id) }), nil
+}
+
+func (m *multicastRegistry) Unsubscribe(serviceKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fullUnsubscribes++
+	delete(m.listeners, serviceKey)
+}
+
+func (m *multicastRegistry) List(string) []registry.InstanceInfo { return nil }
+
+func (m *multicastRegistry) Close() {}
+
+func (m *multicastRegistry) addListener(serviceKey string, listener registry.NotifyListener) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextID++
+	id := m.nextID
+	if m.listeners[serviceKey] == nil {
+		m.listeners[serviceKey] = make(map[int]registry.NotifyListener)
+	}
+	m.listeners[serviceKey][id] = listener
+	return id
+}
+
+func (m *multicastRegistry) removeListener(serviceKey string, id int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	group := m.listeners[serviceKey]
+	if group == nil {
+		return
+	}
+	delete(group, id)
+	if len(group) == 0 {
+		delete(m.listeners, serviceKey)
+	}
+}
+
+func (m *multicastRegistry) listenerCount(serviceKey string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.listeners[serviceKey])
+}
+
+type subscriptionFunc func()
+
+func (f subscriptionFunc) Unsubscribe() { f() }
+
+func TestClusterClientCloseKeepsSiblingSubscription(t *testing.T) {
+	reg := newMulticastRegistry()
+	first := NewClusterClient(reg)
+	second := NewClusterClient(reg)
+	if err := first.Subscribe(clusterServiceKey); err != nil {
+		t.Fatalf("first subscribe: %v", err)
+	}
+	if err := second.Subscribe(clusterServiceKey); err != nil {
+		t.Fatalf("second subscribe: %v", err)
+	}
+	if got := reg.listenerCount(clusterServiceKey); got != 2 {
+		t.Fatalf("listeners = %d, want 2", got)
+	}
+
+	first.Close()
+	if got := reg.listenerCount(clusterServiceKey); got != 1 {
+		t.Fatalf("listeners after first close = %d, want 1", got)
+	}
+	if reg.fullUnsubscribes != 0 {
+		t.Fatalf("close must not unsubscribe the whole service key, got %d", reg.fullUnsubscribes)
+	}
+
+	second.Close()
+	if got := reg.listenerCount(clusterServiceKey); got != 0 {
+		t.Fatalf("listeners after second close = %d, want 0", got)
+	}
+	if reg.fullUnsubscribes != 0 {
+		t.Fatalf("precise unsubscribe expected, got %d whole-key calls", reg.fullUnsubscribes)
+	}
 }

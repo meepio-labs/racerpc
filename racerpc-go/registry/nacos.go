@@ -25,6 +25,11 @@ const (
 	defaultNacosCluster = "DEFAULT"
 )
 
+var (
+	errNacosRegistryClosed     = fmt.Errorf("nacos registry closed")
+	errNacosSubscriptionClosed = fmt.Errorf("nacos subscription closed")
+)
+
 // NacosRegistry Nacos 注册中心适配。
 type NacosRegistry struct {
 	naming     naming_client.INamingClient
@@ -32,10 +37,32 @@ type NacosRegistry struct {
 	cluster    string
 	ownsClient bool
 	mu         sync.RWMutex
-	cache      map[string][]InstanceInfo // serviceKey -> 最近缓存
-	listeners  map[string]func(svc string, insts []InstanceInfo)
-	subs       map[string]func() // serviceKey -> 反注册函数
-	ephemeral  map[string]bool   // instanceKey -> 注册时的一致性语义
+	cache      map[string][]InstanceInfo     // serviceKey -> 最近缓存
+	groups     map[string]*nacosSubscription // serviceKey -> 共享订阅（监听器组 + 原生订阅状态）
+	subs       map[string]func()             // serviceKey -> 原生反订阅函数
+	ephemeral  map[string]bool               // instanceKey -> 注册时的一致性语义
+	// subMu 串行化原生订阅与退订，避免同一服务键并发创建多个原生订阅。
+	subMu sync.Mutex
+	// closed 由 subMu 保护；关闭后不再接受新订阅，避免在已关闭的 client 上重建原生订阅。
+	closed bool
+}
+
+// nacosSubscription 一个服务键上的共享订阅：监听器组 + 原生订阅就绪状态。
+// done 在原生订阅建立结束（成功或失败）后关闭，之后的监听器可据此判断能否复用。
+type nacosSubscription struct {
+	group *listenerGroup
+	done  chan struct{}
+	err   error
+	once  sync.Once
+}
+
+// finish 记录订阅结果并唤醒等待者。Close 与原生订阅完成可能同时到达，
+// 用 once 保证 done 只关闭一次。
+func (s *nacosSubscription) finish(err error) {
+	s.once.Do(func() {
+		s.err = err
+		close(s.done)
+	})
 }
 
 // NewNacosRegistry 构造。naming 由调用方用 clients.NewNamingClient 创建后注入，
@@ -55,7 +82,7 @@ func NewNacosRegistryWithOptions(naming naming_client.INamingClient, group, clus
 		cluster:    normalizeNacosName(cluster, defaultNacosCluster),
 		ownsClient: ownsClient,
 		cache:      make(map[string][]InstanceInfo),
-		listeners:  make(map[string]func(svc string, insts []InstanceInfo)),
+		groups:     make(map[string]*nacosSubscription),
 		subs:       make(map[string]func()),
 		ephemeral:  make(map[string]bool),
 	}, nil
@@ -107,13 +134,44 @@ func (r *NacosRegistry) Unregister(instance InstanceInfo) error {
 }
 
 func (r *NacosRegistry) Subscribe(serviceKey string, opts SubscribeOptions, listener NotifyListener) error {
-	cb := func(svc string, insts []model.Instance) {
-		infos := convertNacos(insts, svc)
-		r.mu.Lock()
-		r.cache[svc] = infos
-		r.mu.Unlock()
-		listener(svc, infos)
+	_, err := r.SubscribeWithHandle(serviceKey, opts, listener)
+	return err
+}
+
+// SubscribeWithHandle 挂载监听器并返回精确退订句柄。同一服务键只创建一份
+// Nacos 原生订阅，事件扇出给全部本地监听器。
+func (r *NacosRegistry) SubscribeWithHandle(serviceKey string, opts SubscribeOptions, listener NotifyListener) (Subscription, error) {
+	if strings.TrimSpace(serviceKey) == "" {
+		return nil, fmt.Errorf("nacos subscribe serviceKey required")
 	}
+	if listener == nil {
+		return nil, fmt.Errorf("nacos subscribe listener required")
+	}
+	r.subMu.Lock()
+	if r.closed {
+		r.subMu.Unlock()
+		return nil, errNacosRegistryClosed
+	}
+	sub := r.groups[serviceKey]
+	first := sub == nil
+	if first {
+		sub = &nacosSubscription{group: newListenerGroup(), done: make(chan struct{})}
+		r.groups[serviceKey] = sub
+	}
+	id, snapshot, hasSnapshot := sub.group.add(listener)
+	r.subMu.Unlock()
+	if !first {
+		// 等首个订阅者完成原生订阅，避免把失败当成成功返回给后加入的监听器。
+		<-sub.done
+		if sub.err != nil {
+			return nil, sub.err
+		}
+		if hasSnapshot {
+			notifyListener(listener, serviceKey, snapshot)
+		}
+		return newSubscription(func() { r.unsubscribeOne(serviceKey, id) }), nil
+	}
+
 	param := &vo.SubscribeParam{
 		ServiceName: serviceKey,
 		GroupName:   r.group,
@@ -122,26 +180,77 @@ func (r *NacosRegistry) Subscribe(serviceKey string, opts SubscribeOptions, list
 			if err != nil {
 				return
 			}
-			cb(serviceKey, services)
+			infos := convertNacos(services, serviceKey)
+			r.mu.Lock()
+			r.cache[serviceKey] = infos
+			r.mu.Unlock()
+			sub.group.publish(serviceKey, infos)
 		},
 	}
-	err := r.naming.Subscribe(param)
-	if err != nil {
-		return err
+	// nacos-sdk-go 在 NotLoadCacheAtStart 时会同步回调，调用原生订阅时不能持有
+	// subMu，否则监听器内退订会与订阅锁互等。
+	subscribeErr := r.naming.Subscribe(param)
+	r.subMu.Lock()
+	current := r.groups[serviceKey] == sub
+	closed := r.closed
+	if subscribeErr != nil {
+		if current {
+			delete(r.groups, serviceKey)
+		}
+	} else if current {
+		r.subs[serviceKey] = func() { _ = r.naming.Unsubscribe(param) }
 	}
-	r.mu.Lock()
-	r.listeners[serviceKey] = listener
-	r.subs[serviceKey] = func() { _ = r.naming.Unsubscribe(param) }
-	r.mu.Unlock()
-	return nil
+	sub.finish(subscribeErr)
+	r.subMu.Unlock()
+	if subscribeErr != nil {
+		return nil, subscribeErr
+	}
+	if !current {
+		// 原生订阅建立期间监听器已全部退订，回收刚建立的订阅。
+		_ = r.naming.Unsubscribe(param)
+		if closed {
+			return nil, errNacosRegistryClosed
+		}
+		return nil, errNacosSubscriptionClosed
+	}
+	if hasSnapshot {
+		notifyListener(listener, serviceKey, snapshot)
+	}
+	return newSubscription(func() { r.unsubscribeOne(serviceKey, id) }), nil
 }
 
 func (r *NacosRegistry) Unsubscribe(serviceKey string) {
-	r.mu.Lock()
+	r.subMu.Lock()
+	unsubscribe := r.subs[serviceKey]
+	sub := r.groups[serviceKey]
+	delete(r.subs, serviceKey)
+	delete(r.groups, serviceKey)
+	r.subMu.Unlock()
+	if sub != nil {
+		// 原生订阅可能仍在建立，先唤醒并发订阅者，避免它们无期限等待。
+		sub.finish(errNacosSubscriptionClosed)
+	}
+	if unsubscribe != nil {
+		unsubscribe()
+	}
+}
+
+// unsubscribeOne 只移除一个监听器；最后一个监听器移除后才停止原生订阅。
+func (r *NacosRegistry) unsubscribeOne(serviceKey string, id uint64) {
+	r.subMu.Lock()
+	sub := r.groups[serviceKey]
+	if sub == nil {
+		r.subMu.Unlock()
+		return
+	}
+	if sub.group.remove(id) > 0 {
+		r.subMu.Unlock()
+		return
+	}
+	delete(r.groups, serviceKey)
 	unsubscribe := r.subs[serviceKey]
 	delete(r.subs, serviceKey)
-	delete(r.listeners, serviceKey)
-	r.mu.Unlock()
+	r.subMu.Unlock()
 	if unsubscribe != nil {
 		unsubscribe()
 	}
@@ -172,16 +281,27 @@ func (r *NacosRegistry) List(serviceKey string) []InstanceInfo {
 }
 
 func (r *NacosRegistry) Close() {
+	r.subMu.Lock()
+	if r.closed {
+		r.subMu.Unlock()
+		return
+	}
+	r.closed = true
 	r.mu.Lock()
 	subs := make([]func(), 0, len(r.subs))
 	for _, unsubscribe := range r.subs {
 		subs = append(subs, unsubscribe)
 	}
+	groups := r.groups
 	r.subs = make(map[string]func())
 	r.cache = make(map[string][]InstanceInfo)
-	r.listeners = make(map[string]func(svc string, insts []InstanceInfo))
+	r.groups = make(map[string]*nacosSubscription)
 	r.ephemeral = make(map[string]bool)
 	r.mu.Unlock()
+	r.subMu.Unlock()
+	for _, sub := range groups {
+		sub.finish(errNacosRegistryClosed)
+	}
 	for _, unsubscribe := range subs {
 		unsubscribe()
 	}

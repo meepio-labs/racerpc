@@ -197,6 +197,57 @@ func TestConsulRegistryRegisterListAndSubscribe(t *testing.T) {
 	}
 }
 
+func TestConsulRegistryMulticastSubscription(t *testing.T) {
+	fake := newFakeConsul(t)
+	registry := newTestConsulRegistry(t, fake)
+	if err := registry.Register(consulTestInstance(19021, 1), DefaultRegisterOptions()); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	firstEvents := make(chan []InstanceInfo, 16)
+	secondEvents := make(chan []InstanceInfo, 16)
+	first, err := registry.SubscribeWithHandle(consulTestServiceKey, SubscribeOptions{},
+		func(_ string, instances []InstanceInfo) { firstEvents <- instances })
+	if err != nil {
+		t.Fatalf("first subscribe: %v", err)
+	}
+	second, err := registry.SubscribeWithHandle(consulTestServiceKey, SubscribeOptions{},
+		func(_ string, instances []InstanceInfo) { secondEvents <- instances })
+	if err != nil {
+		t.Fatalf("second subscribe: %v", err)
+	}
+
+	if got, ok := awaitConsulEvent(firstEvents, 1, 5*time.Second); !ok {
+		t.Fatalf("first listener initial event = %d, want 1", len(got))
+	}
+	if got, ok := awaitConsulEvent(secondEvents, 1, 5*time.Second); !ok {
+		t.Fatalf("second listener initial event = %d, want 1", len(got))
+	}
+
+	// 退订第一个监听器后，第二个仍应收到变化，轮询器不能被停掉。
+	first.Unsubscribe()
+	if err := registry.Register(consulTestInstance(19022, 1), DefaultRegisterOptions()); err != nil {
+		t.Fatalf("register second: %v", err)
+	}
+	if got, ok := awaitConsulEvent(secondEvents, 2, 5*time.Second); !ok {
+		t.Fatalf("second listener event = %d, want 2", len(got))
+	}
+	select {
+	case got := <-firstEvents:
+		t.Fatalf("unsubscribed listener still notified with %d instances", len(got))
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	second.Unsubscribe()
+	registry.mu.RLock()
+	pollers := len(registry.pollers)
+	registry.mu.RUnlock()
+	if pollers != 0 {
+		t.Fatalf("poller kept after last listener removed: %d", pollers)
+	}
+	registry.Close()
+}
+
 func TestConsulRegistryListFallsBackToCache(t *testing.T) {
 	fake := newFakeConsul(t)
 	registry := newTestConsulRegistry(t, fake)

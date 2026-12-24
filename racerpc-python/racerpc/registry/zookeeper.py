@@ -15,6 +15,7 @@ import json
 import threading
 
 from .base import Registry, RegistryFactory, InstanceInfo
+from .listeners import ListenerGroup, notify
 
 try:  # kazoo 是可选依赖，未安装时包仍可导入，构造 ZooKeeperRegistry 才报错
     from kazoo.client import KazooClient, KazooState
@@ -144,16 +145,6 @@ def _dedupe_and_sort(instances):
     return out
 
 
-def _same_instances(left, right):
-    if left is None or right is None or len(left) != len(right):
-        return False
-    for a, b in zip(left, right):
-        if (a.address() != b.address() or float(a.weight) != float(b.weight)
-                or (a.transport_type or "") != (b.transport_type or "")):
-            return False
-    return True
-
-
 def _instance_key(instance):
     return instance.service_key + "@" + instance.address()
 
@@ -166,19 +157,17 @@ def _validate(instance):
 
 
 class _ServiceWatcher(object):
-    """单个 serviceKey 的子节点 watch，事件到达后重新挂载并回调。"""
+    """单个 serviceKey 的子节点 watch，事件到达后重新挂载并扇出给本地监听器。"""
 
-    def __init__(self, registry, service_key, listener):
+    def __init__(self, registry, service_key):
         self._registry = registry
         self._service_key = service_key
-        self._listener = listener
         self._path = registry.service_path(service_key)
+        self.group = ListenerGroup()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="racerpc-zk-watch", daemon=True)
-        self._notified = False
-        self._last = None
 
     def start(self):
         self._thread.start()
@@ -235,14 +224,7 @@ class _ServiceWatcher(object):
         if self._stop.is_set():
             return
         # 首次回调即使为空列表也要通知，调用方据此建立空视图。
-        if self._notified and _same_instances(self._last, instances):
-            return
-        self._last = list(instances)
-        self._notified = True
-        try:
-            self._listener(self._service_key, list(instances))
-        except Exception:  # 监听器异常不能中断 watch
-            pass
+        self.group.publish(self._service_key, instances)
 
 
 class ZooKeeperRegistry(Registry):
@@ -267,6 +249,8 @@ class ZooKeeperRegistry(Registry):
         self._needs_reregister = set()
         self._session_lost = False
         self._mu = threading.RLock()
+        # 串行化订阅/退订，避免同一服务键并发创建多个 watch。
+        self._sub_mu = threading.Lock()
         # 串行化注册/注销，避免同一实例并发创建出多个临时节点。
         self._registration_mu = threading.Lock()
         # 会话恢复后的重注册与重挂 watch 串行执行。
@@ -314,25 +298,45 @@ class ZooKeeperRegistry(Registry):
             raise ValueError("zookeeper subscribe service_key required")
         if listener is None:
             raise ValueError("zookeeper subscribe listener required")
-        watcher = _ServiceWatcher(self, service_key, listener)
-        with self._mu:
-            if self.closed:
-                raise RuntimeError("zookeeper registry closed")
-            previous = self._watchers.get(service_key)
-            self._watchers[service_key] = watcher
-        if previous is not None:
-            previous.stop()
-        try:
-            self._ensure_path(self.service_path(service_key))
-        except Exception:
-            self._remove_watcher(watcher)
-            raise
-        watcher.start()
+        with self._sub_mu:
+            with self._mu:
+                if self.closed:
+                    raise RuntimeError("zookeeper registry closed")
+                watcher = self._watchers.get(service_key)
+                created = watcher is None
+                if created:
+                    watcher = _ServiceWatcher(self, service_key)
+                    self._watchers[service_key] = watcher
+                snapshot, has_snapshot = watcher.group.add(listener)
+            if created:
+                try:
+                    self._ensure_path(self.service_path(service_key))
+                except Exception:
+                    with self._mu:
+                        if self._watchers.get(service_key) is watcher:
+                            self._watchers.pop(service_key, None)
+                    watcher.stop()
+                    raise
+                watcher.start()
+            elif has_snapshot:
+                notify(listener, service_key, snapshot)
 
     def unsubscribe(self, service_key):
-        with self._mu:
-            watcher = self._watchers.pop(service_key, None)
-        if watcher is not None:
+        with self._sub_mu:
+            with self._mu:
+                watcher = self._watchers.pop(service_key, None)
+            if watcher is not None:
+                watcher.stop()
+
+    def unsubscribe_listener(self, service_key, listener):
+        with self._sub_mu:
+            with self._mu:
+                watcher = self._watchers.get(service_key)
+                if watcher is None:
+                    return
+                if watcher.group.remove(listener) > 0:
+                    return
+                self._watchers.pop(service_key, None)
             watcher.stop()
 
     def list(self, service_key):

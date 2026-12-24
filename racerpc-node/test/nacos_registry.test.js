@@ -137,6 +137,59 @@ test('nacos subscribe pushes the initial snapshot and stops after unsubscribe', 
   registry.close();
 });
 
+test('nacos multicast shares one poller and unsubscribes listeners independently', async () => {
+  let calls = 0;
+  let hosts = [{ ip: '10.0.0.9', port: 18889, metadata: {} }];
+  const registry = new racerpc.NacosRegistry({
+    serverAddr: 'nacos.internal:8848',
+    pollIntervalMs: 10,
+    transport: async () => {
+      calls++;
+      return { statusCode: 200, body: JSON.stringify({ hosts }) };
+    },
+  });
+
+  const first = [];
+  const second = [];
+  const firstListener = (serviceKey, instances) =>
+    first.push(instances.map((instance) => instance.address()));
+  const secondListener = (serviceKey, instances) =>
+    second.push(instances.map((instance) => instance.address()));
+
+  await registry.subscribe(SERVICE_KEY, null, firstListener);
+  assert.deepStrictEqual(first, [['10.0.0.9:18889']]);
+  const callsAfterFirst = calls;
+
+  await registry.subscribe(SERVICE_KEY, null, secondListener);
+  assert.deepStrictEqual(second, [['10.0.0.9:18889']],
+    'late listener should receive the latest snapshot immediately');
+  assert.strictEqual(calls, callsAfterFirst, 'joining listener must reuse the existing poller');
+  assert.strictEqual(registry._subscriptions.size, 1);
+  assert.strictEqual(registry._subscriptions.get(SERVICE_KEY).group.size, 2);
+
+  hosts = [
+    { ip: '10.0.0.9', port: 18889, metadata: {} },
+    { ip: '10.0.0.10', port: 18889, metadata: {} },
+  ];
+  await waitFor(() => first.length === 2 && second.length === 2);
+  assert.deepStrictEqual(first[1], ['10.0.0.9:18889', '10.0.0.10:18889']);
+  assert.deepStrictEqual(second[1], ['10.0.0.9:18889', '10.0.0.10:18889']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, firstListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), true);
+  hosts = [{ ip: '10.0.0.11', port: 18889, metadata: {} }];
+  await waitFor(() => second.length === 3);
+  assert.strictEqual(first.length, 2, 'removed listener must stop receiving updates');
+  assert.deepStrictEqual(second[2], ['10.0.0.11:18889']);
+
+  assert.strictEqual(registry.unsubscribeListener(SERVICE_KEY, secondListener), true);
+  assert.strictEqual(registry._subscriptions.has(SERVICE_KEY), false);
+  const callsAtStop = calls;
+  await sleep(40);
+  assert.strictEqual(calls, callsAtStop, 'last listener removal must stop the poller');
+  registry.close();
+});
+
 test('nacos unregister preserves the registered ephemeral flag and group alias', async () => {
   const requests = [];
   const registry = new racerpc.NacosRegistry({
@@ -190,3 +243,15 @@ test('nacos keeps ephemeral flags per service key for a shared address', async (
   assert.deepStrictEqual(unregisterFlags, ['true', 'false']);
   registry.close();
 });
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition');
+    await sleep(5);
+  }
+}
+
+function sleep(millis) {
+  return new Promise((resolve) => setTimeout(resolve, millis));
+}

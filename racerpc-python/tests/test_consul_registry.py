@@ -194,6 +194,29 @@ class ConsulRegistryTest(unittest.TestCase):
         self.assertEqual("127.0.0.1:19011", cached[0].address())
         self.fake = _FakeConsul().start()  # 供 tearDown 关闭
 
+    def test_multiple_listeners_share_poller_and_unsubscribe_individually(self):
+        self.registry.register(_instance(19021), default_register_options())
+        first_events, second_events = [], []
+        first = lambda key, instances: first_events.append(list(instances))
+        second = lambda key, instances: second_events.append(list(instances))
+        self.registry.subscribe(SERVICE_KEY, SubscribeOptions(), first)
+        self.assertTrue(_wait(lambda: any(len(e) == 1 for e in first_events)))
+
+        self.registry.subscribe(SERVICE_KEY, SubscribeOptions(), second)
+        self.assertEqual(1, len(self.registry._pollers))
+        # 后加入的监听器立即拿到当前快照。
+        self.assertEqual(1, len(second_events))
+        self.assertEqual("127.0.0.1:19021", second_events[0][0].address())
+
+        self.registry.unsubscribe_listener(SERVICE_KEY, first)
+        self.assertEqual(1, len(self.registry._pollers))
+        self.registry.register(_instance(19022, 2.0), default_register_options())
+        self.assertTrue(_wait(lambda: any(len(e) == 2 for e in second_events)))
+        self.assertEqual(1, len(first_events))
+
+        self.registry.unsubscribe_listener(SERVICE_KEY, second)
+        self.assertEqual({}, self.registry._pollers)
+
     def test_factory_type(self):
         factory = ConsulRegistryFactory()
         self.assertEqual("consul", factory.type())

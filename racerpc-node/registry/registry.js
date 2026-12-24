@@ -6,6 +6,8 @@
 const AP = 1;
 const CP = 2;
 
+const { ListenerGroup, notify } = require('./listeners.js');
+
 class InstanceInfo {
   constructor(options) {
     options = options || {};
@@ -44,6 +46,10 @@ class Registry {
   unregister() { throw new Error('not implemented'); }
   subscribe() { throw new Error('not implemented'); }
   unsubscribe() { throw new Error('not implemented'); }
+  // 只退订指定监听器；旧实现不支持精确退订时退化为整键退订。
+  unsubscribeListener(serviceKey, listener) {
+    this.unsubscribe(serviceKey);
+  }
   list() { throw new Error('not implemented'); }
   close() { throw new Error('not implemented'); }
 }
@@ -52,7 +58,7 @@ class StaticRegistry extends Registry {
   constructor() {
     super();
     this._store = new Map();      // serviceKey -> InstanceInfo[]
-    this._listeners = new Map();  // serviceKey -> listener[]
+    this._groups = new Map();     // serviceKey -> ListenerGroup
   }
 
   register(instance) {
@@ -72,15 +78,27 @@ class StaticRegistry extends Registry {
   }
 
   subscribe(serviceKey, options, listener) {
-    const listeners = this._listeners.get(serviceKey) || [];
-    listeners.push(listener);
-    this._listeners.set(serviceKey, listeners);
+    let group = this._groups.get(serviceKey);
+    if (!group) {
+      group = new ListenerGroup();
+      this._groups.set(serviceKey, group);
+    }
+    const joined = group.add(listener);
     const current = this._store.get(serviceKey);
-    if (current) listener(serviceKey, current.slice());
+    if (joined.hasSnapshot) notify(serviceKey, joined.snapshot, listener);
+    else if (current) notify(serviceKey, current.slice(), listener);
   }
 
   unsubscribe(serviceKey) {
-    this._listeners.delete(serviceKey);
+    this._groups.delete(serviceKey);
+  }
+
+  unsubscribeListener(serviceKey, listener) {
+    const group = this._groups.get(serviceKey);
+    if (!group) return false;
+    if (!group.remove(listener)) return false;
+    if (group.size === 0) this._groups.delete(serviceKey);
+    return true;
   }
 
   list(serviceKey) {
@@ -89,16 +107,13 @@ class StaticRegistry extends Registry {
 
   close() {
     this._store.clear();
-    this._listeners.clear();
+    this._groups.clear();
   }
 
   _notify(serviceKey, instances) {
-    const listeners = (this._listeners.get(serviceKey) || []).slice();
-    if (!listeners.length) return;
-    const snapshot = instances.slice();
-    for (const listener of listeners) {
-      try { listener(serviceKey, snapshot); } catch (_) { /* listener isolation */ }
-    }
+    const group = this._groups.get(serviceKey);
+    if (!group) return;
+    group.publish(serviceKey, instances);
   }
 }
 

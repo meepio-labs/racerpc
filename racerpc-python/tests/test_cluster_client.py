@@ -3,6 +3,7 @@
 """
 import os
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -27,6 +28,20 @@ def _make_handler(tag):
             req.ParseFromString(param_bytes[0])
             return EchoResp(message=req.message, **{"from": tag})
     return _H()
+
+
+class BlockingStaticRegistry(StaticRegistry):
+    """模拟订阅调用阻塞，用于覆盖订阅进行中 close 的并发窗口。"""
+
+    def __init__(self):
+        super(BlockingStaticRegistry, self).__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def subscribe(self, service_key, opts, listener):
+        self.entered.set()
+        self.release.wait(5)
+        return super(BlockingStaticRegistry, self).subscribe(service_key, opts, listener)
 
 
 class ClusterClientTest(unittest.TestCase):
@@ -194,12 +209,55 @@ class ClusterClientLifecycleTest(unittest.TestCase):
         cc.close()
         self.assertEqual([], cc._subscriptions)
 
+    def test_close_keeps_sibling_subscription(self):
+        reg = StaticRegistry()
+        first = ClusterClient(reg)
+        second = ClusterClient(reg)
+        try:
+            first.subscribe(SERVICE_KEY)
+            second.subscribe(SERVICE_KEY)
+            first.close()
+            with mock.patch.object(cli_mod, "Client",
+                                   side_effect=RuntimeError("no dial")):
+                reg.register(InstanceInfo(
+                    service_key=SERVICE_KEY, host="127.0.0.1", port=1))
+            self.assertEqual({}, first._instances)
+            self.assertEqual(1, len(second._instances.get(SERVICE_KEY, [])))
+        finally:
+            second.close()
+            reg.close()
+
     def test_subscribe_after_close_rejected(self):
         reg = StaticRegistry()
         cc = ClusterClient(reg)
         cc.close()
         with self.assertRaises(RuntimeError):
             cc.subscribe(SERVICE_KEY)
+
+    def test_close_during_subscribe_releases_late_listener(self):
+        reg = BlockingStaticRegistry()
+        cc = ClusterClient(reg)
+        errors = []
+
+        def run():
+            try:
+                cc.subscribe(SERVICE_KEY)
+            except Exception as exc:  # noqa: BLE001 - 测试需要捕获并发关闭错误
+                errors.append(exc)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(reg.entered.wait(5))
+        cc.close()
+        reg.release.set()
+        worker.join(5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(1, len(errors))
+        self.assertIn("cluster client closed", str(errors[0]))
+        group = reg._groups.get(SERVICE_KEY)
+        self.assertTrue(group is None or group.size() == 0)
+        reg.close()
 
 
 if __name__ == "__main__":
