@@ -8,6 +8,7 @@
   rpc_client_duration_seconds{service,method}
   rpc_governance_ratelimit_total{service,result}
   rpc_governance_circuit_state{service,state}
+  rpc_governance_fallback_total{service,reason,outcome}
 """
 import time
 
@@ -49,6 +50,9 @@ if _HAS_PROM:
         "rpc_governance_circuit_state",
         "Circuit breaker state (1 for current state, 0 otherwise)",
         ["service", "state"], registry=_REG)
+    _fallback_total = _Counter(
+        "rpc_governance_fallback_total", "Consumer fallback decisions",
+        ["service", "reason", "outcome"], registry=_REG)
 
     def server_request_start():
         _server_inflight.inc()
@@ -73,6 +77,10 @@ if _HAS_PROM:
             _circuit_state.labels(service=service, state=candidate).set(
                 1 if candidate == state else 0)
 
+    def fallback_decision(service, reason, outcome):
+        _fallback_total.labels(
+            service=service, reason=reason, outcome=outcome).inc()
+
     def render():
         return generate_latest(_REG)
 
@@ -88,6 +96,7 @@ else:  # pragma: no cover
     client_request_done = _noop
     ratelimit_decision = _noop
     circuit_state = _noop
+    fallback_decision = _noop
 
     def render():
         return b""

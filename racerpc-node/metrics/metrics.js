@@ -8,6 +8,7 @@
 //   rpc_client_duration_seconds{service,method}
 //   rpc_governance_ratelimit_total{service,result}
 //   rpc_governance_circuit_state{service,state}
+//   rpc_governance_fallback_total{service,reason,outcome}
 
 let promClient;
 try {
@@ -19,7 +20,7 @@ try {
 let initialized = false;
 let serverRequests, serverDuration, serverInflight;
 let clientRequests, clientDuration;
-let ratelimitTotal, circuitState;
+let ratelimitTotal, circuitState, fallbackTotal;
 
 function init() {
   if (initialized || !promClient) return;
@@ -52,6 +53,10 @@ function init() {
     name: 'rpc_governance_circuit_state',
     help: 'Circuit breaker state (1 for current state, 0 otherwise)',
     labelNames: ['service', 'state'], registers: [reg],
+  });
+  fallbackTotal = new promClient.Counter({
+    name: 'rpc_governance_fallback_total', help: 'Consumer fallback decisions',
+    labelNames: ['service', 'reason', 'outcome'], registers: [reg],
   });
   initialized = true;
 }
@@ -96,6 +101,11 @@ function circuitStateMetric(service, state) {
   }
 }
 
+function fallbackDecision(service, reason, outcome) {
+  init();
+  if (fallbackTotal) fallbackTotal.labels(service, reason, outcome).inc();
+}
+
 // HTTP /metrics handler（兼容原生 http.ServerResponse）
 // prom-client v15 的 register.metrics() 返回 Promise，需异步处理。
 async function metricsHandler(req, res) {
@@ -119,5 +129,6 @@ module.exports = {
   init,
   serverRequestStart, serverRequestEnd, serverRequestDone,
   clientRequestDone, ratelimitDecision, circuitState: circuitStateMetric,
+  fallbackDecision,
   metricsHandler, render,
 };

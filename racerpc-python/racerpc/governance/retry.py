@@ -4,6 +4,7 @@
 - 熔断：每次逻辑调用准入一次，结束后至多记录一个样本；开路时直接短路。
 - 重试：仅幂等调用且错误码在 retry_on 中时重试，每次尝试共用同一超时预算。
 - 超时：整体调用受 timeout 约束（若设）。
+- 降级：最终错误码在 fallback_on 中时执行 fallback，熔断样本先于降级记录。
 """
 import time
 
@@ -12,12 +13,14 @@ from racerpc import metrics as _metrics
 from racerpc.governance.circuitbreaker import CircuitState
 
 DEFAULT_SAMPLE_CODES = frozenset((errcode.NETWORK, errcode.TIMEOUT))
+DEFAULT_FALLBACK_CODES = frozenset(
+    (errcode.CIRCUIT, errcode.TIMEOUT, errcode.NETWORK))
 
 
-def _code_set(values):
+def _code_set(values, defaults=DEFAULT_SAMPLE_CODES):
     configured = tuple(values or ())
     return frozenset(errcode.normalize(code)
-                     for code in (configured or DEFAULT_SAMPLE_CODES))
+                     for code in (configured or defaults))
 
 
 def _emit_circuit(key, cb):
@@ -41,12 +44,14 @@ class CircuitOpenError(GovernanceError):
     def __init__(self, key):
         super().__init__("circuit open for " + key)
         self.key = key
+        self.code = errcode.CIRCUIT
 
 
 class CallOptions:
     def __init__(self, timeout=None, retries=0, retry_interval=None,
                  circuit_breaker=None, idempotent=False,
-                 retry_on=None, record_on=None):
+                 retry_on=None, record_on=None,
+                 fallback=None, fallback_on=None):
         """
         timeout: 单次逻辑调用整体超时秒数；None 表示不限
         retries: failover 重试次数（不含首次）；仅 idempotent=True 时生效
@@ -55,6 +60,8 @@ class CallOptions:
         idempotent: 是否允许重试，默认 False
         retry_on: 可重试错误码；None 使用 NETWORK、TIMEOUT
         record_on: 计入熔断错误率的最终错误码；None 使用 NETWORK、TIMEOUT
+        fallback: 本地降级回调 (key, cause) -> 结果；None 表示不降级
+        fallback_on: 触发降级的错误码；None 使用 CIRCUIT、TIMEOUT、NETWORK
         """
         self.timeout = timeout
         self.retries = max(0, int(retries or 0))
@@ -63,6 +70,8 @@ class CallOptions:
         self.idempotent = bool(idempotent)
         self.retry_on = _code_set(retry_on)
         self.record_on = _code_set(record_on)
+        self.fallback = fallback
+        self.fallback_on = _code_set(fallback_on, DEFAULT_FALLBACK_CODES)
 
 
 def default_call_options():
@@ -96,6 +105,23 @@ def _ignore_circuit(key, cb):
     _emit_circuit(key, cb)
 
 
+_NOT_RECOVERED = object()
+
+
+def _recover(key, opts, cause):
+    """命中 fallback_on 时执行本地降级；未命中返回哨兵。"""
+    if opts.fallback is None or _error_code(cause) not in opts.fallback_on:
+        return _NOT_RECOVERED
+    reason = _error_code(cause)
+    try:
+        value = opts.fallback(key, cause)
+    except Exception:
+        _metrics.fallback_decision(key, reason, "failure")
+        raise
+    _metrics.fallback_decision(key, reason, "success")
+    return value
+
+
 def invoke_with_governance(key, opts, call):
     """在底层调用外包超时、重试和熔断。
 
@@ -110,6 +136,9 @@ def invoke_with_governance(key, opts, call):
         deadline = time.monotonic() + opts.timeout
         if deadline <= time.monotonic():
             expired = TimeoutError("invoke deadline exceeded")
+            recovered = _recover(key, opts, expired)
+            if recovered is not _NOT_RECOVERED:
+                return recovered
             err = GovernanceError(
                 "invoke failed after 0 attempt(s): %s" % expired)
             err.__cause__ = expired
@@ -117,7 +146,11 @@ def invoke_with_governance(key, opts, call):
 
     if cb is not None and not cb.allow_request(key):
         _emit_circuit(key, cb)
-        raise CircuitOpenError(key)
+        open_error = CircuitOpenError(key)
+        recovered = _recover(key, opts, open_error)
+        if recovered is not _NOT_RECOVERED:
+            return recovered
+        raise open_error
 
     logical_start = time.monotonic()
     last_err = None
@@ -152,6 +185,9 @@ def invoke_with_governance(key, opts, call):
         _finish_circuit(key, cb, logical_start, last_err)
     else:
         _ignore_circuit(key, cb)
+    recovered = _recover(key, opts, last_err)
+    if recovered is not _NOT_RECOVERED:
+        return recovered
     err = GovernanceError(
         "invoke failed after %d attempt(s): %s" % (performed, last_err))
     err.__cause__ = last_err

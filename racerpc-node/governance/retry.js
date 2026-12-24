@@ -5,13 +5,16 @@
 
 const metrics = require('../metrics/metrics.js');
 const { CircuitState } = require('./circuitbreaker.js');
-const { NETWORK, TIMEOUT, UNKNOWN, normalize } = require('../errcode/errcode.js');
+const {
+  NETWORK, TIMEOUT, CIRCUIT, UNKNOWN, normalize,
+} = require('../errcode/errcode.js');
 
 const DEFAULT_SAMPLE_CODES = [NETWORK, TIMEOUT];
+const DEFAULT_FALLBACK_CODES = [CIRCUIT, TIMEOUT, NETWORK];
 
-function codeSet(values) {
+function codeSet(values, defaults = DEFAULT_SAMPLE_CODES) {
   const configured = values instanceof Set ? Array.from(values) : (values || []);
-  const codes = configured.length > 0 ? configured : DEFAULT_SAMPLE_CODES;
+  const codes = configured.length > 0 ? configured : defaults;
   return new Set(codes.map(normalize));
 }
 
@@ -28,6 +31,7 @@ class CircuitOpenError extends GovernanceError {
     super('circuit open for ' + key);
     this.name = 'CircuitOpenError';
     this.key = key;
+    this.code = CIRCUIT;
   }
 }
 
@@ -40,6 +44,8 @@ class CallOptions {
     this.idempotent = !!opts.idempotent;
     this.retryOn = codeSet(opts.retryOn);
     this.recordOn = codeSet(opts.recordOn);
+    this.fallback = opts.fallback || null;
+    this.fallbackOn = codeSet(opts.fallbackOn, DEFAULT_FALLBACK_CODES);
     this.circuitBreaker = opts.circuitBreaker || null;
   }
 }
@@ -66,6 +72,24 @@ function ignoreCircuit(key, breaker) {
   emitCircuit(key, breaker);
 }
 
+const NOT_RECOVERED = Symbol('not recovered');
+
+// 命中 fallbackOn 时执行本地降级；未命中返回哨兵。
+async function recover(key, options, cause) {
+  if (!options.fallback || !options.fallbackOn.has(errorCode(cause))) {
+    return NOT_RECOVERED;
+  }
+  const reason = errorCode(cause);
+  try {
+    const value = await options.fallback(key, cause);
+    metrics.fallbackDecision(key, reason, 'success');
+    return value;
+  } catch (error) {
+    metrics.fallbackDecision(key, reason, 'failure');
+    throw error;
+  }
+}
+
 // 在底层调用外包超时 + 重试 + 熔断。熔断按逻辑调用准入并记账，
 // 重试只对显式幂等且命中 retryOn 的错误生效。
 async function invokeWithGovernance(key, opts, call) {
@@ -76,11 +100,16 @@ async function invokeWithGovernance(key, opts, call) {
 
   if (deadline !== null && Date.now() >= deadline) {
     const expired = new Error('invoke deadline exceeded');
+    const recovered = await recover(key, options, expired);
+    if (recovered !== NOT_RECOVERED) return recovered;
     throw new GovernanceError('invoke failed after 0 attempt(s): ' + expired.message, expired);
   }
   if (breaker && !breaker.allowRequest(key)) {
     emitCircuit(key, breaker);
-    throw new CircuitOpenError(key);
+    const openError = new CircuitOpenError(key);
+    const recovered = await recover(key, options, openError);
+    if (recovered !== NOT_RECOVERED) return recovered;
+    throw openError;
   }
 
   const logicalStart = Date.now();
@@ -114,6 +143,8 @@ async function invokeWithGovernance(key, opts, call) {
   } else {
     ignoreCircuit(key, breaker);
   }
+  const recovered = await recover(key, options, lastError);
+  if (recovered !== NOT_RECOVERED) return recovered;
   throw new GovernanceError(
     'invoke failed after ' + performed + ' attempt(s): ' + lastError.message,
     lastError,

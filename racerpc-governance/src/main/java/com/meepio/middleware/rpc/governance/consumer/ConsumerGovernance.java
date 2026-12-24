@@ -157,6 +157,12 @@ public final class ConsumerGovernance implements UnaryCallPolicy {
                 throw failure;
             } finally {
                 metrics.incrementCounter("rpc_consumer_fallback_total", tags);
+                // 跨语言统一指标：方法级规则把方法编码进 service，与 Go/Node/Python 的治理键一致。
+                Map<String, String> canonical = new HashMap<>();
+                canonical.put("service", governanceKey());
+                canonical.put("reason", cause.getCode().name());
+                canonical.put("outcome", tags.get("outcome"));
+                metrics.incrementCounter("rpc_governance_fallback_total", canonical);
             }
         }
 

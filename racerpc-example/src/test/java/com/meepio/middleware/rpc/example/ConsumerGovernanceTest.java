@@ -112,6 +112,8 @@ public class ConsumerGovernanceTest {
                     new String[]{KEY, "export", "TIMEOUT"}), 0);
             assertEquals(2, samples.getSampleValue("rpc_consumer_fallback_total",
                     new String[]{"service","method","reason","outcome"}, new String[]{KEY,"export","TIMEOUT","success"}), 0);
+            assertEquals(2, samples.getSampleValue("rpc_governance_fallback_total",
+                    new String[]{"service","reason","outcome"}, new String[]{KEY + "#export","TIMEOUT","success"}), 0);
             assertEquals(1, samples.getSampleValue("rpc_consumer_circuit_state",
                     new String[]{"service","method","state"}, new String[]{KEY,"export","open"}), 0);
             assertEquals(1, samples.getSampleValue("rpc_governance_circuit_state",
