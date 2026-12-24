@@ -1,0 +1,38 @@
+README.md
+  h_3407f4a8b1f0e2 130-131
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 358-373
+racerpc-go/server/auth.go
+  h_3407f4a8b1f0e2 52-88
+racerpc-go/server/auth_guard_test.go
+  h_3407f4a8b1f0e2 1-39
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 115,129-131,162,645-648
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 104-105,131-143,279,284-302
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RpcServerAuthenticationGuardTest.java
+  h_3407f4a8b1f0e2 1-86
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 113-115,203-224,485-489
+racerpc-node/test/auth-guard.test.js
+  h_3407f4a8b1f0e2 1-40
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 410,430-432,523-542,847
+racerpc-python/tests/test_auth_guard.py
+  h_3407f4a8b1f0e2 1-40
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 251-252
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 55,78-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "709c35aaf888c126b4982799fe50c70458fb9992",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
