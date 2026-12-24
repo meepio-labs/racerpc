@@ -61,34 +61,10 @@ func (s *Server) RegisterBidiStream(serviceKey, methodName string, h BidiStreamH
 	s.mu.Unlock()
 }
 
-// handleBidiStream 处理 STREAM_OPEN（bidi 路径）。注册 recv ctx，调业务 handler。
-func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
-	parsed, err := wire.ParseRequest(f.Body)
-	if err != nil {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(err)
-		return
-	}
-	s.mu.RLock()
-	h, ok := s.bidiHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
-	s.mu.RUnlock()
-	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
-	if code != "" {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{code + ": " + message})
-		return
-	}
-	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{"LIMIT: rate limited for " + parsed.ServiceKey})
-		return
-	}
-	if !ok {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{"BAD_REQUEST: no method " + parsed.MethodName + " on " + parsed.ServiceKey})
-		return
-	}
-
+// runBidiStream 注册 bidi 接收会话后异步执行业务 handler。注册必须留在 read loop 线程，
+// 这样紧随 STREAM_OPEN 到达的 STREAM_DATA 不会因为会话尚未建立而丢失。
+func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
+	parsed *wire.ParsedRequest, h BidiStreamHandler, principal string, releaseStream func()) {
 	recv := &BidiReceiver{
 		conn:     conn,
 		streamID: f.StreamID,
@@ -104,7 +80,7 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	s.bidiStreams[f.StreamID] = recv
 	s.mu.Unlock()
 
-	sender := s.newStreamSender(conn, f)
+	sender := s.newStreamSender(conn, cs, f)
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
 	// 清理在 goroutine 结束时执行，保证 Handle 期间 bidiStreams 可用
 	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)
@@ -114,6 +90,7 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 			delete(s.bidiStreams, f.StreamID)
 			s.mu.Unlock()
 			recv.once.Do(func() { close(recv.closed) })
+			releaseStream()
 		}()
 		var err error
 		if ch, ok := h.(BidiStreamHandlerWithContext); ok {
@@ -122,7 +99,7 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 			err = h.Handle(recv, sender)
 		}
 		if err != nil {
-			sender.Error(err)
+			_ = sender.Error(err)
 		}
 	}()
 }

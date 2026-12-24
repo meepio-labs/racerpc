@@ -92,7 +92,7 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 
 | 生效位置 | 能力与行为 |
 | --- | --- |
-| Provider 并发与排队 | Java 支持实例、入站连接、接口、方法四个粒度的并发上限，并使用有界业务队列。实例和单连接默认各允许 1024 个在途请求，默认队列容量为 1024。接口与方法配额按需配置。单个协议监听器的入站连接数由 `rpc.transport.max-connections` 控制，默认 10000，超限连接立即关闭。达到任一适用上限或队列已满时快速拒绝。Go、Python 和 Node.js Provider 也支持接口与方法级在途上限，Go 用 `SetServiceMaxInflight`/`SetMethodMaxInflight`，Python 用 `set_service_max_inflight`/`set_method_max_inflight`，Node.js 用 `setServiceMaxInflight`/`setMethodMaxInflight`，与各自的全局在途上限同时生效，方法级优先于接口级。 |
+| Provider 并发与排队 | Java 支持实例、入站连接、接口、方法四个粒度的并发上限，并使用有界业务队列。实例和单连接默认各允许 1024 个在途请求，默认队列容量为 1024。接口与方法配额按需配置。单个协议监听器的入站连接数由 `rpc.transport.max-connections` 控制，默认 10000，超限连接立即关闭。达到任一适用上限或队列已满时快速拒绝。Go、Python 和 Node.js Provider 也支持接口与方法级在途上限，Go 用 `SetServiceMaxInflight`/`SetMethodMaxInflight`，Python 用 `set_service_max_inflight`/`set_method_max_inflight`，Node.js 用 `setServiceMaxInflight`/`setMethodMaxInflight`，与各自的全局在途上限同时生效，方法级优先于接口级。unary 与流式请求共用配额，流从 `STREAM_OPEN` 占用到 handler 结束，慢流不会挤占同进程其他接口。 |
 | Provider 执行超时 | 处理超时可以细化到接口和方法。方法配置优先于接口和实例配置。业务超时后，即使客户端已经收到超时结果，仍在运行的业务也要等到真正结束才释放并发名额。 |
 | Provider QPS | 可选模块 `racerpc-governance-sentinel` 通过 `rpc.governance.sentinel.enabled=true` 启用本地接口级、方法级 QPS 规则。原生、标准 gRPC 和 Thrift 入口在同一 Provider 进程内共享同一方法的规则。过载分别映射为 RACE `LIMIT`、gRPC `RESOURCE_EXHAUSTED`、Thrift 带 `LIMIT:` 前缀的应用异常。 |
 | Consumer 超时与重试 | Java 客户端限制连接总数（默认 256）和每条连接的待响应数（默认 1024）。Java 代理默认 `failfast`，重试次数为 0。启用 `failover` 并配置重试次数后，仅标记 `@RpcIdempotent` 的方法会在 `NETWORK` 或 `TIMEOUT` 时重试。 |

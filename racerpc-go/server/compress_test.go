@@ -35,7 +35,7 @@ func TestStreamSenderAppliesConfiguredCompression(t *testing.T) {
 	defer serverConn.Close()
 	defer clientConn.Close()
 
-	sender := srv.newStreamSender(serverConn, &frame.Frame{
+	sender := srv.newStreamSender(serverConn, nil, &frame.Frame{
 		StreamID:         7,
 		RequestID:        9,
 		ConsistencyLevel: frame.ConsistencyAP,
