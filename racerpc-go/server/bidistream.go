@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
@@ -41,9 +42,13 @@ type BidiReceiver struct {
 	conn     net.Conn
 	streamID int32
 	newMsg   func() proto.Message
-	recvCh   chan proto.Message
+	recvCh   chan bidiEnvelope
 	closed   chan struct{}
 	once     sync.Once
+	// maxQueuedBytes / queuedBytes 限制未读消息占用的内存：单帧正文可达 10 MiB，
+	// 只限条数时一条流最多可缓存约 640 MiB。
+	maxQueuedBytes int64
+	queuedBytes    atomic.Int64
 	// sender 用于入站队列溢出时回 STREAM_RST。由 runBidiStream 在投递任何
 	// STREAM_DATA 之前赋值，读循环只读取，不需要额外同步。
 	sender *StreamSender
@@ -53,16 +58,24 @@ type BidiReceiver struct {
 	failure error
 }
 
+// bidiEnvelope 携带消息的线路字节数，Recv 取走时按同一口径归还字节预算。
+type bidiEnvelope struct {
+	msg  proto.Message
+	size int64
+}
+
 // Recv 取一条 client 推送。client CloseSend（STREAM_CLOSE）后返回 nil, io.EOF。
 func (r *BidiReceiver) Recv() (proto.Message, error) {
 	select {
-	case msg := <-r.recvCh:
-		return msg, nil
+	case env := <-r.recvCh:
+		r.queuedBytes.Add(-env.size)
+		return env.msg, nil
 	case <-r.closed:
 		// The read loop queued all preceding DATA before receiving CloseSend.
 		select {
-		case msg := <-r.recvCh:
-			return msg, nil
+		case env := <-r.recvCh:
+			r.queuedBytes.Add(-env.size)
+			return env.msg, nil
 		default:
 			if err := r.failureError(); err != nil {
 				return nil, err
@@ -70,6 +83,15 @@ func (r *BidiReceiver) Recv() (proto.Message, error) {
 			return nil, io.EOF
 		}
 	}
+}
+
+// reserve 预占字节预算，超出上限时不改变计数。
+func (r *BidiReceiver) reserve(n int64) bool {
+	if r.queuedBytes.Add(n) > r.maxQueuedBytes {
+		r.queuedBytes.Add(-n)
+		return false
+	}
+	return true
 }
 
 // failureError 返回框架侧终止原因（如入站队列溢出）。nil 表示正常结束。
@@ -102,13 +124,15 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	parsed *wire.ParsedRequest, h BidiStreamHandler, principal string, releaseStream func()) {
 	s.mu.RLock()
 	queueSize := s.bidiRecvQueue
+	bufferBytes := s.bidiRecvBufferBytes
 	s.mu.RUnlock()
 	recv := &BidiReceiver{
-		conn:     conn,
-		streamID: f.StreamID,
-		newMsg:   h.NewClientMessage,
-		recvCh:   make(chan proto.Message, queueSize),
-		closed:   make(chan struct{}),
+		conn:           conn,
+		streamID:       f.StreamID,
+		newMsg:         h.NewClientMessage,
+		recvCh:         make(chan bidiEnvelope, queueSize),
+		closed:         make(chan struct{}),
+		maxQueuedBytes: bufferBytes,
 	}
 	key := bidiStreamKey{conn: cs, streamID: f.StreamID}
 	// 注册 stream ctx 供后续 STREAM_DATA 投递。重复 streamId 属于客户端协议错误，
@@ -181,22 +205,34 @@ func (s *Server) deliverBidiData(cs *connState, f *frame.Frame) {
 	if err := proto.Unmarshal(f.Body, msg); err != nil {
 		return
 	}
+	size := int64(len(f.Body))
+	if !recv.reserve(size) {
+		// 条数没满但字节超限：同样只结束这一条流，读循环继续服务同连接其他请求。
+		s.failBidiRecv(key, recv, errors.New("LIMIT: bidi receive buffer full"))
+		return
+	}
 	select {
 	case <-recv.closed:
+		recv.queuedBytes.Add(-size)
 		return
 	default:
 	}
 	select {
-	case recv.recvCh <- msg:
+	case recv.recvCh <- bidiEnvelope{msg: msg, size: size}:
 	default:
+		recv.queuedBytes.Add(-size)
 		// 业务迟迟不 Recv 时不能阻塞读循环，否则同连接上的 unary、心跳和其他流
 		// 都会被这一个慢流拖住。队列满即回 LIMIT 并终止该流。
-		err := errors.New("LIMIT: bidi receive queue full")
-		recv.fail(err)
-		s.removeBidiStream(key, recv)
-		// 写 RST 放后台：读循环不能等连接写锁，也不必等待写超时。
-		go func() { _ = recv.sender.Error(err) }()
+		s.failBidiRecv(key, recv, errors.New("LIMIT: bidi receive queue full"))
 	}
+}
+
+// failBidiRecv 结束一条流并把原因回给客户端。写 RST 放后台：
+// 读循环不能等连接写锁，也不必等待写超时。
+func (s *Server) failBidiRecv(key bidiStreamKey, recv *BidiReceiver, err error) {
+	recv.fail(err)
+	s.removeBidiStream(key, recv)
+	go func() { _ = recv.sender.Error(err) }()
 }
 
 // closeBidiRecv 处理 client CloseSend（STREAM_CLOSE），关闭 recv 让 Recv 返回 EOF。

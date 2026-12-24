@@ -60,6 +60,10 @@ const defaultWriteTimeout = 10 * time.Second
 // defaultBidiRecvQueueSize 单个双向流入站队列默认上限，与 Java BidiStream 的 64 条对齐。
 const defaultBidiRecvQueueSize = 64
 
+// defaultBidiRecvBufferBytes 单条双向流未读消息的缓存字节上限，与 Java Provider 的 32 MiB 对齐。
+// 只限制条数时，64 条 10 MiB 大帧可占约 640 MiB。
+const defaultBidiRecvBufferBytes int64 = 32 << 20
+
 // Server 监听 TCP，按 serviceKey#methodName 路由到注册的 Handler。
 type Server struct {
 	addr           string
@@ -73,8 +77,10 @@ type Server struct {
 	// bidiRecvQueue 单个双向流入站队列上限（条）。业务不 Recv 时队列满即回 LIMIT，
 	// 避免阻塞连接读循环或无限占用内存。
 	bidiRecvQueue int
-	rateLimiter   RateLimiter
-	rateLimitKey  RateLimitKeyResolver
+	// bidiRecvBufferBytes 单个双向流入站队列的缓存字节上限。
+	bidiRecvBufferBytes int64
+	rateLimiter         RateLimiter
+	rateLimitKey        RateLimitKeyResolver
 	// 背压：inflight 上限保护。maxInflight<=0 表示不限；inflightSem 为带缓冲 channel 作 semaphore。
 	maxInflight int
 	inflightSem chan struct{}
@@ -126,16 +132,17 @@ type connState struct {
 // New 在 addr 上创建服务端（未监听，调 Start 开始）。
 func New(addr string) *Server {
 	s := &Server{
-		addr:           addr,
-		handlers:       map[string]Handler{},
-		ctxHandlers:    map[string]HandlerWithContext{},
-		streamHandlers: map[string]StreamHandler{},
-		bidiHandlers:   map[string]BidiStreamHandler{},
-		bidiStreams:    map[bidiStreamKey]*BidiReceiver{},
-		handlerTimeout: defaultHandlerTimeout,
-		writeTimeout:   defaultWriteTimeout,
-		bidiRecvQueue:  defaultBidiRecvQueueSize,
-		maxConnections: defaultMaxConnections,
+		addr:                addr,
+		handlers:            map[string]Handler{},
+		ctxHandlers:         map[string]HandlerWithContext{},
+		streamHandlers:      map[string]StreamHandler{},
+		bidiHandlers:        map[string]BidiStreamHandler{},
+		bidiStreams:         map[bidiStreamKey]*BidiReceiver{},
+		handlerTimeout:      defaultHandlerTimeout,
+		writeTimeout:        defaultWriteTimeout,
+		bidiRecvQueue:       defaultBidiRecvQueueSize,
+		bidiRecvBufferBytes: defaultBidiRecvBufferBytes,
+		maxConnections:      defaultMaxConnections,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
 	s.logger = rpclog.DefaultLogger()
@@ -229,6 +236,18 @@ func (s *Server) SetBidiRecvQueueSize(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.bidiRecvQueue = n
+}
+
+// SetBidiRecvBufferBytes 设置单个双向流入站队列未读消息的缓存字节上限，必须在 Start 前调用。
+// 条数没满但字节超限时，该流以 "LIMIT: bidi receive buffer full" 重置。默认 32 MiB，
+// 传 n<=0 会 panic。
+func (s *Server) SetBidiRecvBufferBytes(n int64) {
+	if n <= 0 {
+		panic("bidi recv buffer bytes requires a positive value")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bidiRecvBufferBytes = n
 }
 
 // SetServiceMaxInflight 设置服务级 unary 并发上限，与全局 SetMaxInflight 同时生效。
