@@ -1,0 +1,26 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 7-11
+README.md
+  h_3407f4a8b1f0e2 83
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 1005-1021,1543
+docs/site/index.html
+  h_3407f4a8b1f0e2 268
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RegistryDiscovery.java
+  h_3407f4a8b1f0e2 4,6-8,10,13-17,20-23,25-29,32-34,37-40,42,46,49-58,66,72-162
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RegistryDiscoveryTest.java
+  h_3407f4a8b1f0e2 1-213
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8adaad936e72f54449ccc576c0e4863d1aab8cce",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
