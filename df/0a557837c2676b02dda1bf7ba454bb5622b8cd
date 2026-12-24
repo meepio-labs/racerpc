@@ -1,0 +1,16 @@
+racerpc-node/registry/zookeeper.js
+  h_3407f4a8b1f0e2 288-290
+racerpc-node/test/zookeeper_registry.test.js
+  h_3407f4a8b1f0e2 403-404
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "df0a557837c2676b02dda1bf7ba454bb5622b8cd",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
