@@ -12,6 +12,7 @@
     "frame/",
     "governance/",
     "loadbalance/",
+    "logging/",
     "metrics/",
     "proto/",
     "registry/",

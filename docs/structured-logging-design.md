@@ -1,19 +1,20 @@
-# RaceRPC（飞驿）结构化日志补齐设计（Python + Node）
+# RaceRPC（飞驿）结构化日志补齐与生产默认值
 
-> 批次 6⑩。对齐 Go 6⑤ slog 已落地的关键链路日志点，补齐 Python logging 与 Node 结构化日志。
-> 目标：灰度方案第 8 节就绪度表「结构化日志」行 Go/Python/Node 由 ❌ → ✅，放行 P4 门禁。
+> 对齐 Go slog 与 Python / Node 的关键链路日志点，并将三端默认值收敛为生产可用的 stderr WARN 输出。
+> 目标：连接失败、重连、协议错误、handler panic 和过载拒绝在未注入 logger 时也可见。
 
 ## 1. 背景与约束
 
 灰度方案明确：P2（Go）起强制结构化日志，P4（Python/Node）前必须补齐，否则灰度排障不可行。
 当前现状（本轮盘点）：
 - Java：SLF4J 全链路就绪（标杆）
-- Go：6⑤ 已补，server 9 个 slog 日志点 + client 2 个，默认 `io.Discard` 可 `SetLogger` 注入
-- Python：`racerpc/` **完全空白**，零 logging 调用
-- Node：`server.js` / `client.js` 库代码**零 console**，仅 cmd 有调试性输出
+- Go：server 9 个 slog 日志点 + client 2 个，默认 WARN 写 stderr，`SetLogger` 可替换
+- Python：`racerpc.logging.StructuredLogger` 默认 WARN 写 stderr，`set_logger` 可替换
+- Node：`logging.createLogger` 默认 WARN 写 stderr，`setLogger` 可替换
 
 **硬约束**：
-- 日志默认静默（默认不输出），可通过注入 logger 打开——对齐 Go `io.Discard` 默认语义，避免测试噪音与生产默认大量输出。
+- 默认输出 WARN 及以上事件，避免正常 INFO 流量造成日志洪水，同时保留故障排障能力。
+- `RACERPC_LOG_LEVEL` 支持 debug / info / warn / error / off，三端语义一致。
 - 结构化：Python 用标准库 `logging`（key=value 风格 formatter，对齐 Go slog text handler），Node 用 JSON 序列化字段（对齐 slog JSON handler 语义，不引入 pino/winston 新依赖）。
 - 字段命名对齐 Go：`addr` / `requestId` / `inflight` / `err` / `service` / `method` / `dialTimeout` 等。
 - 不改变现有控制流，仅在既有关键节点追加日志调用。
@@ -42,9 +43,9 @@
 ## 3. Python 设计
 
 ### 3.1 日志门面
-- `Server` / `Client` 新增 `self._logger`，默认 `logging.getLogger("rpc")` 且 `NullHandler`（默认静默，防 "No handlers could be found" 警告）。
+- `Server` / `Client` 使用 `racerpc.logging.default_logger()`，默认 WARN 写 stderr。
 - `set_logger(logger)` 注入自定义 logger（测试用）。
-- 封装 `_log(level, msg, **fields)`：输出形如 `rpc WARN listening addr=127.0.0.1:8080`，字段以 `key=value` 拼接，对齐 slog text handler。
+- 封装 `_log(level, msg, **fields)`，默认 logger 输出单行 JSON，字段与 Go / Node 对齐。
 
 ### 3.2 注入点（server.py 行号为当前状态）
 - `start()`（281）：S1 listening
@@ -63,9 +64,9 @@
 ## 4. Node 设计
 
 ### 4.1 日志门面
-- `Server` / `Client` constructor 新增 `this._log = defaultLogger`，默认一个 no-op logger（`{debug,info,warn,error: ()=>{}}`）。
+- `Server` / `Client` constructor 使用 `defaultLogger`，默认 WARN 写 stderr。
 - `setLogger(fn)` 注入：`fn(level, msg, fields)`，库内统一 `this._log('warn', 'listening', {addr})`。
-- 默认 no-op 保证测试静默；业务侧注入 `(level, msg, fields) => console.log(JSON.stringify({level, msg, ...fields}))` 即得结构化输出，不引入新依赖。
+- `createLogger({level, stream})` 可生成自定义 logger；业务侧仍可注入 `(level, msg, fields)` 接入现有日志平台。
 
 ### 4.2 注入点（server.js / client.js）
 Server：
@@ -104,13 +105,15 @@ Client：
 - `client dial failed log`
 - `client connected log`
 
-### 默认静默验证（两端各一）
-- `test_default_logger_silent`：不注入 logger，跑完整流程，断言无任何输出写到 stderr/stdout
+### 默认输出验证
+- 默认 WARN 过滤 INFO 并输出连接失败。
+- `off` 关闭内置 logger。
+- `RACERPC_LOG_LEVEL` 控制阈值。
 
 ## 6. 风险与权衡
 
 - **Node handler 超时已在批次七补齐**：S9 记录 `rpc handler timeout`。JS 单线程的定时器无法抢占同步 CPU 循环，该超时约束 Promise/异步 handler 的等待时间；CPU 密集逻辑需要移到 `worker_threads` 或独立服务。超时后 inflight 保留到原始 handler 真正结束。
-- **默认静默 vs Go io.Discard**：Python 用 NullHandler、Node 用 no-op，语义对齐。测试默认静默验证用例保证不回退。
+- **默认 WARN**：三端只输出 WARN 及以上事件，INFO 需要显式开启，兼顾可排障与低噪音。
 - **字段命名跨语言一致性**：以 Go 为准，Java SLF4J 字段名不强制对齐（Java 已生产化，改动成本高且无收益）。
 
 ## 7. 交付物

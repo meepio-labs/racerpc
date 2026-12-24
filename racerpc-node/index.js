@@ -6,6 +6,7 @@ const { ClusterClient } = require('./cluster/cluster');
 const registry = require('./registry/registry');
 const governance = require('./governance');
 const context = require('./context/context');
+const logging = require('./logging/logging');
 
 module.exports = {
   Client,
@@ -15,6 +16,8 @@ module.exports = {
   ClusterClient,
   CallContext: context.CallContext,
   context,
+  createLogger: logging.createLogger,
+  defaultLogger: logging.defaultLogger,
   ...governance,
   ...registry,
 };

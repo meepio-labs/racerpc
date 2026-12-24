@@ -16,6 +16,7 @@ import (
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
 	"github.com/meepio-labs/racerpc/racerpc-go/registry"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpclog"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -109,7 +110,7 @@ func New(addr string) *Server {
 		maxConnections: defaultMaxConnections,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
-	s.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	s.logger = rpclog.DefaultLogger()
 	s.conns = map[net.Conn]*connState{}
 	// 默认开启背压上限（批次 6⑧）：端到端背压生效的前置。
 	s.SetMaxInflight(defaultMaxInflight)
@@ -126,7 +127,7 @@ func (s *Server) SetHandlerTimeout(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// SetLogger 替换日志器（默认 discard）。Start 前后均可调用。
+// SetLogger 替换默认 stderr logger，Start 前后均可调用。
 func (s *Server) SetLogger(l *slog.Logger) {
 	s.mu.Lock()
 	s.logger = l

@@ -7,6 +7,7 @@ import threading
 
 from . import client as cli_mod
 from .loadbalance import Endpoint, Invocation, new_load_balancer
+from .logging import default_logger
 from .registry import SubscribeOptions, AP
 
 
@@ -20,8 +21,8 @@ class ClusterClient:
         self._heartbeat_timeout = heartbeat_timeout
         self._dial_timeout = dial_timeout
         self._tls_config = tls_config
-        self._logger = logger
-        self._balancer = new_load_balancer(load_balance, logger)
+        self._logger = logger if logger is not None else default_logger()
+        self._balancer = new_load_balancer(load_balance, self._logger)
         self._retries = max(0, int(retries))
         self._idempotent = bool(idempotent)
         self._mu = threading.RLock()

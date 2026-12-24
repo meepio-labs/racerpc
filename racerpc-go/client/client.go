@@ -16,6 +16,7 @@ import (
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
 	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpclog"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -39,7 +40,8 @@ type Config struct {
 	DialTimeout time.Duration
 	// DefaultCallTimeout Call（无 ctx）兜底超时。<=0 用默认 10s。
 	DefaultCallTimeout time.Duration
-	// Logger 结构化日志器。nil 用 slog 默认（discard 在测试中由 SetLogger 覆盖）。
+	// Logger 结构化日志器。nil 使用写入 stderr 的 RaceRPC 默认 logger，
+	// 默认级别 warn，可通过 RACERPC_LOG_LEVEL 调整。
 	Logger *slog.Logger
 	// AutoReconnect 保留用于源码兼容。直连客户端现在默认自动重连，新增代码应使用
 	// DisableAutoReconnect 显式关闭。主动 Close 始终不会触发重连。
@@ -155,7 +157,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	}
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger = rpclog.DefaultLogger()
 	}
 	autoReconnect := !cfg.DisableAutoReconnect
 	reconnectInitial := cfg.ReconnectInitial

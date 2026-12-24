@@ -4,12 +4,14 @@
 
 const { Client, RpcError } = require('../client/client.js');
 const { Endpoint, Invocation, newLoadBalancer } = require('../loadbalance/loadbalance.js');
+const { defaultLogger } = require('../logging/logging.js');
 const { AP, SubscribeOptions } = require('../registry/registry.js');
 
 class ClusterClient {
   constructor(registry, options) {
     options = options || {};
     this._registry = registry;
+    const logger = typeof options.logger === 'function' ? options.logger : defaultLogger;
     this._clientOptions = {
       autoReconnect: options.autoReconnect !== false,
       reconnectInitialMs: options.reconnectInitialMs,
@@ -18,9 +20,9 @@ class ClusterClient {
       heartbeatTimeoutMs: options.heartbeatTimeoutMs,
       callTimeoutMs: options.callTimeoutMs,
       tls: options.tls,
-      logger: options.logger,
+      logger,
     };
-    this._balancer = newLoadBalancer(options.loadBalance, options.logger);
+    this._balancer = newLoadBalancer(options.loadBalance, logger);
     this._retries = Math.max(0, Number(options.retries) || 0);
     this._idempotent = !!options.idempotent;
     this._pools = new Map(); // serviceKey -> Endpoint[]
