@@ -658,6 +658,19 @@ srv := server.New("127.0.0.1:18888")
 srv.SetWriteTimeout(10 * time.Second) // 默认值，<=0 关闭
 ```
 
+### 服务端写超时（Python）
+
+Python Provider 默认给每一帧写操作 10 秒写超时，`set_write_timeout(seconds)` 可以调整，传入 `<=0` 关闭。超时在连接准入时通过 `socket.settimeout` 应用到该连接，修改只对之后建立的连接生效。
+
+同一个 socket 超时也会作用在 `recv` 上，读循环把 `socket.timeout` 当作空闲继续等待，因此没有流量时不会关闭连接。真正影响写路径的是 `sendall` 超时或写失败，此时框架先 `shutdown` 再 `close`：对端可能只收到半个帧，复用这条连接会让后续帧边界错位。流式 `sender.send` 会拿到 `StreamClosedError("stream write timeout")`，unary 响应与心跳 PONG 写失败同样断开连接。
+
+```python
+srv = server.Server(("127.0.0.1", 18888))
+srv.set_write_timeout(10.0)  # 默认值，<=0 关闭
+```
+
+TLS 场景下超时在 `wrap_socket` 之前设置，握手同样受这个上限约束。
+
 ### 流式发送失败与写背压（Java）
 
 Java 的 native 服务端为每条连接提供一个 `ReplyChannel`，`StreamSender.send` 写帧前先看这条连接在 Netty 里的出站缓冲。缓冲达到高水位时 `send` 会阻塞等待，直到缓冲回落到低水位以下再写下一帧。等待期间仍然持有该流的发送锁，但异步写完成回调只更新原子计数，不会和等待线程互相卡住。
