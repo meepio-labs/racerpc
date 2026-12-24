@@ -38,6 +38,9 @@ type Config struct {
 	HeartbeatTimeout time.Duration
 	// DialTimeout 建立 TCP 连接的超时。<=0 用默认 3s。
 	DialTimeout time.Duration
+	// WriteTimeout 单帧写超时，慢或停读的服务端不能无限阻塞调用线程。
+	// 零值用默认 10s，负值关闭该保护。
+	WriteTimeout time.Duration
 	// DefaultCallTimeout Call（无 ctx）兜底超时。<=0 用默认 10s。
 	DefaultCallTimeout time.Duration
 	// Logger 结构化日志器。nil 使用写入 stderr 的 RaceRPC 默认 logger，
@@ -97,6 +100,8 @@ const (
 	defaultReconnectMax     = 30 * time.Second
 	// defaultMaxPendingPerConnection 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
 	defaultMaxPendingPerConnection = 1024
+	// defaultWriteTimeout 客户端单帧写超时，与服务端对齐：对端不读时不能无限占住写锁。
+	defaultWriteTimeout = 10 * time.Second
 )
 
 // Client 维护到单个服务端的 TCP 长连接，按 requestId 配对请求/响应，按 streamId 路由流帧。
@@ -105,6 +110,8 @@ type Client struct {
 	conn              net.Conn
 	connMu            sync.RWMutex // 保护 conn 字段的替换（重连时）
 	mu                sync.Mutex
+	writeMu           sync.Mutex // 序列化所有出站帧写，写超时只影响当前帧
+	writeTimeoutNanos atomic.Int64
 	nextID            uint64
 	pending           map[int64]chan *frame.Frame
 	pendingMu         sync.Mutex // 同时保护 maxPending
@@ -171,6 +178,13 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	if reconnectMax <= 0 {
 		reconnectMax = defaultReconnectMax
 	}
+	writeTimeout := cfg.WriteTimeout
+	if writeTimeout == 0 {
+		writeTimeout = defaultWriteTimeout
+	}
+	if writeTimeout < 0 {
+		writeTimeout = 0
+	}
 	tlsConfig := cloneTLSConfig(cfg.TLSConfig)
 	conn, err := dialRPC(addr, dialTimeout, tlsConfig)
 	if err != nil {
@@ -197,6 +211,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		compress:          cfg.Compress,
 		compressMinBytes:  cfg.CompressMinBytes,
 	}
+	c.writeTimeoutNanos.Store(int64(writeTimeout))
 	logger.Info("rpc connected", "addr", addr)
 	go c.readLoop(conn)
 	return c, nil
@@ -250,6 +265,19 @@ func (c *Client) SetMaxPendingPerConnection(n int) {
 	c.pendingMu.Lock()
 	c.maxPending = n
 	c.pendingMu.Unlock()
+}
+
+// SetWriteTimeout 设置单帧写超时，<=0 关闭。默认 10s，与服务端 SetWriteTimeout 语义一致。
+// 修改对之后开始的写生效，不影响正在等待写完成的调用。
+func (c *Client) SetWriteTimeout(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	c.writeTimeoutNanos.Store(int64(d))
+}
+
+func (c *Client) writeTimeout() time.Duration {
+	return time.Duration(c.writeTimeoutNanos.Load())
 }
 
 // hasCapacityLocked 判断单连接是否还有在途名额。调用方必须持有 pendingMu，
@@ -353,9 +381,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 		result = "error"
 		return &RpcError{Code: "NETWORK", Message: "connection unavailable: reconnecting"}
 	}
-	c.mu.Lock()
-	err = c.writeFrameTo(conn, req)
-	c.mu.Unlock()
+	err = c.writeFrameBounded(conn, req, c.writeTimeout())
 	if err != nil {
 		result = "error"
 		c.logWarn("rpc write failed", "service", serviceKey, "method", methodName, "err", err)
@@ -428,12 +454,10 @@ func (c *Client) readLoop(conn net.Conn) {
 				awaitingPong = true
 				deadline = time.Now().Add(c.heartbeatTimeout)
 				// A frame is one net.Conn.Write. Bound even a blocked writer on this socket.
-				conn.SetWriteDeadline(deadline)
-				if err := c.writeFrameTo(conn, frame.Heartbeat(frame.FrameHeartbeatPing, nonce)); err != nil {
+				if err := c.writeFrameBounded(conn, frame.Heartbeat(frame.FrameHeartbeatPing, nonce), c.heartbeatTimeout); err != nil {
 					c.onConnLost(conn, false)
 					return
 				}
-				conn.SetWriteDeadline(time.Time{})
 			}
 			conn.SetReadDeadline(deadline)
 		}
@@ -604,21 +628,27 @@ func writeFrameWith(w io.Writer, f *frame.Frame, compress frame.CompressType, mi
 	return err
 }
 
-// writeFrameTo 用客户端自身的压缩配置写给指定连接。
-func (c *Client) writeFrameTo(conn net.Conn, f *frame.Frame) error {
-	return writeFrameWith(conn, f, c.compress, c.compressMinBytes)
-}
-
-// writeConn 在 c.mu 保护下写一帧到当前连接。重连中（conn==nil）返回错误。
-// 供 stream 路径复用，确保 conn 替换线程安全。
-func (c *Client) writeConn(f *frame.Frame) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.connMu.RLock()
-	conn := c.conn
-	c.connMu.RUnlock()
-	if conn == nil {
-		return errors.New("connection unavailable: reconnecting")
+// writeFrameBounded 在写锁内完成一次写入，并按 timeout 约束单帧写。
+// 超时或写失败说明帧可能只发出一半，帧边界不可恢复，直接关闭连接，
+// 由读循环走重连流程。编码失败不动 socket，连接仍可复用。
+func (c *Client) writeFrameBounded(conn net.Conn, f *frame.Frame, timeout time.Duration) error {
+	frame.MaybeCompress(f, c.compress, c.compressMinBytes)
+	wire, err := frame.Encode(f)
+	if err != nil {
+		return err
 	}
-	return c.writeFrameTo(conn, f)
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if timeout > 0 {
+		if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+		defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	}
+	if _, err := conn.Write(wire); err != nil {
+		// 半帧已写出：关闭连接让读循环重连，避免后续帧在对端错位。
+		_ = conn.Close()
+		return err
+	}
+	return nil
 }
