@@ -9,6 +9,7 @@
 #      并跑三端 nacos smoke 的 static-check（不连真实 Nacos）
 #   5. Java：mvn test（racerpc-example 跑跨语言 conformance + racerpc-protocol 跑 golden hex）
 #   6. ZooKeeper 端到端验收：设置 RACERPC_ZK_ADDR 时跑 ZookeeperDiscoveryIT（真实注册与摘除）
+#   7. Consul 端到端验收：设置 RACERPC_CONSUL_ADDR 时跑 ConsulDiscoveryIT（真实注册与注销）
 #
 # 任一步失败立即退出（set -euo pipefail）。
 # 可重入：Go 二进制与依赖增量构建。
@@ -16,6 +17,7 @@
 # 真实 Nacos 验收不在这里跑：用 ci/nacos-smoke.sh（需要真实地址与 namespace）。
 # ZooKeeper 集成用例由 RACERPC_ZK_ADDR 控制：设置后跑真实 ZooKeeper 读写，
 # 未设置时自动跳过。CI 通过 services.zookeeper 与作业级 env 注入该变量。
+# Consul 集成用例同理，由 RACERPC_CONSUL_ADDR 控制。
 #
 # 用法：
 #   ./ci/conformance.sh                # 全量
@@ -154,6 +156,22 @@ run_zookeeper_discovery_it() {
       -Drpc.project.root="$ROOT"
 }
 
+# 真实 Consul 端到端验收：Provider 注册 TTL 健康检查，Consumer 按健康实例选址，停机后实例注销。
+run_consul_discovery_it() {
+  if [ -z "${RACERPC_CONSUL_ADDR:-}" ]; then
+    log "consul discovery IT skipped (RACERPC_CONSUL_ADDR not set)"
+    return
+  fi
+  log "mvn test consul discovery IT [consul=$RACERPC_CONSUL_ADDR]"
+  mvn -q -pl racerpc-example -am test \
+      -Pconsul-discovery-it \
+      -Dtest=ConsulDiscoveryIT \
+      -Dsurefire.failIfNoSpecifiedTests=false \
+      -DfailIfNoTests=false \
+      -Dracerpc.it.consul.address="$RACERPC_CONSUL_ADDR" \
+      -Drpc.project.root="$ROOT"
+}
+
 # ---------- 编排 ----------
 if [ "$JAVA_ONLY" -eq 1 ]; then
   log "java-only mode: skipping build/unit, assuming artifacts ready"
@@ -162,6 +180,7 @@ if [ "$JAVA_ONLY" -eq 1 ]; then
   test -x racerpc-python/.venv/bin/python || fail "racerpc-python venv missing"
   run_java
   run_zookeeper_discovery_it
+  run_consul_discovery_it
   log "DONE (java-only)"
   exit 0
 fi
@@ -182,4 +201,5 @@ fi
 
 run_java
 run_zookeeper_discovery_it
+run_consul_discovery_it
 log "DONE: all conformance stages passed"

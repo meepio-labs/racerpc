@@ -14,6 +14,8 @@ jobs:
     env:
       # Go / Python / Node ZooKeeper 集成用例读取该变量；本地不设置时相关用例自动跳过。
       RACERPC_ZK_ADDR: 127.0.0.1:2181
+      # Consul 端到端验收读取该变量；本地不设置时 ConsulDiscoveryIT 自动跳过。
+      RACERPC_CONSUL_ADDR: 127.0.0.1:8500
     services:
       zookeeper:
         image: zookeeper:3.9
@@ -46,6 +48,21 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      # Consul 以 dev 模式显式绑定 0.0.0.0，避免镜像默认监听地址与端口映射不匹配。
+      - name: Start Consul agent
+        run: |
+          docker run -d --name racerpc-consul -p 8500:8500 \
+            hashicorp/consul:1.20 agent -dev -client 0.0.0.0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8500/v1/status/leader >/dev/null; then
+              echo "consul ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs racerpc-consul
+          exit 1
 
       - name: Run conformance suite
         run: ./ci/conformance.sh

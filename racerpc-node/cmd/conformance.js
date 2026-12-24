@@ -8,6 +8,8 @@
 //     启动 Node provider，就绪后打印 "READY host:port"，阻塞直到被 kill。
 //   node conformance.js -mode server -port 0 -registry=zookeeper -zkAddr=127.0.0.1:2181 -basePath=/racerpc-it
 //     启动后先注册到 ZooKeeper；Java Consumer 通过同一 basePath 发现并调用。
+//   node conformance.js -mode server -port 0 -registry=consul -consulAddr=127.0.0.1:8500 -namespace=racerpc-it
+//     启动后先注册到 Consul；Java Consumer 用同一 namespace 参与服务名哈希，发现并调用。
 //   node conformance.js -mode client -addr 127.0.0.1:18890 -message hello
 //     作为 Node consumer 调用对端 provider，打印 "OK <message>|<from>" 或 "ERR <msg>" 后退出。
 
@@ -16,7 +18,7 @@ const protobuf = require('protobufjs');
 
 const { Server } = require('../server/server.js');
 const { Client } = require('../client/client.js');
-const { ZooKeeperRegistry, InstanceInfo } = require('../registry/registry.js');
+const { ZooKeeperRegistry, ConsulRegistry, InstanceInfo } = require('../registry/registry.js');
 
 const SERVICE_KEY = 'default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0';
 
@@ -25,7 +27,10 @@ const EchoReq = root.lookupType('demo.EchoReq');
 const EchoResp = root.lookupType('demo.EchoResp');
 
 function parseArgs(argv) {
-  const args = { mode: 'server', port: '18894', addr: '', message: 'hi', registry: '', zkAddr: '', basePath: '' };
+  const args = {
+    mode: 'server', port: '18894', addr: '', message: 'hi',
+    registry: '', zkAddr: '', basePath: '', consulAddr: '', namespace: '',
+  };
   for (const a of argv.slice(2)) {
     const m = /^-([A-Za-z]+)=(.*)$/.exec(a);
     if (m) args[m[1]] = m[2];
@@ -48,6 +53,15 @@ async function runServer(port, args) {
       extra: args.basePath ? { basePath: args.basePath } : {},
     });
     await registry.ready();
+    srv.publish(registry, new InstanceInfo({ serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 0 }));
+  } else if (args.registry === 'consul') {
+    if (!args.consulAddr) throw new Error('-consulAddr is required when -registry=consul');
+    registry = new ConsulRegistry({
+      address: args.consulAddr,
+      namespace: args.namespace,
+      ttlSeconds: 2,
+      pollIntervalMs: 200,
+    });
     srv.publish(registry, new InstanceInfo({ serviceKey: SERVICE_KEY, host: '127.0.0.1', port: 0 }));
   } else if (args.registry) {
     throw new Error('unsupported registry: ' + args.registry);
