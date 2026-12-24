@@ -6,7 +6,15 @@ import io.prometheus.client.Gauge;
 import io.prometheus.client.Histogram;
 import io.prometheus.client.exporter.HTTPServer;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Prometheus 实现 MetricsProvider。
@@ -28,6 +36,8 @@ import java.util.Map;
  * {@link #startHttpServer(int)} 启动内置 HTTPServer 暴露 /metrics。
  */
 public class PrometheusMetricsProvider implements MetricsProvider {
+
+    private static final Logger LOG = Logger.getLogger(PrometheusMetricsProvider.class.getName());
 
     private final CollectorRegistry registry;
     private final Counter clientCalls;
@@ -53,6 +63,19 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     private final Counter consumerCircuitRejections;
     private final Counter consumerFallback;
     private final Counter governanceFallback;
+    private final ConcurrentMap<String, DynamicMetric<Counter>> dynamicCounters =
+            new ConcurrentHashMap<String, DynamicMetric<Counter>>();
+    private final ConcurrentMap<String, DynamicMetric<Histogram>> dynamicHistograms =
+            new ConcurrentHashMap<String, DynamicMetric<Histogram>>();
+    private final ConcurrentMap<String, DynamicMetric<Gauge>> dynamicGauges =
+            new ConcurrentHashMap<String, DynamicMetric<Gauge>>();
+    private final Set<String> rejectedDynamicCounters =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Set<String> rejectedDynamicHistograms =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Set<String> rejectedDynamicGauges =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final AtomicBoolean reportedFailure = new AtomicBoolean();
 
     public PrometheusMetricsProvider() {
         this(CollectorRegistry.defaultRegistry);
@@ -136,6 +159,14 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     @Override
     public void incrementCounter(String name, Map<String, String> tags) {
+        try {
+            incrementCounterInternal(name, tags);
+        } catch (RuntimeException failure) {
+            reportFailure("counter " + name, failure);
+        }
+    }
+
+    private void incrementCounterInternal(String name, Map<String, String> tags) {
         if ("rpc_client_logical_calls_total".equals(name)) {
             clientCalls.labels(lv(tags, "service", "method", "outcome")).inc();
         } else if ("rpc_consumer_circuit_rejections_total".equals(name)) {
@@ -159,15 +190,24 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         } else if ("rpc_governance_ratelimit_total".equals(name)) {
             ratelimitTotal.labels(lv(tags, "service", "result")).inc();
         } else {
-            // 兜底：动态注册一个通用 counter（避免未知指标被静默丢弃）
-            Counter.build().name(name).help("dynamic counter " + name)
-                    .labelNames(keys(tags))
-                    .register(registry).labels(vals(tags)).inc();
+            LabelSet labels = LabelSet.from(tags);
+            Counter counter = dynamicCounter(name, labels);
+            if (counter != null) {
+                counter.labels(labels.values).inc();
+            }
         }
     }
 
     @Override
     public void recordHistogram(String name, long value, Map<String, String> tags) {
+        try {
+            recordHistogramInternal(name, value, tags);
+        } catch (RuntimeException failure) {
+            reportFailure("histogram " + name, failure);
+        }
+    }
+
+    private void recordHistogramInternal(String name, long value, Map<String, String> tags) {
         double seconds = value / 1_000_000_000.0; // 入参按纳秒
         if ("rpc_client_logical_duration_seconds".equals(name)) {
             logicalDuration.labels(lv(tags, "service", "method")).observe(seconds);
@@ -180,14 +220,24 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         } else if ("rpc_client_duration_seconds".equals(name)) {
             clientDuration.labels(lv(tags, "service", "method")).observe(seconds);
         } else {
-            Histogram.build().name(name).help("dynamic histogram " + name)
-                    .labelNames(keys(tags))
-                    .register(registry).labels(vals(tags)).observe(seconds);
+            LabelSet labels = LabelSet.from(tags);
+            Histogram histogram = dynamicHistogram(name, labels);
+            if (histogram != null) {
+                histogram.labels(labels.values).observe(seconds);
+            }
         }
     }
 
     @Override
     public void setGauge(String name, double value, Map<String, String> tags) {
+        try {
+            setGaugeInternal(name, value, tags);
+        } catch (RuntimeException failure) {
+            reportFailure("gauge " + name, failure);
+        }
+    }
+
+    private void setGaugeInternal(String name, double value, Map<String, String> tags) {
         if ("rpc_server_service_inflight".equals(name)) {
             serviceInflight.labels(lv(tags, "service")).set(value);
         } else if ("rpc_server_queue_depth".equals(name)) {
@@ -203,9 +253,101 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         } else if ("rpc_governance_circuit_state".equals(name)) {
             circuitState.labels(lv(tags, "service", "state")).set(value);
         } else {
-            Gauge.build().name(name).help("dynamic gauge " + name)
-                    .labelNames(keys(tags))
-                    .register(registry).labels(vals(tags)).set(value);
+            LabelSet labels = LabelSet.from(tags);
+            Gauge gauge = dynamicGauge(name, labels);
+            if (gauge != null) {
+                gauge.labels(labels.values).set(value);
+            }
+        }
+    }
+
+    private Counter dynamicCounter(String name, LabelSet labels) {
+        String key = labels.cacheKey(name);
+        DynamicMetric<Counter> metric = dynamicCounters.get(key);
+        if (metric == null) {
+            synchronized (dynamicCounters) {
+                metric = dynamicCounters.get(key);
+                if (metric == null) {
+                    if (rejectedDynamicCounters.contains(key)) {
+                        return null;
+                    }
+                    try {
+                        Counter counter = Counter.build().name(name)
+                                .help("dynamic counter " + name)
+                                .labelNames(labels.names)
+                                .register(registry);
+                        metric = new DynamicMetric<Counter>(counter);
+                        dynamicCounters.put(key, metric);
+                    } catch (RuntimeException failure) {
+                        rejectedDynamicCounters.add(key);
+                        reportFailure("dynamic counter " + name, failure);
+                        return null;
+                    }
+                }
+            }
+        }
+        return metric.collector;
+    }
+
+    private Histogram dynamicHistogram(String name, LabelSet labels) {
+        String key = labels.cacheKey(name);
+        DynamicMetric<Histogram> metric = dynamicHistograms.get(key);
+        if (metric == null) {
+            synchronized (dynamicHistograms) {
+                metric = dynamicHistograms.get(key);
+                if (metric == null) {
+                    if (rejectedDynamicHistograms.contains(key)) {
+                        return null;
+                    }
+                    try {
+                        Histogram histogram = Histogram.build().name(name)
+                                .help("dynamic histogram " + name)
+                                .labelNames(labels.names)
+                                .register(registry);
+                        metric = new DynamicMetric<Histogram>(histogram);
+                        dynamicHistograms.put(key, metric);
+                    } catch (RuntimeException failure) {
+                        rejectedDynamicHistograms.add(key);
+                        reportFailure("dynamic histogram " + name, failure);
+                        return null;
+                    }
+                }
+            }
+        }
+        return metric.collector;
+    }
+
+    private Gauge dynamicGauge(String name, LabelSet labels) {
+        String key = labels.cacheKey(name);
+        DynamicMetric<Gauge> metric = dynamicGauges.get(key);
+        if (metric == null) {
+            synchronized (dynamicGauges) {
+                metric = dynamicGauges.get(key);
+                if (metric == null) {
+                    if (rejectedDynamicGauges.contains(key)) {
+                        return null;
+                    }
+                    try {
+                        Gauge gauge = Gauge.build().name(name)
+                                .help("dynamic gauge " + name)
+                                .labelNames(labels.names)
+                                .register(registry);
+                        metric = new DynamicMetric<Gauge>(gauge);
+                        dynamicGauges.put(key, metric);
+                    } catch (RuntimeException failure) {
+                        rejectedDynamicGauges.add(key);
+                        reportFailure("dynamic gauge " + name, failure);
+                        return null;
+                    }
+                }
+            }
+        }
+        return metric.collector;
+    }
+
+    private void reportFailure(String metric, RuntimeException failure) {
+        if (reportedFailure.compareAndSet(false, true)) {
+            LOG.log(Level.WARNING, "RPC metrics sample dropped for " + metric, failure);
         }
     }
 
@@ -224,17 +366,39 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         return out;
     }
 
-    private static String[] keys(Map<String, String> tags) {
-        if (tags == null || tags.isEmpty()) {
-            return new String[0];
+    private static final class LabelSet {
+        private final String[] names;
+        private final String[] values;
+
+        private LabelSet(String[] names, String[] values) {
+            this.names = names;
+            this.values = values;
         }
-        return tags.keySet().toArray(new String[0]);
+
+        private static LabelSet from(Map<String, String> tags) {
+            if (tags == null || tags.isEmpty()) {
+                return new LabelSet(new String[0], new String[0]);
+            }
+            String[] names = tags.keySet().toArray(new String[0]);
+            Arrays.sort(names);
+            String[] values = new String[names.length];
+            for (int i = 0; i < names.length; i++) {
+                String value = tags.get(names[i]);
+                values[i] = value == null ? "" : value;
+            }
+            return new LabelSet(names, values);
+        }
+
+        private String cacheKey(String name) {
+            return name + '\0' + Arrays.toString(names);
+        }
     }
 
-    private static String[] vals(Map<String, String> tags) {
-        if (tags == null || tags.isEmpty()) {
-            return new String[0];
+    private static final class DynamicMetric<T> {
+        private final T collector;
+
+        private DynamicMetric(T collector) {
+            this.collector = collector;
         }
-        return tags.values().toArray(new String[0]);
     }
 }

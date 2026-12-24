@@ -9,6 +9,7 @@ import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.serialize.Serializer;
 import com.meepio.middleware.rpc.serialize.SerializerFactory;
 import com.meepio.middleware.rpc.core.RpcResponse;
+import com.meepio.middleware.rpc.core.SafeMetrics;
 import com.meepio.middleware.rpc.observation.MetricsProvider;
 import com.meepio.middleware.rpc.observation.MetricsRegistry;
 
@@ -30,7 +31,7 @@ public class RateLimitFilter implements Consumer<Frame> {
     private final Consumer<Frame> delegate;
     private final SerializerFactory serializerFactory;
     private final Function<Frame, Void> rejectWriter;
-    private volatile MetricsProvider metrics = MetricsRegistry.get();
+    private volatile MetricsProvider metrics = new SafeMetrics(MetricsRegistry.get());
 
     public RateLimitFilter(RateLimiter rateLimiter, Consumer<Frame> delegate,
                            SerializerFactory serializerFactory,
@@ -42,7 +43,7 @@ public class RateLimitFilter implements Consumer<Frame> {
     }
 
     public void setMetricsProvider(MetricsProvider metrics) {
-        this.metrics = metrics == null ? MetricsRegistry.get() : metrics;
+        this.metrics = new SafeMetrics(metrics == null ? MetricsRegistry.get() : metrics);
     }
 
     private static Map<String, String> tags(String service, String result) {

@@ -5,9 +5,12 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStreamWriter;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -64,6 +67,36 @@ public class PrometheusMetricsProviderTest {
         assertTrue("ratelimit limit", text.contains("rpc_governance_ratelimit_total{") && text.contains("result=\"limit\""));
         assertTrue("ratelimit allow", text.contains("result=\"allow\""));
         assertTrue("circuit open gauge", text.contains("rpc_governance_circuit_state{") && text.contains("state=\"open\"") && text.contains(" 1.0\n"));
+    }
+
+    @Test
+    public void dynamicMetricsCanBeUpdatedAndRejectConflictingLabelShapesSafely() {
+        CollectorRegistry reg = new CollectorRegistry();
+        PrometheusMetricsProvider p = new PrometheusMetricsProvider(reg);
+
+        Map<String, String> first = new LinkedHashMap<String, String>();
+        first.put("zone", "dc1");
+        first.put("method", "echo");
+        Map<String, String> reversed = new LinkedHashMap<String, String>();
+        reversed.put("method", "echo");
+        reversed.put("zone", "dc1");
+
+        p.incrementCounter("rpc_custom_total", first);
+        p.incrementCounter("rpc_custom_total", reversed);
+        p.recordHistogram("rpc_custom_duration_seconds", 2_000_000L, first);
+        p.recordHistogram("rpc_custom_duration_seconds", 3_000_000L, reversed);
+        p.setGauge("rpc_custom_state", 7.0, first);
+        p.setGauge("rpc_custom_state", 9.0, reversed);
+
+        // 同名指标使用不同标签集时必须被安全丢弃，不能影响已注册指标或抛出到调用方。
+        p.incrementCounter("rpc_custom_total", Collections.singletonMap("other", "label"));
+
+        assertEquals(2.0, reg.getSampleValue("rpc_custom_total",
+                new String[]{"method", "zone"}, new String[]{"echo", "dc1"}), 0.0);
+        assertEquals(2.0, reg.getSampleValue("rpc_custom_duration_seconds_count",
+                new String[]{"method", "zone"}, new String[]{"echo", "dc1"}), 0.0);
+        assertEquals(9.0, reg.getSampleValue("rpc_custom_state",
+                new String[]{"method", "zone"}, new String[]{"echo", "dc1"}), 0.0);
     }
 
     private static Map<String, String> twoTags(String k1, String v1, String k2, String v2) {

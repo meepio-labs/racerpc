@@ -511,6 +511,23 @@ server.setRateLimiter(
 
 限流命中后 unary 返回 `LIMIT`，流式请求通过 `STREAM_RST` 返回带 `LIMIT:` 的错误文本。每次准入记录 `rpc_governance_ratelimit_total{service,result}`，`service` 始终保留原始服务键，`result` 为 `allow` 或 `limit`。未配置限流器时不产生判定指标。Node.js 的埋点会在首次调用时初始化指标注册表，先产生流量、后抓取 `/metrics` 也能看到计数。
 
+### 自定义指标与指标故障隔离
+
+`MetricsProvider.incrementCounter`、`recordHistogram`、`setGauge` 接受任意指标名和标签，接入方可以按业务维度补充埋点。
+
+```java
+MetricsProvider metrics = new PrometheusMetricsProvider();
+Map<String, String> tags = new HashMap<String, String>();
+tags.put("service", "order");
+tags.put("method", "queryOrder");
+metrics.incrementCounter("rpc_custom_fallback_total", tags);
+metrics.recordHistogram("rpc_custom_handle_nanos", elapsedNanos, tags);
+```
+
+同一个指标名第一次出现时按标签名集合注册 collector，后续调用复用该 collector。标签名会排序后取值，传入顺序不影响标签对齐。同一个指标名必须始终使用相同的标签名集合，标签形状不一致或与已有 collector 冲突时该次采样被丢弃。
+
+指标注册和采样异常不会传播到 RPC 调用链。Prometheus 导出器失败时，正常请求照常放行，限流命中仍返回 `LIMIT` 响应。首次失败会以 `WARNING` 记录一次日志，包含指标名和异常栈，便于定位配置问题。
+
 ### Java Consumer 方法级熔断与降级
 
 假设接口方法为 `Order queryOrder(String orderId)`。下面的配置让查询在依赖超时、网络故障或本地开路时读取上一次已知的订单。将配置放到 Consumer 的 Spring profile，重启后生效。
