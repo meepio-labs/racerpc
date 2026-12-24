@@ -17,6 +17,22 @@ def _peer_ok(conn):
         return None
 
 
+def _abort_conn(conn):
+    """写超时或写失败后终止连接。
+
+    发送中途失败时对端可能只收到半个帧，继续复用会让后续帧边界错位，
+    所以先 shutdown 唤醒阻塞在 recv 的读线程，再关闭 socket。
+    """
+    try:
+        conn.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+
 _SERIALIZE_TYPE_NAMES = {
     frame.SERIALIZE_PROTOBUF: "PROTOBUF",
     frame.SERIALIZE_HESSIAN2: "HESSIAN2",
@@ -145,9 +161,12 @@ class StreamSender:
         try:
             with self._lock:
                 self._conn.sendall(self._encode(f))
-        except OSError:
+        except OSError as e:
             self._mark_terminal()
-            raise StreamClosedError()
+            _abort_conn(self._conn)
+            if isinstance(e, socket.timeout):
+                raise StreamClosedError("stream write timeout") from e
+            raise StreamClosedError() from e
 
     def close(self):
         if self._cancelled.is_set():
@@ -162,7 +181,7 @@ class StreamSender:
             with self._lock:
                 self._conn.sendall(self._encode(f))
         except OSError:
-            pass
+            _abort_conn(self._conn)
 
     def error(self, err):
         if self._cancelled.is_set():
@@ -178,8 +197,11 @@ class StreamSender:
         try:
             with self._lock:
                 self._conn.sendall(self._encode(f))
-        except (OSError, frame.FrameTooLargeError, frame.UnsupportedHeaderError):
-            # 终止帧已尽可能构造；连接已断时没有更可靠的回传手段。
+        except OSError:
+            # 连接已不可写，直接断开，避免半帧留在对端的接收缓冲里。
+            _abort_conn(self._conn)
+        except (frame.FrameTooLargeError, frame.UnsupportedHeaderError):
+            # 终止帧本身编码失败，没有更可靠的回传手段，保持连接不变。
             pass
 
     def cancel(self):
@@ -320,6 +342,8 @@ class Server:
     DEFAULT_MAX_CONNECTIONS = 10000
     # 默认 server 侧 handler 超时，对齐 client 默认调用超时。
     DEFAULT_HANDLER_TIMEOUT = 10.0
+    # 默认 server 侧单帧写超时，慢客户端不读时避免写线程无限阻塞。<=0 关闭。
+    DEFAULT_WRITE_TIMEOUT = 10.0
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None):
@@ -363,6 +387,8 @@ class Server:
         self._active_connections = 0
         # handler 超时
         self._handler_timeout = self.DEFAULT_HANDLER_TIMEOUT
+        # 单帧写超时（socket 级），连接准入时应用到该 socket
+        self._write_timeout = self.DEFAULT_WRITE_TIMEOUT
         # 服务注册（可选）：start 成功后注册，shutdown 在摘流与排空之间注销。
         self._registry = None
         self._instance = None
@@ -543,6 +569,13 @@ class Server:
         """设置 server 侧 handler 超时（秒）。超时回 TIMEOUT，handler 线程仍会跑完
         （Python 无法强杀线程），inflight 在 handler 真正结束时释放。<=0 不限。"""
         self._handler_timeout = float(seconds) if seconds else 0.0
+
+    def set_write_timeout(self, seconds):
+        """设置 server 侧单帧写超时（秒），<=0 关闭。
+
+        超时或写失败会直接关闭连接：已经写出的半帧会让对端帧边界错位。
+        修改对之后建立的连接生效，已建立的连接沿用各自 socket 的超时。"""
+        self._write_timeout = float(seconds) if seconds else 0.0
 
     def set_tls_config(self, tls_config):
         """配置 native 监听 TLS；需要在 start 前调用。None 保持明文。"""
@@ -788,6 +821,10 @@ class Server:
                 self._active_connections = max(0, self._active_connections - 1)
 
     def _serve_admitted(self, conn):
+        if self._write_timeout > 0:
+            # 同一个 socket 超时同时约束 TLS 握手、recv 与 sendall；
+            # 读循环里单独吞掉 socket.timeout，空闲连接不会被误关。
+            conn.settimeout(self._write_timeout)
         if self._tls_context is not None:
             try:
                 conn = self._tls_context.wrap_socket(conn, server_side=True)
@@ -810,9 +847,17 @@ class Server:
             while True:
                 try:
                     chunk = conn.recv(4096)
+                except socket.timeout:
+                    # 写超时用的 socket 超时也会作用在 recv 上，空闲连接继续等。
+                    continue
                 except OSError as e:
-                    self._log("warn", "rpc conn read error",
-                              addr=_peer_ok(conn), err=str(e))
+                    if conn.fileno() == -1:
+                        # 写超时等路径已主动关连接，读线程随之退出属于预期。
+                        self._log("debug", "rpc conn closed",
+                                  addr=_peer_ok(conn))
+                    else:
+                        self._log("warn", "rpc conn read error",
+                                  addr=_peer_ok(conn), err=str(e))
                     self._fail_bidi_all(bidi_streams, bidi_lock)
                     stream_senders.cancel_all()
                     return
@@ -859,8 +904,11 @@ class Server:
         ft = f.frame_type
         if ft == frame.FRAME_HEARTBEAT_PING:
             pong = frame.Frame(frame_type=frame.FRAME_HEARTBEAT_PONG, request_id=f.request_id)
-            with conn_lock:
-                conn.sendall(self._encode(pong))
+            try:
+                with conn_lock:
+                    conn.sendall(self._encode(pong))
+            except OSError:
+                _abort_conn(conn)
             return
         if ft == frame.FRAME_REQUEST:
             self._dispatch_unary(conn, f, conn_lock)
@@ -892,7 +940,7 @@ class Server:
             with conn_lock:
                 conn.sendall(self._encode(resp))
         except OSError:
-            pass
+            _abort_conn(conn)
 
     def _encode_unary_response(self, value, request_id):
         """编码成功响应；失败时返回可传输的 SERIALIZE 错误正文。"""
