@@ -347,6 +347,59 @@ public class BidiStreamingTest {
         }
     }
 
+    @Test
+    public void consumerBufferBudgetResetsStreamAndKeepsConnectionUsable() throws Exception {
+        CountDownLatch reset = new CountDownLatch(1);
+        AtomicReference<RpcException> providerError = new AtomicReference<RpcException>();
+        String padding = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+        BidiStreamService<StreamReq, StreamResp> service =
+                service((receiver, sender) -> {
+                    try {
+                        for (int i = 0; i < 20; i++) {
+                            sender.send(new StreamResp("payload-" + i + "-" + padding));
+                        }
+                    } catch (RpcException failed) {
+                        providerError.set(failed);
+                        reset.countDown();
+                        return;
+                    }
+                    try {
+                        receiver.receive(5000L);
+                    } catch (RpcException failed) {
+                        providerError.set(failed);
+                        reset.countDown();
+                    }
+                });
+        // 64 条上限不动，只把字节预算收到约三帧。
+        try (Harness harness = Harness.start("consumer-buffer", service, 64, 64, 0, 0L, 200L)) {
+            BidiStream<StreamResp> stream = harness.open("consumer-buffer");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!stream.isClosed() && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+            assertTrue("consumer receive buffer did not overflow", stream.isClosed());
+
+            int drained = 0;
+            RpcException clientError = null;
+            while (clientError == null) {
+                try {
+                    if (stream.receive(3000L) == null) {
+                        break;
+                    }
+                    drained++;
+                } catch (RpcException failed) {
+                    clientError = failed;
+                }
+            }
+            assertTrue("consumer drained no buffered message", drained > 0);
+            assertEquals(RpcErrorCode.LIMIT, clientError.getCode());
+            assertTrue(clientError.getMessage().contains("bidi receive buffer full"));
+            assertEquals("pong:still-alive", harness.unary("still-alive"));
+            assertTrue("provider did not observe reset", reset.await(3, TimeUnit.SECONDS));
+            assertEquals(RpcErrorCode.LIMIT, providerError.get().getCode());
+        }
+    }
+
     private static BidiStreamService<StreamReq, StreamResp> service(BidiHandler body) {
         return new BidiStreamService<StreamReq, StreamResp>() {
             @Override
@@ -393,6 +446,13 @@ public class BidiStreamingTest {
         static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
                              int providerQueue, int consumerQueue, int serviceLimit,
                              long providerBufferBytes) {
+            return start(method, service, providerQueue, consumerQueue, serviceLimit,
+                    providerBufferBytes, 0L);
+        }
+
+        static Harness start(String method, BidiStreamService<StreamReq, StreamResp> service,
+                             int providerQueue, int consumerQueue, int serviceLimit,
+                             long providerBufferBytes, long consumerBufferBytes) {
             SerializerFactory serializers = new SerializerFactory();
             NativeTransportFactory transports = new NativeTransportFactory();
             RpcServer server = new RpcServer(transports.createServer(0), serializers,
@@ -418,6 +478,9 @@ public class BidiStreamingTest {
             RpcClient client = new RpcClient(transports, serializers,
                     new DefaultContextMapper(), SerializeType.HESSIAN2);
             client.setStreamRecvQueue(consumerQueue);
+            if (consumerBufferBytes > 0) {
+                client.setStreamRecvBufferBytes(consumerBufferBytes);
+            }
             return new Harness(server, client, instance);
         }
 
