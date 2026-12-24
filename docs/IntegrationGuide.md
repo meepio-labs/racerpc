@@ -979,13 +979,13 @@ mvn -o test                      # 全量测试
 4. ~~**仅自研协议栈**~~：**批次三已交付 gRPC 双栈**（racerpc-transport-grpc），见 `GrpcConformanceTest`。Transport SPI 协议无关，配置切换 `rpc.transport.type=grpc`。
 5. ~~**IDL codegen 未接入**~~：**批次三已交付 `RpcStubGenerator`，批次四已封装 protoc plugin + Maven 插件**。`RpcProtocPlugin` 实现标准 protoc 插件协议，`racerpc-codegen-maven-plugin` 提供 `racerpc-codegen:generate` goal（读 descriptorSet 或自动调起 protoc）。批次四已切 Protobuf 序列化（`rpc.serialize.type=PROTOBUF`），payload 走 protobuf wire format 打通跨语言互通前提。
 6. ~~**治理能力尚未接入调用链路**~~：**批次三已接入**。限流经 `RateLimitFilter`（Provider 端 `RpcServer.start(port, filter)`）+ 熔断经 `CircuitBreakerInvoker`（Consumer 端 ClusterInvoker 装饰器），见 `GovernanceIntegrationTest`。优雅上下线经 `LifecycleManager`（markDraining + unregister + 等 inFlight 归零），见 `GracefulShutdownTest`。
-7. ~~**可观测 noop**~~：**批次三已接入 SkyWalking TraceProvider**（反射，agent 在场取 SW trace，不在场降级）+ `TracingClusterInvoker` 注入 traceId 经 attachments 跨服务串联，见 `TracingIntegrationTest`。Prometheus Metrics 后端后续批次。
-8. **诊断计数器**：RpcClient/RpcServer 内置 requestsSent/responsesReceived/inFlight 等计数（getter 暴露），后续转为正式 Prometheus 指标。
+7. ~~**可观测 noop**~~：**已接入 SkyWalking TraceProvider**（反射，agent 在场取 SW trace，不在场降级）+ `TracingClusterInvoker` 注入 traceId 经 attachments 跨服务串联，见 `TracingIntegrationTest`。Prometheus Metrics 已在 Java/Go/Python/Node 四端交付；Spring Boot Starter 默认注册 `PrometheusMetricsProvider` 与指标 HTTP 端点。
+8. **诊断计数器**：RpcClient/RpcServer 保留 requestsSent/responsesReceived/inFlight 等本地计数（getter 暴露）；生产监控以四端 Prometheus 规范指标为准。
 9. **ConfigCenter（批次二新增）**：Apollo（racerpc-config-apollo）、Nacos（racerpc-config-nacos）适配已实现，独立 client 与 Registry 解耦。publish 仅 Nacos 支持，Apollo 需走 Portal/Open API。
 10. **配置中心联调**：Nacos 和 Apollo 的配置发布、监听与业务动态调参需要在相应环境另行验证。
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
-13. **Go/Python conformance 二进制需手动构建**：Java conformance 测试依赖 `/tmp/racerpc-conformance`（`cd racerpc-go && go build -o /tmp/racerpc-conformance ./cmd/conformance`）与 Python venv（`cd racerpc-python && python3 -m venv .venv && .venv/bin/pip install protobuf`）。CI 应集成此构建步骤。
+13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
 
 ---
