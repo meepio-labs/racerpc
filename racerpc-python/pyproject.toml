@@ -12,6 +12,7 @@ dependencies = ["protobuf>=6.33.1"]
 metrics = ["prometheus-client"]
 # 2.x 才有同步 NacosClient；3.x 是 asyncio 风格的 v2 包，适配器不支持。
 nacos = ["nacos-sdk-python>=2.0.0,<3"]
+zookeeper = ["kazoo>=2.9"]
 
 [tool.setuptools.packages.find]
 include = ["racerpc", "racerpc.*", "rpc"]

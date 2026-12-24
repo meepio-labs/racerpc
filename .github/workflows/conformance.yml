@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Go ZooKeeper 集成用例读取该变量；本地不设置时相关用例自动跳过。
+      # Go / Python ZooKeeper 集成用例读取该变量；本地不设置时相关用例自动跳过。
       RACERPC_ZK_ADDR: 127.0.0.1:2181
     services:
       zookeeper:
