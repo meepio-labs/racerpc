@@ -42,6 +42,7 @@ public class NativeTransport implements Transport {
     private final long intervalMillis;
     private final long timeoutMillis;
     private final SslContext sslContext;
+    private final String tlsServerName;
 
     public NativeTransport(InstanceInfo instance) {
         this(instance, NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS,
@@ -53,10 +54,16 @@ public class NativeTransport implements Transport {
     }
 
     NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis, SslContext sslContext) {
+        this(instance, intervalMillis, timeoutMillis, sslContext, null);
+    }
+
+    NativeTransport(InstanceInfo instance, long intervalMillis, long timeoutMillis,
+                    SslContext sslContext, String tlsServerName) {
         this.instance = instance;
         this.intervalMillis = intervalMillis;
         this.timeoutMillis = timeoutMillis;
         this.sslContext = sslContext;
+        this.tlsServerName = tlsServerName;
     }
 
     public int getReconnectCount() {
@@ -72,7 +79,8 @@ public class NativeTransport implements Transport {
                     protected void initChannel(SocketChannel ch) throws Exception {
                         if (sslContext != null) {
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc(),
-                                    instance.getHost(), instance.getPort()));
+                                    tlsServerName == null ? instance.getHost() : tlsServerName,
+                                    instance.getPort()));
                         }
                         ch.pipeline().addLast(new FrameDecoder());
                         ch.pipeline().addLast(new FrameEncoder());
