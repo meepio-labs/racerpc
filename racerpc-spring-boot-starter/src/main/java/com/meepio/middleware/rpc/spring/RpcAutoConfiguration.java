@@ -150,11 +150,12 @@ public class RpcAutoConfiguration {
         RegistryFactory factory = ExtensionLoader.get(RegistryFactory.class).getExtension(type);
         if (factory == null) {
             throw new IllegalStateException("No RegistryFactory for rpc.registry.type=" + type
-                    + ". Add the matching registry adapter (for Nacos: racerpc-registry-nacos).");
+                    + ". Add the matching registry adapter: racerpc-registry-nacos, "
+                    + "racerpc-registry-zookeeper or racerpc-registry-consul.");
         }
         String address = settings.getAddress();
-        if ("nacos".equals(type) && (address == null || address.trim().isEmpty())) {
-            throw new IllegalArgumentException("rpc.registry.address is required for Nacos");
+        if (address == null || address.trim().isEmpty()) {
+            throw new IllegalArgumentException("rpc.registry.address is required for rpc.registry.type=" + type);
         }
         RegistryConfig config = new RegistryConfig().setType(type).setAddress(address == null ? null : address.trim())
                 .setNamespace(settings.getNamespace()).setUsername(settings.getUsername())

@@ -1,0 +1,1 @@
+zookeeper=com.meepio.middleware.rpc.registry.zookeeper.ZookeeperRegistryFactory
