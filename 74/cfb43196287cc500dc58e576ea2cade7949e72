@@ -1,0 +1,62 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 5-18
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 492-493
+docs/链路追踪.md
+  h_3407f4a8b1f0e2 7,16-19,25-41,110-112,120
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 12,40,44-52,72,84-86,94
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 13,43,47-56,78-82,90,133-134,190-191,210-212
+racerpc-go/client/stream_tracing_test.go
+  h_3407f4a8b1f0e2 1-260
+racerpc-go/client/streamtrace.go
+  h_3407f4a8b1f0e2 1-51
+racerpc-go/racetrace/tracing.go
+  h_3407f4a8b1f0e2 23-61
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 12,151-152,159-160,165-166,177,179-186,194,196,201-202
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 11,121-126,278,293,303,309-310,319-320,344-345,348,361-372,374,376,381-382
+racerpc-go/server/streamtrace.go
+  h_3407f4a8b1f0e2 1-74
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/BidiStream.java
+  h_3407f4a8b1f0e2 55,64-65,86,204,206-208,320,327,330
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java
+  h_3407f4a8b1f0e2 19-21,124,138,141,143,192-206,454-459,473-481,486-488,491,498,523-524,551,553-567,570-572,596,604,608-611,620-647
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 472-474,481,527-529,537-539,543-545,555-556,560-563,577,583,596-597,610,653-660,672-674,708,909-925,927,931,933-937,961-985,991-997,1005,1011-1021,1051-1053,1056-1057,1062-1063,1067,1069,1075-1078,1081,1083-1085,1087,1090-1091,1106,1114,1117,1377-1378
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 189-196,202-211
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamTrace.java
+  h_3407f4a8b1f0e2 1-58
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RpcStreamTracingTest.java
+  h_3407f4a8b1f0e2 1-576
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 250-258,271-290,400-404,409,414,418,426,477,482,501,507,527,557,698-701
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 430-481,947-948,956,964,987,998,1008,1014,1028-1030,1032,1035,1041-1043,1053-1055,1057,1061,1064-1065,1070-1071,1185-1186
+racerpc-node/test/stream-tracing.test.js
+  h_3407f4a8b1f0e2 1-147
+racerpc-node/tracing.js
+  h_3407f4a8b1f0e2 7-10
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 23-66,70,77,85-87,575-577,580-582,587,590-593,598,603-605,776
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 222-226,610-654,1346-1348,1356,1363,1385-1386,1395-1396,1406-1407,1413-1415,1429-1430,1436-1437,1441-1442,1445-1448,1473-1474,1477-1481,1493,1495,1498-1501,1511-1514,1527-1531,1535,1545,1547,1550,1556-1558,1566-1568
+racerpc-python/racerpc/tracing.py
+  h_3407f4a8b1f0e2 8-11,51-61
+racerpc-python/tests/test_stream_tracing.py
+  h_3407f4a8b1f0e2 1-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "74cfb43196287cc500dc58e576ea2cade7949e72",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
