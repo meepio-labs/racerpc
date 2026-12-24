@@ -713,9 +713,15 @@ srv.setBidiRecvBufferBytes(32 * 1024 * 1024); // 默认值，必须为正整数
 `Config.StreamRecvQueueSize` 调整 Consumer 队列，`Server.SetBidiRecvQueueSize` 调整 Provider 队列，分别在 `DialWithConfig` 与 `Start` 之前设置。
 
 ```go
-cli, err := client.DialWithConfig(addr, client.Config{StreamRecvQueueSize: 64})
+cli, err := client.DialWithConfig(addr, client.Config{
+	StreamRecvQueueSize:   64,
+	StreamRecvBufferBytes: 32 << 20, // 默认值，必须为正数
+})
+cli.SetStreamRecvBufferBytes(32 << 20) // 只对之后打开的流生效
 srv.SetBidiRecvQueueSize(64) // 默认 64，传 <=0 会 panic
 ```
+
+Go Consumer 的入站队列同样有 32 MiB 累计正文字节预算，`Config.StreamRecvBufferBytes` 或 `Client.SetStreamRecvBufferBytes` 可调，`SetStreamRecvBufferBytes` 传非正数会 panic。超限后已缓存消息仍可读完，随后 `Recv` 以 `LIMIT: bidi receive buffer full, stream reset` 结束该流并回 `STREAM_RST`。
 
 Python Consumer 通过 `Client(stream_recv_queue=64)` 设置默认值，也可以在创建流之前调用 `set_stream_recv_queue(64)`。Python Provider 在启动前调用 `Server.set_bidi_recv_queue(64)`。两个值都必须为正整数。队列溢出后，已缓存消息仍可依次读取，随后 Consumer `recv` 抛出 `RpcError(code="LIMIT")`，Provider `recv` 抛出带 `LIMIT` 文案的 `StreamClosedError`。
 

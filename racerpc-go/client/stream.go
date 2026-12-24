@@ -120,12 +120,43 @@ type streamState struct {
 	finished atomic.Bool
 	// bidi 模式：recvCh 按序保存入站消息，done 关闭后可读取终止原因。
 	// bidi=true 时 deliverStreamFrame 走 chan 分流，不走 handler 回调。
-	bidi        bool
-	recvCh      chan proto.Message
-	terminalErr error
+	bidi   bool
+	recvCh chan bidiInbound
+	// maxRecvBytes / recvBytes 控制入站队列的字节占用：单帧正文可达 10 MiB，
+	// 只限条数时一条流最多可缓存几百 MiB。
+	maxRecvBytes int64
+	recvBytes    atomic.Int64
+	terminalErr  error
 	// conn 是发起该流的连接。bidi 入站溢出时用它回 STREAM_RST，
 	// 必须记录在流上，避免重连后把 RST 写到新连接。
 	conn net.Conn
+}
+
+// bidiInbound 携带消息的线路字节数，Recv 取走时按同一口径归还字节预算。
+type bidiInbound struct {
+	msg  proto.Message
+	size int64
+}
+
+// reserveRecvBytes 为一条待入队消息预占字节额度。返回 false 表示超过预算，
+// 调用方应结束该流而不是让它无限占用内存。
+func (s *streamState) reserveRecvBytes(n int64) bool {
+	if n <= 0 {
+		return true
+	}
+	if s.recvBytes.Add(n) > s.maxRecvBytes {
+		s.recvBytes.Add(-n)
+		return false
+	}
+	return true
+}
+
+// releaseRecvBytes 在消息被 Recv 取走或入队失败时归还额度。
+func (s *streamState) releaseRecvBytes(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.recvBytes.Add(-n)
 }
 
 func newStreamState(h StreamHandler, newMsg NewMsgFn) *streamState {
@@ -166,13 +197,25 @@ func (c *Client) deliverStreamFrame(f *frame.Frame) {
 				sh.finish(fmt.Errorf("unmarshal stream data: %w", err))
 				return
 			}
+			size := int64(len(f.Body))
+			if !sh.reserveRecvBytes(size) {
+				// 条数没满但字节超限同样要结束该流：Provider 持续推送大帧时，
+				// 只限条数会让单条流缓存几百 MiB。
+				overflow := &RpcError{Code: "LIMIT", Message: "bidi receive buffer full, stream reset"}
+				if sh.finish(overflow) {
+					c.sendStreamReset(sh.conn, f.StreamID, f.RequestID, overflow.Code, overflow.Message)
+				}
+				return
+			}
 			select {
-			case sh.recvCh <- msg:
+			case sh.recvCh <- bidiInbound{msg: msg, size: size}:
 			case <-sh.done:
+				sh.releaseRecvBytes(size)
 			default:
 				// 业务迟迟不 Recv 时不能在这里阻塞读循环，否则同连接上的
 				// unary 响应、其他流和心跳都会被这一个流拖住。队列满即结束
 				// 本流并回 RST，让 Provider 停止推送、归还 inflight。
+				sh.releaseRecvBytes(size)
 				overflow := &RpcError{Code: "LIMIT", Message: "bidi receive queue full, stream reset"}
 				if sh.finish(overflow) {
 					c.sendStreamReset(sh.conn, f.StreamID, f.RequestID, overflow.Code, overflow.Message)
