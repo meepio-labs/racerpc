@@ -619,7 +619,7 @@ err := client.CallWithGovernance(
 
 只有 `Idempotent=true` 时 `Retries` 才生效。`RetryOn` 和 `RecordOn` 省略或传空切片时都使用 `NETWORK`、`TIMEOUT`。重试共用同一个 deadline，重试间隔也会按剩余预算截断。熔断器对每次逻辑调用只准入一次，结束时只记录一个最终结果。`RecordOn: []string{errcode.LIMIT}` 可以把 Provider 限流计入错误率。
 
-+### Go 流式调用的错误与取消语义
+### Go 流式调用的错误与取消语义
 
 `InvokeStream` / `InvokeStreamCtx` 现在把流的终止结果交还给调用方。Provider 用 `StreamSender.Error` 结束流时，返回值和 `OnError` 拿到同一个错误；收到 `STREAM_RST` 或 `STREAM_DATA` 反序列化失败时同样结束流并返回对应错误，不再当作正常结束处理。
 
@@ -686,6 +686,19 @@ srv.set_write_timeout(10.0)  # 默认值，<=0 关闭
 ```
 
 TLS 场景下超时在 `wrap_socket` 之前设置，握手同样受这个上限约束。
+
+### 客户端写超时（Python）
+
+Python Consumer 对每一帧写默认启用 10 秒超时，`Client(write_timeout=10.0)` 或 `set_write_timeout(seconds)` 可以调整，传入 `<=0` 关闭。修改对之后开始的写生效。
+
+出站帧由独立写锁串行发送，不再持有请求表锁。写之前先在内存里完成编码，编码失败不会改动 socket。`sendall` 超时或写失败时可能已经发出半帧，框架立即关闭当前连接并唤醒所有在途请求，读循环按既有策略重连。unary 调用返回 `NETWORK`，`BidiStream.send` 与 `close_send` 同样返回 `NETWORK`。
+
+Python 的 socket 超时是连接级状态，也会作用到同一 socket 上的 `recv`。读循环把 `socket.timeout` 当作空闲继续等待，成功写完后再恢复原超时，所以空闲连接不会因一次写保护而被误关。心跳 PING 使用 `heartbeat_timeout` 约束写操作。
+
+```python
+cli = client.Client(("127.0.0.1", 18888), write_timeout=10.0)
+cli.set_write_timeout(10.0)  # 默认值，<=0 关闭
+```
 
 ### 流式发送失败与写背压（Java）
 

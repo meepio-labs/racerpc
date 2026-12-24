@@ -99,16 +99,18 @@ class BidiStream:
             if self._send_closed:
                 raise RuntimeError("send side already closed")
             body = msg.SerializeToString()
-        f = frame.Frame(frame_type=frame.FRAME_STREAM_DATA,
-                        serialize_type=frame.SERIALIZE_PROTOBUF,
-                        consistency_level=frame.CONSISTENCY_AP,
-                        stream_id=self._stream_id, request_id=self._request_id,
-                        body=body)
-        with self._client._lock:
+            f = frame.Frame(frame_type=frame.FRAME_STREAM_DATA,
+                            serialize_type=frame.SERIALIZE_PROTOBUF,
+                            consistency_level=frame.CONSISTENCY_AP,
+                            stream_id=self._stream_id, request_id=self._request_id,
+                            body=body)
             sock = self._sock
             if sock is None:
                 raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(self._client._encode(f))
+            try:
+                self._client._write_frame(sock, f)
+            except OSError as exc:
+                raise RpcError("NETWORK", "send failed") from exc
 
     def close_send(self):
         with self._send_lock:
@@ -119,11 +121,13 @@ class BidiStream:
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,
                         stream_id=self._stream_id, request_id=self._request_id)
-        with self._client._lock:
-            sock = self._sock
-            if sock is None:
-                raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            sock.sendall(self._client._encode(f))
+        sock = self._sock
+        if sock is None:
+            raise RpcError("NETWORK", "connection unavailable: reconnecting")
+        try:
+            self._client._write_frame(sock, f)
+        except OSError as exc:
+            raise RpcError("NETWORK", "send failed") from exc
 
     def recv(self, timeout=None):
         """返回 proto.Message；流正常结束返回 None；异常抛 RpcError。"""
@@ -142,10 +146,9 @@ class BidiStream:
                         stream_id=self._stream_id, request_id=self._request_id,
                         attachments={"error": "client cancelled: stream closed"})
         try:
-            with self._client._lock:
-                sock = self._sock
-                if sock is not None:
-                    sock.sendall(self._client._encode(f))
+            sock = self._sock
+            if sock is not None:
+                self._client._write_frame(sock, f)
         except OSError:
             pass
         self._client._unregister_stream(self._stream_id)
@@ -153,6 +156,7 @@ class BidiStream:
 
 DEFAULT_HEARTBEAT_INTERVAL = 30.0
 DEFAULT_HEARTBEAT_TIMEOUT = 5.0
+DEFAULT_WRITE_TIMEOUT = 10.0
 # 与 Java 对齐：单条连接上未完成的 unary 与流共享该上限。
 DEFAULT_MAX_PENDING = 1024
 
@@ -163,7 +167,8 @@ class Client:
                  heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL,
                  heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None,
                  metadata=None, compress_type=frame.COMPRESS_NONE,
-                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
+                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES,
+                 write_timeout=DEFAULT_WRITE_TIMEOUT):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连，默认开启。
         显式传 False 可关闭。logger=None 使用写入 stderr 的默认结构化 logger。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
@@ -171,12 +176,16 @@ class Client:
         路由键 serviceKey/methodName 由框架写入，不允许覆盖。
         compress_type: COMPRESS_NONE | COMPRESS_GZIP，仅压缩请求/流数据 body。
         compress_min_bytes: body 达到该字节数才压缩，0 表示所有非空 body 都压缩，
-        负数回落到 DEFAULT_COMPRESS_MIN_BYTES。"""
+        负数回落到 DEFAULT_COMPRESS_MIN_BYTES。
+        write_timeout: 单帧写超时秒数，默认 10 秒，<=0 关闭。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
+        if not math.isfinite(write_timeout) or write_timeout < 0:
+            raise ValueError("write_timeout must be finite and >= 0 (seconds)")
         self._heartbeat_interval = heartbeat_interval
         self._heartbeat_timeout = heartbeat_timeout
+        self._write_timeout = float(write_timeout)
         if compress_type not in (frame.COMPRESS_NONE, frame.COMPRESS_GZIP):
             raise ValueError("compress_type must be COMPRESS_NONE or COMPRESS_GZIP")
         self._compress_type = compress_type
@@ -200,6 +209,7 @@ class Client:
         self._log("info", "rpc connected", addr=addr)
         self._conn_lock = threading.Lock()
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._next_id = 1
         self._pending = {}
         self._streams = {}  # stream_id -> _StreamState
@@ -241,6 +251,17 @@ class Client:
         with self._lock:
             self._max_pending = int(n)
 
+    def set_write_timeout(self, seconds):
+        """设置单帧写超时，<=0 关闭。默认 10 秒。
+
+        修改对之后开始的写生效。超时或写失败会关闭当前连接，
+        由读循环按既有策略重连。
+        """
+        seconds = 0.0 if seconds is None or seconds <= 0 else float(seconds)
+        if not math.isfinite(seconds):
+            raise ValueError("write_timeout must be finite (seconds)")
+        self._write_timeout = seconds
+
     def _has_capacity_locked(self):
         """判断单连接是否还有在途名额。调用方必须持有 self._lock，
         并按 _lock -> _streams_lock 的顺序读取流数量。"""
@@ -263,6 +284,38 @@ class Client:
 
     def _encode(self, f):
         return frame.encode(f, self._compress_type, self._compress_min_bytes)
+
+    def _write_frame(self, sock, f, timeout=None):
+        """编码并写一帧。编码失败不触碰 socket；网络写失败立即断开连接。"""
+        payload = self._encode(f)
+        self._write_payload(sock, payload, timeout)
+
+    def _write_payload(self, sock, payload, timeout=None):
+        """在独立写锁内完成一次 sendall，并限制单帧写时长。
+
+        Python 的 socket 超时是连接级状态，也会影响读线程的 recv。读循环
+        对 socket.timeout 只继续等待。超时或写失败说明可能只发出了半帧，
+        必须关闭整条连接，不能让后续帧在错误边界上继续发送。
+        """
+        if timeout is None:
+            timeout = self._write_timeout
+        with self._write_lock:
+            previous_timeout = None
+            adjusted = timeout > 0
+            try:
+                if adjusted:
+                    previous_timeout = sock.gettimeout()
+                    sock.settimeout(timeout)
+                sock.sendall(payload)
+            except OSError:
+                self._on_conn_lost(sock)
+                raise
+            finally:
+                if adjusted:
+                    try:
+                        sock.settimeout(previous_timeout)
+                    except OSError:
+                        pass
 
     def _log(self, level, msg, **fields):
         try:
@@ -324,26 +377,25 @@ class Client:
                 self._pending[req_id] = [None, cond]
             f = frame.Frame(frame_type=frame.FRAME_REQUEST, request_id=req_id, body=body,
                             attachments=self._attachments(service_key, method_name, metadata))
-            with self._lock:
-                sock = self._sock_ref
-                if sock is None:
-                    result = "error"
-                    del self._pending[req_id]
-                    raise RpcError("NETWORK", "connection unavailable: reconnecting")
-                try:
-                    payload = self._encode(f)
-                except Exception:
-                    # 编码失败（正文或附件超限等）必须立即归还在途名额，
-                    # 否则单连接上限会被一次失败调用永久占用。
-                    result = "error"
-                    self._pending.pop(req_id, None)
-                    raise
-                try:
-                    sock.sendall(payload)
-                except OSError as exc:
-                    result = "error"
-                    self._pending.pop(req_id, None)
-                    raise RpcError("NETWORK", "send failed") from exc
+            sock = self._sock_ref
+            if sock is None:
+                result = "error"
+                del self._pending[req_id]
+                raise RpcError("NETWORK", "connection unavailable: reconnecting")
+            try:
+                payload = self._encode(f)
+            except Exception:
+                # 编码失败（正文或附件超限等）必须立即归还在途名额，
+                # 否则单连接上限会被一次失败调用永久占用。
+                result = "error"
+                self._pending.pop(req_id, None)
+                raise
+            try:
+                self._write_payload(sock, payload)
+            except OSError as exc:
+                result = "error"
+                self._pending.pop(req_id, None)
+                raise RpcError("NETWORK", "send failed") from exc
             if not cond.wait(timeout=timeout):
                 result = "error"
                 del self._pending[req_id]
@@ -383,27 +435,26 @@ class Client:
                         consistency_level=frame.CONSISTENCY_AP,
                         stream_id=stream_id, request_id=req_id, body=body,
                         attachments=self._attachments(service_key, method_name, metadata))
-        with self._lock:
-            sock = self._sock_ref
-            if sock is None:
-                with self._streams_lock:
-                    self._streams.pop(stream_id, None)
-                raise RpcError("NETWORK", "connection unavailable: reconnecting")
-            try:
-                payload = self._encode(f)
-            except Exception:
-                # 同 unary：编码失败要摘掉流注册并结束状态，避免流名额泄漏。
-                with self._streams_lock:
-                    self._streams.pop(stream_id, None)
-                state.finish(RpcError("SERIALIZE", "encode stream open failed"))
-                raise
-            try:
-                sock.sendall(payload)
-            except OSError as exc:
-                with self._streams_lock:
-                    self._streams.pop(stream_id, None)
-                state.finish(RpcError("NETWORK", "send failed"))
-                raise RpcError("NETWORK", "send failed") from exc
+        sock = self._sock_ref
+        if sock is None:
+            with self._streams_lock:
+                self._streams.pop(stream_id, None)
+            raise RpcError("NETWORK", "connection unavailable: reconnecting")
+        try:
+            payload = self._encode(f)
+        except Exception:
+            # 同 unary：编码失败要摘掉流注册并结束状态，避免流名额泄漏。
+            with self._streams_lock:
+                self._streams.pop(stream_id, None)
+            state.finish(RpcError("SERIALIZE", "encode stream open failed"))
+            raise
+        try:
+            self._write_payload(sock, payload)
+        except OSError as exc:
+            with self._streams_lock:
+                self._streams.pop(stream_id, None)
+            state.finish(RpcError("NETWORK", "send failed"))
+            raise RpcError("NETWORK", "send failed") from exc
         bs = BidiStream(self, stream_id, req_id, state, sock)
 
         if timeout_millis > 0:
@@ -447,9 +498,13 @@ class Client:
                         watchdog.daemon = True
                         watchdog.start()
                         ping = frame.Frame(frame_type=frame.FRAME_HEARTBEAT_PING, request_id=nonce)
-                        with self._lock:
-                            sock.sendall(self._encode(ping))
-                chunk = sock.recv(4096)
+                        self._write_frame(sock, ping, self._heartbeat_timeout)
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    # 写线程临时设置连接级超时时，空闲 recv 可能先到期。
+                    # 这不是断链，继续等待心跳或下一帧。
+                    continue
                 if not chunk:
                     break
                 buf += chunk
