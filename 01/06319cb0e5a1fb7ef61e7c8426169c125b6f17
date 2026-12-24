@@ -1,0 +1,96 @@
+README.md
+  h_3407f4a8b1f0e2 40,42
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 199-201,228-229,786-796,803
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 64-65,69-70
+docs/TRD.md
+  h_3407f4a8b1f0e2 127,139
+racerpc-example/src/main/resources/application-consumer.yml
+  h_3407f4a8b1f0e2 4-7
+racerpc-example/src/main/resources/application-provider.yml
+  h_3407f4a8b1f0e2 7-9
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/JavaGoConformanceTest.java
+  h_3407f4a8b1f0e2 12,139-221
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 19-24,80,90-95,138,154,183
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 56-61,115-116,126-128,182-183,317,392,553-563,567-571,583
+racerpc-go/client/compress_test.go
+  h_3407f4a8b1f0e2 1-87
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 79
+racerpc-go/cmd/conformance/main.go
+  h_3407f4a8b1f0e2 27,41,46,49,51,53,61-74,76,81,121,123-128,151,156,183,188
+racerpc-go/cmd/raceping/main.go
+  h_3407f4a8b1f0e2 35-42
+racerpc-go/frame/compress_test.go
+  h_3407f4a8b1f0e2 1-128
+racerpc-go/frame/frame.go
+  h_3407f4a8b1f0e2 3,14-15,19,63-64,68-70,101-102,107-130,132-134,138,141,152,188-205,220-221,249-255,260-310
+racerpc-go/frame/frame_test.go
+  h_3407f4a8b1f0e2 7,31,114,131,156,161-187,190,199-210,213,215,222-230
+racerpc-go/server/auth_test.go
+  h_3407f4a8b1f0e2 148-152
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 68,78,83,88,108
+racerpc-go/server/compress_test.go
+  h_3407f4a8b1f0e2 1-79
+racerpc-go/server/serializer_test.go
+  h_3407f4a8b1f0e2 38-42,86-90
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 84-86,131-145,408-414,565-572
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 28-34,56,67,79,82-88,92-103,115,125,130,135,139
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 13,30-37,61-66,131,157-160,194,246,375,386,406
+racerpc-node/frame/frame.js
+  h_3407f4a8b1f0e2 3-4,39,41-43,67-84,86-88,92,95,109-126,150-155,170-175,193-204,262-263,266
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 13,35-42,48-53,85-88,379,403,413,424,478,552,561,567,574,584
+racerpc-node/test/compress.test.js
+  h_3407f4a8b1f0e2 1-170
+racerpc-node/test/frame.test.js
+  h_3407f4a8b1f0e2 10,122,124,129-135
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/CompressionConfig.java
+  h_3407f4a8b1f0e2 1-67
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/DefaultFrameCodec.java
+  h_3407f4a8b1f0e2 17-20,25,28,32-39,41,59-74,79,124-125,147-149
+racerpc-protocol/src/main/java/com/meepio/middleware/rpc/protocol/FrameCompression.java
+  h_3407f4a8b1f0e2 1-60
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameCompressionTest.java
+  h_3407f4a8b1f0e2 1-208
+racerpc-protocol/src/test/java/com/meepio/middleware/rpc/protocol/FrameLimitsTest.java
+  h_3407f4a8b1f0e2 88,92-94
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 120,135,156,171-172,176-179,185-188,250-252,311,359,404,423
+racerpc-python/racerpc/frame.py
+  h_3407f4a8b1f0e2 10,12,40,42-44,74-80,82-95,97-99,106,134-154,173-176,194-195,212-234
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 93,100,112,123,136,219-220,224-227,267-269,647,672,694,890
+racerpc-python/tests/test_compress.py
+  h_3407f4a8b1f0e2 1-127
+racerpc-python/tests/test_frame_header.py
+  h_3407f4a8b1f0e2 1,38,40,43-52
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 31,102-104,108
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 4,89-91,106-115
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 5-6,51,73-79,86,113-114
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportFactory.java
+  h_3407f4a8b1f0e2 3,27,30,34,38,42-51,57,76-88,95,110,118-130
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportServer.java
+  h_3407f4a8b1f0e2 4-5,36,41,45-48,50,107-108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0106319cb0e5a1fb7ef61e7c8426169c125b6f17",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
