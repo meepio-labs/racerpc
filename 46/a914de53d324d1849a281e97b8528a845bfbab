@@ -1,0 +1,16 @@
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ZookeeperDiscoveryIT.java
+  h_3407f4a8b1f0e2 3,5,7,12,17,19,50-54,97-145,154-158,166
+racerpc-node/cmd/conformance.js
+  h_3407f4a8b1f0e2 9-10,19,28,30,36,42-55,59-68,90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "46a914de53d324d1849a281e97b8528a845bfbab",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
