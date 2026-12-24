@@ -1,0 +1,26 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 965-966
+racerpc-go/server/response_limit_test.go
+  h_3407f4a8b1f0e2 1-63
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 706-720,1014-1018,1033-1037
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 14-15,646-648,652-654,686-703
+racerpc-node/test/response_limits.test.js
+  h_3407f4a8b1f0e2 1-45
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 850-863,979,1017-1020
+racerpc-python/tests/test_response_limits.py
+  h_3407f4a8b1f0e2 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c7179598f6a47adeabf7bb0a1964fcb0af2f02a",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
