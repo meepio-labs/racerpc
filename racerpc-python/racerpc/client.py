@@ -139,7 +139,8 @@ class BidiStream:
         f = frame.Frame(frame_type=frame.FRAME_STREAM_RST,
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,
-                        stream_id=self._stream_id, request_id=self._request_id)
+                        stream_id=self._stream_id, request_id=self._request_id,
+                        attachments={"error": "client cancelled: stream closed"})
         try:
             with self._client._lock:
                 sock = self._sock

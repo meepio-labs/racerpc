@@ -293,7 +293,12 @@ class Client {
     if (!st) return;
     if (f.frameType === FRAME_STREAM_DATA) {
       let msg;
-      try { msg = st.newMsg().$type.decode(f.body); } catch (_) { return; }
+      try { msg = st.newMsg().$type.decode(f.body); } catch (e) {
+        st.ended = true;
+        st.error = new Error('unmarshal stream data: ' + String(e && e.message || e));
+        while (st.waiters.length) st.waiters.shift()(null, st.error);
+        return;
+      }
       if (st.waiters.length) st.waiters.shift()(msg, null);
       else st.queue.push(msg);
     } else if (f.frameType === FRAME_STREAM_CLOSE) {
@@ -410,6 +415,7 @@ class BidiStream {
     if (!sock || sock.destroyed) return;
     const f = new Frame({
       frameType: FRAME_STREAM_RST, streamId: this._streamId, requestId: this._reqId,
+      attachments: { error: 'client cancelled: stream closed' },
     });
     try { sock.write(this._client._encode(f)); } catch (_) {}
   }

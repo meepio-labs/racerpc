@@ -100,4 +100,79 @@ public class RpcStreamTest {
         client.close();
         server.getTransportServer().shutdownGracefully();
     }
+
+    @Test
+    public void testClientTimeoutSendsStreamReset() throws Exception {
+        StaticRegistry registry = new StaticRegistry();
+        SerializerFactory sf = new SerializerFactory();
+        DefaultContextMapper mapper = new DefaultContextMapper();
+        NativeTransportFactory tf = new NativeTransportFactory();
+        int port = 19010;
+
+        RpcServer server = new RpcServer(tf.createServer(port), sf, mapper);
+        server.setSendBackHook(new NativeResponseWriter());
+
+        String serviceKey = ServiceKeyUtil.build("default", "stream.CancelHello", "1.0.0");
+        final CountDownLatch providerCancelled = new CountDownLatch(1);
+        final AtomicReference<Throwable> afterCancel = new AtomicReference<Throwable>();
+        server.exportStream(serviceKey, new StreamService<HelloService.HelloReq, String>() {
+            @Override
+            public void handle(HelloService.HelloReq req, StreamSender sender) throws Exception {
+                for (int i = 0; i < 500; i++) {
+                    if (sender.isCancelled()) {
+                        providerCancelled.countDown();
+                        try {
+                            sender.send("late");
+                        } catch (RuntimeException e) {
+                            afterCancel.set(e);
+                        }
+                        return;
+                    }
+                    sender.send("tick-" + i);
+                    Thread.sleep(10);
+                }
+                sender.close();
+            }
+        });
+
+        InstanceInfo instance = new InstanceInfo()
+                .setServiceKey(serviceKey).setHost("127.0.0.1").setPort(port)
+                .setTransportType("native").setWeight(1);
+        registry.register(instance, RegisterOptions.defaultInstance());
+        server.start(port);
+
+        RpcClient client = new RpcClient(tf, sf, mapper, SerializeType.HESSIAN2);
+        RpcRequest req = new RpcRequest();
+        req.setServiceKey(serviceKey);
+        req.setMethodName("handle");
+        req.setParameterTypeNames(new String[]{HelloService.HelloReq.class.getName()});
+        req.setArguments(new Object[]{new HelloService.HelloReq("timeout")});
+
+        final CountDownLatch failed = new CountDownLatch(1);
+        final AtomicReference<String> error = new AtomicReference<String>();
+        client.invokeStream(instance, req, InvocationContext.current(), 150, new StreamHandler() {
+            @Override
+            public void onOpen(int streamId) {}
+            @Override
+            public void onData(int sequence, byte[] data) {}
+            @Override
+            public void onComplete() {}
+            @Override
+            public void onError(Throwable cause) {
+                error.set(cause.getMessage());
+                failed.countDown();
+            }
+        });
+
+        assertTrue("client did not time out", failed.await(5, TimeUnit.SECONDS));
+        assertTrue("expected timeout error, got: " + error.get(),
+                error.get() != null && error.get().contains("timeout"));
+        assertTrue("provider was not cancelled", providerCancelled.await(5, TimeUnit.SECONDS));
+        assertTrue("send after cancel should fail, got: " + afterCancel.get(),
+                afterCancel.get() instanceof com.meepio.middleware.rpc.RpcException);
+        assertEquals("stream cancelled by client", afterCancel.get().getMessage());
+
+        client.close();
+        server.getTransportServer().shutdownGracefully();
+    }
 }

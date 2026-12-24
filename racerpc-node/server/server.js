@@ -457,6 +457,7 @@ class Server {
     sock.on('close', () => { this._conns.delete(sock); });
     let buf = Buffer.alloc(0);
     const bidiStreams = new Map(); // streamId -> recv ctx
+    const streamSenders = new Map(); // streamId -> sender（server-streaming 与 bidi 共用）
     sock.on('data', (chunk) => {
       buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
       while (true) {
@@ -471,24 +472,34 @@ class Server {
           sock.destroy(); return;
         }
         buf = buf.subarray(result.consumed);
-        this._dispatch(sock, result.frame, bidiStreams);
+        this._dispatch(sock, result.frame, bidiStreams, streamSenders);
       }
     });
     sock.on('error', (e) => {
       this._log('warn', 'rpc conn read error',
         { addr: _peerAddr(sock), err: String(e && e.message || e) });
     });
+    sock.on('close', () => {
+      // 连接断开后 handler 可能还在推送，先取消所有流，让 send 立即失败。
+      for (const sender of streamSenders.values()) sender.cancel();
+      streamSenders.clear();
+    });
   }
 
-  _dispatch(sock, f, bidiStreams) {
+  _dispatch(sock, f, bidiStreams, streamSenders) {
     if (f.frameType === FRAME_HEARTBEAT_PING) {
       sock.write(this._encode(new Frame({ frameType: FRAME_HEARTBEAT_PONG, requestId: f.requestId })));
       return;
     }
     if (f.frameType === FRAME_REQUEST) { this._handleUnary(sock, f); return; }
-    if (f.frameType === FRAME_STREAM_OPEN) { this._handleStreamOpen(sock, f, bidiStreams); return; }
+    if (f.frameType === FRAME_STREAM_OPEN) {
+      this._handleStreamOpen(sock, f, bidiStreams, streamSenders); return;
+    }
     if (f.frameType === FRAME_STREAM_DATA) { this._deliverBidiData(f, bidiStreams); return; }
     if (f.frameType === FRAME_STREAM_CLOSE) { this._closeBidiRecv(f, bidiStreams); return; }
+    if (f.frameType === FRAME_STREAM_RST) {
+      this._cancelStream(f, bidiStreams, streamSenders); return;
+    }
   }
 
   async _handleUnary(sock, f) {
@@ -667,7 +678,7 @@ class Server {
     try { sock.write(this._encode(resp)); } catch (_) {}
   }
 
-  _handleStreamOpen(sock, f, bidiStreams) {
+  _handleStreamOpen(sock, f, bidiStreams, streamSenders) {
     if (f.serializeType !== SERIALIZE_PROTOBUF) {
       this._log('warn', 'rpc reject: unsupported serializeType',
         { requestId: String(f.requestId), streamId: f.streamId, serializeType: f.serializeType });
@@ -735,6 +746,7 @@ class Server {
         const recv = { newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false };
         bidiStreams.set(Number(f.streamId), recv);
         const sender = this._makeSender(sock, f);
+        streamSenders.set(Number(f.streamId), sender);
         const ctx = this._callContext(f, parsed, auth.principal);
         transferred = true;
         Promise.resolve()
@@ -742,6 +754,7 @@ class Server {
           .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
           .finally(() => {
             bidiStreams.delete(Number(f.streamId));
+            streamSenders.delete(Number(f.streamId));
             recv.closed = true;
             while (recv.waiters.length) recv.waiters.shift()(null);
             releaseStream();
@@ -751,13 +764,17 @@ class Server {
       const streamH = this._streamHandlers.get(key);
       if (streamH) {
         const sender = this._makeSender(sock, f);
+        streamSenders.set(Number(f.streamId), sender);
         const ctx = this._callContext(f, parsed, auth.principal);
         transferred = true;
         Promise.resolve()
           .then(() => callCtx.runWith(ctx,
             () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
           .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
-          .finally(() => releaseStream());
+          .finally(() => {
+            streamSenders.delete(Number(f.streamId));
+            releaseStream();
+          });
         return;
       }
       this._sendRst(sock, f, 'BAD_REQUEST: no method ' + parsed.methodName);
@@ -784,9 +801,13 @@ class Server {
 
   _makeSender(sock, f) {
     let seq = 0;
+    let cancelled = false;
     const encodeFrame = (frame) => this._encode(frame);
     return {
+      cancel() { cancelled = true; },
+      isCancelled() { return cancelled; },
       send(msg) {
+        if (cancelled) throw new StreamCancelledError();
         seq++;
         const body = msg.$type.encode(msg).finish();
         const fr = new Frame({
@@ -796,12 +817,14 @@ class Server {
         try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
       close() {
+        if (cancelled) return;
         const fr = new Frame({
           frameType: FRAME_STREAM_CLOSE, streamId: f.streamId, requestId: f.requestId,
         });
         try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
       error(msg) {
+        if (cancelled) return;
         const fr = new Frame({
           frameType: FRAME_STREAM_RST, streamId: f.streamId, requestId: f.requestId,
           attachments: { error: String(msg) },
@@ -809,6 +832,30 @@ class Server {
         try { sock.write(encodeFrame(fr)); } catch (_) {}
       },
     };
+  }
+
+  _cancelStream(f, bidiStreams, streamSenders) {
+    const id = Number(f.streamId);
+    const reason = (f.attachments && f.attachments.error) || 'client cancelled stream';
+    const sender = streamSenders.get(id);
+    if (sender) {
+      streamSenders.delete(id);
+      sender.cancel();
+    }
+    const recv = bidiStreams.get(id);
+    if (recv) {
+      bidiStreams.delete(id);
+      recv.closed = true;
+      recv.error = new Error(reason);
+      while (recv.waiters.length) recv.waiters.shift()(null, recv.error);
+      this._log('info', 'rpc bidi stream cancelled by client',
+        { streamId: String(f.streamId), reason });
+      return;
+    }
+    if (sender) {
+      this._log('info', 'rpc server stream cancelled by client',
+        { streamId: String(f.streamId), reason });
+    }
   }
 
   _sendRst(sock, f, msg) {
@@ -823,8 +870,11 @@ class Server {
 // recv 的异步取消息：返回 Promise，resolve 一条 msg 或 null（EOF）。
 function recvAsync(recv) {
   if (recv.queue.length) return Promise.resolve(recv.queue.shift());
+  if (recv.error) return Promise.reject(recv.error);
   if (recv.closed) return Promise.resolve(null);
-  return new Promise((resolve) => recv.waiters.push(resolve));
+  return new Promise((resolve, reject) => recv.waiters.push((msg, err) => {
+    if (err) reject(err); else resolve(msg);
+  }));
 }
 
 function _localAdvertiseHost() {
@@ -842,4 +892,11 @@ function _localAdvertiseHost() {
   return '127.0.0.1';
 }
 
-module.exports = { Server, recvAsync };
+class StreamCancelledError extends Error {
+  constructor() {
+    super('stream cancelled by client');
+    this.name = 'StreamCancelledError';
+  }
+}
+
+module.exports = { Server, recvAsync, StreamCancelledError };

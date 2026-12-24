@@ -260,6 +260,17 @@ public class RpcClient {
         });
     }
 
+    /** 客户端放弃流时通知 Provider 取消。失败只记 debug：连接可能已经断开，调用方本来就要放弃。 */
+    private void sendStreamCancel(Transport transport, Frame reset) {
+        Consumer<Throwable> ignored = cause ->
+                log.debug("send STREAM_RST failed, streamId={}", reset.getStreamId(), cause);
+        try {
+            transport.send(reset, ignored);
+        } catch (RuntimeException e) {
+            ignored.accept(e);
+        }
+    }
+
     private void send(Transport transport, Frame frame, Consumer<RpcException> onFailure) {
         Consumer<Throwable> failed = cause -> {
             sendFailed.incrementAndGet();
@@ -394,6 +405,9 @@ public class RpcClient {
         if (timeoutMillis > 0) {
             stream.timer = RpcTimers.CLIENT.schedule(() -> {
                 if (connection.streams.remove(streamId, stream)) {
+                    // 超时即放弃本次流：先摘本地注册，再告知 Provider 取消，避免对方继续推送。
+                    sendStreamCancel(connection.transport, open.response(FrameType.STREAM_RST)
+                            .addAttachment("error", "client cancelled: stream timeout"));
                     DESERIALIZE_EXECUTOR.execute(() -> handler.onError(new RpcException(RpcErrorCode.TIMEOUT,
                             "stream " + streamId + " timeout after " + timeoutMillis + "ms")));
                 }
