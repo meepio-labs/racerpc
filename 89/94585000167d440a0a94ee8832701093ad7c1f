@@ -1,0 +1,24 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 692-697
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 169
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/BidiStreamingTest.java
+  h_3407f4a8b1f0e2 241-282,390-395,402-404
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/BidiStreamReceiver.java
+  h_3407f4a8b1f0e2 10,14,19-25,30-31,37,41-45,52-54,58,95,117-130
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 164-166,472,559-567,1065-1076
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/BidiStreamReceiverBufferTest.java
+  h_3407f4a8b1f0e2 1-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8994585000167d440a0a94ee8832701093ad7c1f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
