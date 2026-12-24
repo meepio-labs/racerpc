@@ -19,6 +19,14 @@ public interface Transport {
         send(frame);
     }
 
+    /**
+     * 流式发送前的写背压：等待出站缓冲降到高水位以下。返回 false 表示等待超时。
+     * 默认视为始终可写，没有出站队列概念的传输可以忽略。
+     */
+    default boolean awaitWritable(long timeoutMillis) throws InterruptedException {
+        return true;
+    }
+
     /** 注册入站帧回调 */
     void onFrame(Consumer<Frame> callback);
 

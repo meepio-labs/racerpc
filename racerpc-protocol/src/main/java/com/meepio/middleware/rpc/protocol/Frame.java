@@ -49,10 +49,22 @@ public class Frame {
         return replyWriter;
     }
 
+    // Optional writability/write-result view of the same return path.
+    private transient ReplyChannel replyChannel;
+
+    public Frame setReplyChannel(ReplyChannel channel) {
+        this.replyChannel = channel;
+        return this;
+    }
+
+    public ReplyChannel getReplyChannel() {
+        return replyChannel;
+    }
+
     public Frame response(FrameType type) {
         return new Frame().setFrameType(type).setRequestId(requestId).setStreamId(streamId)
                 .setSerializeType(serializeType).setConsistencyLevel(consistencyLevel)
-                .setReplyWriter(replyWriter);
+                .setReplyWriter(replyWriter).setReplyChannel(replyChannel);
     }
 
     public byte getVersion() {

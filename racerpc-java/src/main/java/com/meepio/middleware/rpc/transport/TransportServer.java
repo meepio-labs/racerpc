@@ -22,6 +22,12 @@ public interface TransportServer {
     /** Cap concurrently accepted inbound connections. Values <= 0 disable the cap. */
     default void setMaxConnections(int maxConnections) { }
 
+    /**
+     * 设置出站写缓冲的高/低水位（字节）。低水位用于恢复可写状态，高水位以上视为不可写。
+     * 只影响支持写队列的传输，须在 bind 前调用。
+     */
+    default void setWriteBufferWaterMark(int low, int high) { }
+
     void bind(int port, Consumer<Frame> onFrame);
 
     void shutdownGracefully();

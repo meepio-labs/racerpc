@@ -52,6 +52,11 @@ final class ProtocolListeners implements TransportServer {
         servers.values().forEach(server -> server.setMaxConnections(maxConnections));
     }
 
+    @Override
+    public void setWriteBufferWaterMark(int low, int high) {
+        servers.values().forEach(server -> server.setWriteBufferWaterMark(low, high));
+    }
+
     List<String> export(String key, Class<?> api, Object bean, RpcProperties.ServiceExposure rule) {
         List<String> published = new ArrayList<>();
         for (String type : rule == null ? servers.keySet() : rule.getProtocols()) {

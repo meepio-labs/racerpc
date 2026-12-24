@@ -213,6 +213,7 @@ public class RpcAutoConfiguration {
         RpcClient client = new RpcClient(transportFactory, sf, cm, sf.getDefaultType());
         client.setConnectionLimits(props.getGovernance().getClientMaxConnections(),
                 props.getGovernance().getClientMaxPendingPerConnection());
+        client.setStreamWriteTimeoutMillis(props.getTransport().getStreamWriteTimeoutMillis());
         client.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
         metrics.ifAvailable(client::setMetricsProvider);
         return client;
@@ -229,11 +230,15 @@ public class RpcAutoConfiguration {
                 : new ProtocolListeners(props.getProvider().getListeners(), transportFactory,
                         tlsSettings(props.getTransport().getTls()));
         server.setMaxConnections(props.getTransport().getMaxConnections());
+        server.setWriteBufferWaterMark(props.getTransport().getWriteBufferLowWaterMark(),
+                props.getTransport().getWriteBufferHighWaterMark());
         RpcProperties.GovernanceProps governance = props.getGovernance();
         RpcServer rpcServer = new RpcServer(server, sf, cm, props.getSerialize().getAllowedTypes(), governance.getQueueCapacity());
         rpcServer.setMaxConnectionInflight(governance.getMaxConnectionInflight());
         rpcServer.setMaxInflight(governance.getMaxInflight());
         rpcServer.setHandlerTimeout(governance.getHandlerTimeoutMillis());
+        rpcServer.setStreamWriteTimeoutMillis(props.getTransport().getStreamWriteTimeoutMillis());
+        rpcServer.setMaxStreamPendingBytes(props.getTransport().getMaxStreamPendingBytes());
         for (RpcProperties.ServiceLimit limit : governance.getServiceLimits()) limit.apply(rpcServer, null);
         for (RpcProperties.MethodLimit limit : governance.getMethodLimits()) {
             if (limit.getMethod() == null) throw new IllegalArgumentException("method-limits requires a method");

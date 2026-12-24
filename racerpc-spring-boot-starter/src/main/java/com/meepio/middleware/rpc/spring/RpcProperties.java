@@ -2,6 +2,7 @@ package com.meepio.middleware.rpc.spring;
 
 import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.protocol.CompressionConfig;
+import com.meepio.middleware.rpc.core.RpcServer;
 import com.meepio.middleware.rpc.governance.consumer.ConsumerRule;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
@@ -85,6 +86,10 @@ public class RpcProperties {
         private int maxConnections = TransportServer.DEFAULT_MAX_CONNECTIONS;
         private long heartbeatIntervalMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS;
         private long heartbeatTimeoutMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS;
+        private long streamWriteTimeoutMillis = RpcServer.DEFAULT_STREAM_WRITE_TIMEOUT_MILLIS;
+        private long maxStreamPendingBytes = RpcServer.DEFAULT_MAX_STREAM_PENDING_BYTES;
+        private int writeBufferLowWaterMark = 32 * 1024;
+        private int writeBufferHighWaterMark = 64 * 1024;
         private TlsProps tls = new TlsProps();
         private CompressProps compress = new CompressProps();
         public CompressProps getCompress() { return compress; }
@@ -95,6 +100,14 @@ public class RpcProperties {
         public void setHeartbeatIntervalMillis(long value) { this.heartbeatIntervalMillis = value; }
         public long getHeartbeatTimeoutMillis() { return heartbeatTimeoutMillis; }
         public void setHeartbeatTimeoutMillis(long value) { this.heartbeatTimeoutMillis = value; }
+        public long getStreamWriteTimeoutMillis() { return streamWriteTimeoutMillis; }
+        public void setStreamWriteTimeoutMillis(long value) { this.streamWriteTimeoutMillis = value; }
+        public long getMaxStreamPendingBytes() { return maxStreamPendingBytes; }
+        public void setMaxStreamPendingBytes(long value) { this.maxStreamPendingBytes = value; }
+        public int getWriteBufferLowWaterMark() { return writeBufferLowWaterMark; }
+        public void setWriteBufferLowWaterMark(int value) { this.writeBufferLowWaterMark = value; }
+        public int getWriteBufferHighWaterMark() { return writeBufferHighWaterMark; }
+        public void setWriteBufferHighWaterMark(int value) { this.writeBufferHighWaterMark = value; }
         public String getType() { return type; }
         public void setType(String type) { this.type = type; }
         public int getPort() { return port; }

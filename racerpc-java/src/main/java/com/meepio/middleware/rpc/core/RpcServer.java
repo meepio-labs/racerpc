@@ -464,7 +464,8 @@ public class RpcServer {
                 throw new IllegalArgumentException("bidi newClientMessage() returned null");
             }
             BidiStreamReceiver receiver = new BidiStreamReceiver(serializer, prototype.getClass());
-            StreamSender sender = new StreamSender(frame, this::write, serializer);
+            StreamSender sender = new StreamSender(frame, this::write, serializer,
+                    streamWriteTimeoutMillis, maxStreamPendingBytes);
             BidiSession session = new BidiSession(key, frame.getInboundConnection(), method,
                     serializer, receiver, sender);
             if (bidiSessions.putIfAbsent(key, session) != null) {
@@ -830,12 +831,14 @@ public class RpcServer {
             }
             StreamService service = streamServiceMap.get(req.getServiceKey());
             if (service == null) {
-                StreamSender sender = new StreamSender(frame, this::write, serializer);
+                StreamSender sender = new StreamSender(frame, this::write, serializer,
+                        streamWriteTimeoutMillis, maxStreamPendingBytes);
                 sender.error(new RpcException(RpcErrorCode.BAD_REQUEST,
                         "no stream service " + req.getServiceKey()));
                 return;
             }
-            StreamSender sender = new StreamSender(frame, this::write, serializer);
+            StreamSender sender = new StreamSender(frame, this::write, serializer,
+                    streamWriteTimeoutMillis, maxStreamPendingBytes);
             Object arg = (req.getArguments() != null && req.getArguments().length > 0)
                     ? req.getArguments()[0] : null;
             Object connection = frame.getInboundConnection();
@@ -863,16 +866,56 @@ public class RpcServer {
     }
 
     private void write(Frame resp) {
+        write(resp, null);
+    }
+
+    /**
+     * 写一帧。onDone 非空时报告写结果（成功为 null），流式发送据此感知异步写失败；
+     * 传输提供 {@link com.meepio.middleware.rpc.protocol.ReplyChannel} 时优先走它。
+     */
+    private void write(Frame resp, Consumer<Throwable> onDone) {
         responsesSent.incrementAndGet();
+        com.meepio.middleware.rpc.protocol.ReplyChannel channel = resp.getReplyChannel();
+        if (channel != null) {
+            try {
+                channel.write(resp, cause -> {
+                    if (cause != null) {
+                        responsesSendFailed.incrementAndGet();
+                    }
+                    if (onDone != null) {
+                        onDone.accept(cause);
+                    } else if (cause != null) {
+                        log.warn("sendBack failed for reqId={}", resp.getRequestId(), cause);
+                    }
+                });
+            } catch (RuntimeException failed) {
+                responsesSendFailed.incrementAndGet();
+                if (onDone != null) {
+                    onDone.accept(failed);
+                } else {
+                    log.warn("sendBack failed for reqId={}", resp.getRequestId(), failed);
+                }
+            }
+            return;
+        }
         // 服务端回写通过 transportServer 的回送通道（由实现层注入）
         Consumer<Frame> writer = sendBackHook != null ? sendBackHook : resp.getReplyWriter();
         if (writer != null) {
             try {
                 writer.accept(resp);
+                if (onDone != null) {
+                    onDone.accept(null);
+                }
             } catch (Exception e) {
                 responsesSendFailed.incrementAndGet();
-                log.warn("sendBack failed for reqId={}", resp.getRequestId(), e);
+                if (onDone != null) {
+                    onDone.accept(e);
+                } else {
+                    log.warn("sendBack failed for reqId={}", resp.getRequestId(), e);
+                }
             }
+        } else if (onDone != null) {
+            onDone.accept(new IllegalStateException("missing request reply channel"));
         }
     }
 
@@ -943,6 +986,32 @@ public class RpcServer {
 
     /** 设置 server 侧 handler 超时（毫秒，<=0 不限）。须在 start 前调用。 */
     public void setHandlerTimeout(long ms) { this.handlerTimeoutMs = ms; }
+
+    /** 流式发送等待出站缓冲可写的默认上限（10s）。 */
+    public static final long DEFAULT_STREAM_WRITE_TIMEOUT_MILLIS = StreamSender.DEFAULT_WRITE_TIMEOUT_MILLIS;
+    /** 单条流排队等待写出的正文字节默认上限（32 MiB）。 */
+    public static final long DEFAULT_MAX_STREAM_PENDING_BYTES = StreamSender.DEFAULT_MAX_PENDING_BYTES;
+    private volatile long streamWriteTimeoutMillis = DEFAULT_STREAM_WRITE_TIMEOUT_MILLIS;
+    private volatile long maxStreamPendingBytes = DEFAULT_MAX_STREAM_PENDING_BYTES;
+
+    /**
+     * 设置流式发送等待出站缓冲可写的最长时间（毫秒）。0 表示不等待，缓冲已满时直接回 LIMIT。
+     * 对之后创建的流生效。
+     */
+    public void setStreamWriteTimeoutMillis(long millis) {
+        if (millis < 0) {
+            throw new IllegalArgumentException("stream write timeout must not be negative");
+        }
+        this.streamWriteTimeoutMillis = millis;
+    }
+
+    /** 设置单条流已提交但尚未写完的正文字节上限（<=0 关闭该保护）。对之后创建的流生效。 */
+    public void setMaxStreamPendingBytes(long bytes) {
+        this.maxStreamPendingBytes = bytes;
+    }
+
+    public long getStreamWriteTimeoutMillis() { return streamWriteTimeoutMillis; }
+    public long getMaxStreamPendingBytes() { return maxStreamPendingBytes; }
 
     /** 设置同时运行的 bidi handler 线程上限。须在 start 前调用。 */
     public synchronized void setMaxBidiStreams(int max) {
