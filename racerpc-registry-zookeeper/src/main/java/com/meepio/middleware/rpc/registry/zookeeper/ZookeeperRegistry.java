@@ -388,11 +388,23 @@ public class ZookeeperRegistry implements Registry {
         if (isBlank(namespace)) {
             return DEFAULT_BASE_PATH;
         }
-        return normalizePath(DEFAULT_BASE_PATH + "/" + namespace.replace('/', '-'));
+        return normalizePath(DEFAULT_BASE_PATH + "/" + normalizeNamespace(namespace).replace('/', '-'));
+    }
+
+    // 去掉命名空间首尾的 '/'，避免拼出 "//" 导致 ZooKeeper 拒绝非法路径。
+    private static String normalizeNamespace(String value) {
+        String namespace = value == null ? "" : value.trim();
+        while (namespace.startsWith("/")) {
+            namespace = namespace.substring(1);
+        }
+        while (namespace.endsWith("/")) {
+            namespace = namespace.substring(0, namespace.length() - 1);
+        }
+        return namespace;
     }
 
     private static String normalizePath(String value) {
-        String path = value.trim();
+        String path = value.trim().replaceAll("/{2,}", "/");
         if (!path.startsWith("/")) {
             path = "/" + path;
         }

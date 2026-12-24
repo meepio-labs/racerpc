@@ -1,7 +1,8 @@
 // Package registry 提供服务注册中心 SPI，与 Java racerpc-registry-api 语义对齐。
 //
 // 接口：Registry / RegistryFactory
-// 实现：StaticRegistry（进程内，联调用）、NacosRegistry（build tag: nacos）
+// 实现：StaticRegistry（进程内，联调用）、NacosRegistry（build tag: nacos）、
+// ConsulRegistry、ZooKeeperRegistry
 package registry
 
 // ConsistencyLevel 一致性级别，与 Java ConsistencyLevel 对齐。

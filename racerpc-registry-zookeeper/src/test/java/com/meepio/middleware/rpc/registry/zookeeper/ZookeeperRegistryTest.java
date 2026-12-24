@@ -6,11 +6,16 @@ import com.meepio.middleware.rpc.registry.RegisterOptions;
 import com.meepio.middleware.rpc.registry.RegistryConfig;
 import com.meepio.middleware.rpc.registry.RegistryFactory;
 import com.meepio.middleware.rpc.registry.SubscribeOptions;
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.test.TestingServer;
+import org.apache.curator.retry.RetryOneTime;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -103,6 +108,30 @@ public class ZookeeperRegistryTest {
         assertEquals("127.0.0.1:19011", cached.get(0).address());
     }
 
+    @Test
+    public void namespaceIsNormalizedIntoBasePath() throws Exception {
+        registry.close();
+        RegistryConfig config = new RegistryConfig()
+                .setType("zookeeper")
+                .setAddress(server.getConnectString())
+                .setNamespace("/team-a/")
+                .setExtra(timeouts());
+        registry = new ZookeeperRegistry(config);
+        registry.register(instance("127.0.0.1", 19021, 1.0d), RegisterOptions.defaultInstance());
+        assertEquals(1, registry.list(SERVICE_KEY).size());
+
+        CuratorFramework probe = CuratorFrameworkFactory.newClient(server.getConnectString(), new RetryOneTime(200));
+        probe.start();
+        try {
+            String encoded = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(SERVICE_KEY.getBytes(StandardCharsets.UTF_8));
+            assertNotNull("namespace path should be /racerpc/team-a",
+                    probe.checkExists().forPath("/racerpc/team-a/" + encoded));
+        } finally {
+            probe.close();
+        }
+    }
+
     private static List<InstanceInfo> awaitSize(BlockingQueue<List<InstanceInfo>> events, int size)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -116,8 +145,13 @@ public class ZookeeperRegistryTest {
     }
 
     private static Map<String, String> extra() {
-        Map<String, String> extra = new HashMap<String, String>();
+        Map<String, String> extra = timeouts();
         extra.put("basePath", "/racerpc-test-" + UUID.randomUUID());
+        return extra;
+    }
+
+    private static Map<String, String> timeouts() {
+        Map<String, String> extra = new HashMap<String, String>();
         extra.put("sessionTimeoutMs", "10000");
         extra.put("connectionTimeoutMs", "5000");
         return extra;

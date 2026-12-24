@@ -1017,6 +1017,25 @@ rpc:
 
 路径布局为 `<basePath>/<base64url(服务键)>/<host>_<port>-<sequence>`，Provider 创建临时顺序节点，会话断开时由 ZooKeeper 摘除。`basePath` 默认 `/racerpc`，配置 `namespace` 时追加为 `/racerpc/<namespace>`，也可用 `extra.basePath` 整体覆盖。默认会话超时 30 秒、连接超时 15 秒。会话 `LOST` 后适配器标记待重注册，`RECONNECTED` 时在维护线程重建临时节点并重新挂载子节点监听。ZooKeeper 不可用时 `list` 返回最近一次缓存。
 
+Go 侧对应 `registry.NewZooKeeperRegistry`，默认根路径、节点命名、节点数据字段和订阅语义都与 Java 适配一致，同一套 ZooKeeper 上的 Java Provider 与 Go Consumer（或反向）可以互相发现。
+
+```go
+reg, err := registry.NewZooKeeperRegistry(registry.RegistryConfig{
+    Address:   "127.0.0.1:2181",
+    Namespace: "racerpc-dev",
+    Extra: map[string]string{
+        "sessionTimeoutMs":    "30000",
+        "connectionTimeoutMs": "15000",
+    },
+})
+if err != nil {
+    return err
+}
+defer reg.Close()
+```
+
+Go 适配直连 ZooKeeper，构造时等待会话建立，建连超时即报错。会话过期后客户端自动重建会话，重新创建临时节点并重挂所有子节点 watch；ZooKeeper 不可用时 `List` 回退最近一次缓存，`Subscribe` 的回调只在实例列表变化时触发。
+
 ### Consul 注册中心
 
 引入 `com.meepio.middleware:racerpc-registry-consul`，`rpc.registry.type` 设为 `consul`，`address` 填 Agent HTTP 地址，可写 `host:port`，也可写带 scheme 的 `http://host:port`。
@@ -1038,7 +1057,7 @@ rpc:
 
 ### Go / Python / Node 的 Consul 适配
 
-Go、Python 和 Node.js 各自提供 `ConsulRegistry`，语义与 Java 适配一致：临时实例附带 TTL check 并按 TTL/3 续约，订阅按 `pollIntervalMs` 轮询健康接口且实例列表变化才回调，查询失败回退最近一次缓存，`close` 时尽力注销。三者只使用语言标准库，不需要额外的第三方依赖。ZooKeeper 适配目前仍只在 Java 提供。
+Go、Python 和 Node.js 各自提供 `ConsulRegistry`，语义与 Java 适配一致：临时实例附带 TTL check 并按 TTL/3 续约，订阅按 `pollIntervalMs` 轮询健康接口且实例列表变化才回调，查询失败回退最近一次缓存，`close` 时尽力注销。三者只使用语言标准库，不需要额外的第三方依赖。ZooKeeper 目前提供 Java 与 Go 适配，Python 和 Node.js 尚未提供。
 
 ```go
 reg, err := registry.NewConsulRegistry(registry.RegistryConfig{
@@ -1455,7 +1474,7 @@ mvn -o test                      # 全量测试
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python/Node 治理与 Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **跨语言 conformance 依赖已由 CI 编排**：`ci/conformance.sh` 会构建 Go conformance 二进制、准备 Node/Python 依赖并运行四端测试。本地复跑 Java conformance 时，仍需先按脚本构建 `racerpc-go/build/racerpc-conformance` 与 Python venv。
 14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
-15. **ZooKeeper 仅 Java 适配**：`racerpc-registry-zookeeper` 实现的是 Java `Registry` SPI。Go、Python、Node.js 已支持 Static、Nacos 和 Consul，跨语言使用 ZooKeeper 需要先补对应语言的适配器。
+15. **ZooKeeper 尚无 Python 与 Node.js 适配**：`racerpc-registry-zookeeper` 是 Java 模块，`racerpc-go/registry/zookeeper.go` 提供 Go 版本，两端路径与节点数据一致。Python 和 Node.js 目前支持 Static、Nacos 和 Consul，跨语言使用 ZooKeeper 需要先补对应语言的适配器。
 
 ---
 

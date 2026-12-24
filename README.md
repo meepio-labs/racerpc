@@ -80,11 +80,11 @@ Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓
 | --- | --- |
 | 直连已知地址 | 直接传入 `host:port` 发起 RPC，可独立启动 Provider 和 Consumer。命令行 Echo 的客户端演示了这条路径。 |
 | 单进程开发或测试 | Java Starter 默认 `rpc.registry.type=static`。每个进程各自保存实例表，跨进程演示需像 Hello 示例一样显式提供 Provider 地址。 |
-| 跨进程服务发现 | Java 按注册中心类型引入 `racerpc-registry-nacos`、`racerpc-registry-zookeeper` 或 `racerpc-registry-consul`，设置 `rpc.registry.type` 和 `rpc.registry.address`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry` 或 `ConsulRegistry`，Consul 适配按 TTL check 续约、轮询健康实例并在查询失败时回退缓存。ZooKeeper 目前只有 Java 适配。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。四端都支持 group 与 cluster，注销时沿用注册时的临时实例语义。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
+| 跨进程服务发现 | Java 按注册中心类型引入 `racerpc-registry-nacos`、`racerpc-registry-zookeeper` 或 `racerpc-registry-consul`，设置 `rpc.registry.type` 和 `rpc.registry.address`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry` 或 `ConsulRegistry`，Consul 适配按 TTL check 续约、轮询健康实例并在查询失败时回退缓存。ZooKeeper 提供 Java 与 Go 适配，两端路径布局和节点数据格式一致，可以互相发现。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。四端都支持 group 与 cluster，注销时沿用注册时的临时实例语义。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
 | 接收外部配置 | `ConfigCenter` SPI 独立于注册中心。Nacos 适配器支持读、订阅和发布。Apollo 适配器支持读和订阅，发布走 Apollo 自身的入口。应用可通过监听回调应用配置变更。下文的 Starter 治理规则在进程启动时加载。 |
 | 优雅下线 | Java、Go、Python、Node.js Provider 先进入摘流状态并拒绝新请求，再注销已发布的端点，等待在途请求完成或达到排空时限，最后关闭传输层。 |
 
-[注册中心 SPI](racerpc-registry-api) · [Nacos 注册适配](racerpc-registry-nacos) · [ZooKeeper 注册适配](racerpc-registry-zookeeper) · [Consul 注册适配](racerpc-registry-consul) · [Go Consul](racerpc-go/registry/consul.go) · [Python Consul](racerpc-python/racerpc/registry/consul.py) · [Node Consul](racerpc-node/registry/consul.js) · [配置中心 SPI](racerpc-config-api)
+[注册中心 SPI](racerpc-registry-api) · [Nacos 注册适配](racerpc-registry-nacos) · [ZooKeeper 注册适配](racerpc-registry-zookeeper) · [Consul 注册适配](racerpc-registry-consul) · [Go ZooKeeper](racerpc-go/registry/zookeeper.go) · [Go Consul](racerpc-go/registry/consul.go) · [Python Consul](racerpc-python/racerpc/registry/consul.py) · [Node Consul](racerpc-node/registry/consul.js) · [配置中心 SPI](racerpc-config-api)
 
 ## 限流、熔断与降级
 

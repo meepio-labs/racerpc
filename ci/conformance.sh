@@ -13,6 +13,8 @@
 # 可重入：Go 二进制与依赖增量构建。
 #
 # 真实 Nacos 验收不在这里跑：用 ci/nacos-smoke.sh（需要真实地址与 namespace）。
+# ZooKeeper 集成用例由 RACERPC_ZK_ADDR 控制：设置后跑真实 ZooKeeper 读写，
+# 未设置时自动跳过。CI 通过 services.zookeeper 与作业级 env 注入该变量。
 #
 # 用法：
 #   ./ci/conformance.sh                # 全量
@@ -89,7 +91,7 @@ setup_python() {
 
 # ---------- 4. 语言内单测 ----------
 run_go_unit() {
-  log "go test ./... (racerpc-go)"
+  log "go test ./... (racerpc-go) [zookeeper=${RACERPC_ZK_ADDR:-skipped}]"
   ( cd racerpc-go && go test ./... )
 }
 
