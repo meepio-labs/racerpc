@@ -270,6 +270,20 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
   -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false \
   -Dracerpc.it.nacos.address=127.0.0.1:8848</code></pre>
 <pre data-label="验收结果"><code>Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre>
+<h2>ZooKeeper 与 Consul</h2>
+<p>Java 侧另有 <code>racerpc-registry-zookeeper</code> 与 <code>racerpc-registry-consul</code> 适配器，改 <code>rpc.registry.type</code> 即可切换，<code>@RpcService</code> 与 <code>@RpcReferenced</code> 的用法不变。Go、Python、Node.js 目前只有 Static 与 Nacos。</p>
+<pre data-label="application-zookeeper.yml"><code>rpc:
+  registry:
+    type: zookeeper
+    address: 127.0.0.1:2181
+    namespace: racerpc-dev</code></pre>
+<pre data-label="application-consul.yml"><code>rpc:
+  registry:
+    type: consul
+    address: 127.0.0.1:8500
+    extra:
+      ttlSeconds: "30"</code></pre>
+<p>ZooKeeper 使用临时顺序节点，路径为 <code>&lt;basePath&gt;/&lt;base64url(服务键)&gt;/&lt;host&gt;_&lt;port&gt;-&lt;sequence&gt;</code>，会话断开后自动摘除。Consul 走 Agent HTTP API，临时实例附带 TTL check 并按 TTL/3 续约，订阅按 <code>pollIntervalMs</code> 轮询健康接口。ZooKeeper 的 <code>extra</code> 支持 <code>basePath</code>、<code>sessionTimeoutMs</code>、<code>connectionTimeoutMs</code>，Consul 支持 <code>token</code>、<code>ttlSeconds</code>、<code>pollIntervalMs</code>、<code>connectTimeoutMs</code> 和 <code>readTimeoutMs</code>。</p>
 <p class="source"><a href="../../racerpc-example/src/test/java/com/meepio/middleware/rpc/example/NacosDiscoveryIT.java">验证用例 ↗</a> <a href="#errors">排查 NO_PROVIDER →</a></p>
 </section>
 <section data-page id="limits"><div class="crumb">发现与运维 / 服务治理</div><h1>超时与并发配额</h1>

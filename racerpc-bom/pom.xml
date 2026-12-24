@@ -24,6 +24,7 @@
         <junit.version>4.13.2</junit.version>
         <hessian.version>4.0.66</hessian.version>
         <gson.version>2.10.1</gson.version>
+        <curator.version>5.5.0</curator.version>
         <skywalking.version>8.16.0</skywalking.version>
         <prometheus.version>0.16.0</prometheus.version>
     </properties>
@@ -59,6 +60,16 @@
             <dependency>
                 <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-registry-nacos</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.meepio.middleware</groupId>
+                <artifactId>racerpc-registry-zookeeper</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.meepio.middleware</groupId>
+                <artifactId>racerpc-registry-consul</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -184,6 +195,16 @@
                 <groupId>com.google.code.gson</groupId>
                 <artifactId>gson</artifactId>
                 <version>${gson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.curator</groupId>
+                <artifactId>curator-framework</artifactId>
+                <version>${curator.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.curator</groupId>
+                <artifactId>curator-test</artifactId>
+                <version>${curator.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.skywalking</groupId>

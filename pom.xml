@@ -19,6 +19,8 @@
         <module>racerpc-transport-thrift</module>
         <module>racerpc-registry-api</module>
         <module>racerpc-registry-nacos</module>
+        <module>racerpc-registry-zookeeper</module>
+        <module>racerpc-registry-consul</module>
         <module>racerpc-config-api</module>
         <module>racerpc-config-nacos</module>
         <module>racerpc-config-apollo</module>
@@ -57,6 +59,7 @@
         <junit.version>4.13.2</junit.version>
         <hessian.version>4.0.66</hessian.version>
         <gson.version>2.10.1</gson.version>
+        <curator.version>5.5.0</curator.version>
         <skywalking.version>8.16.0</skywalking.version>
         <prometheus.version>0.16.0</prometheus.version>
     </properties>
