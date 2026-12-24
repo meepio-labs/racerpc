@@ -21,6 +21,8 @@ public class NativeTransportFactory implements TransportFactory {
     private final boolean tlsEnabled;
     private final SslContext serverSsl;
     private final SslContext clientSsl;
+    private final String serverName;
+    private final boolean verifyPeer;
 
     public NativeTransportFactory() {
         this(DEFAULT_HEARTBEAT_INTERVAL_MILLIS, DEFAULT_HEARTBEAT_TIMEOUT_MILLIS, (NativeTlsConfig) null);
@@ -44,11 +46,15 @@ public class NativeTransportFactory implements TransportFactory {
         if (!tlsEnabled) {
             this.serverSsl = null;
             this.clientSsl = null;
+            this.serverName = null;
+            this.verifyPeer = false;
             return;
         }
         try {
             this.serverSsl = tls.hasServerCertificate() ? tls.createServerContext() : null;
             this.clientSsl = tls.createClientContext();
+            this.serverName = tls.getServerName();
+            this.verifyPeer = !tls.isInsecureSkipVerify();
         } catch (SSLException e) {
             throw new IllegalArgumentException("cannot initialise RACE TLS, check rpc.transport.tls file paths", e);
         }
@@ -59,7 +65,8 @@ public class NativeTransportFactory implements TransportFactory {
 
     @Override
     public Transport createClient(InstanceInfo instance) {
-        NativeTransport transport = new NativeTransport(instance, intervalMillis, timeoutMillis, clientSsl);
+        NativeTransport transport = new NativeTransport(
+                instance, intervalMillis, timeoutMillis, clientSsl, serverName, verifyPeer);
         try {
             transport.connect();
         } catch (InterruptedException e) {

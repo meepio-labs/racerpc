@@ -104,6 +104,7 @@ public class RpcProperties {
         private String certChain;
         private String privateKey;
         private String trustCert;
+        private String serverName;
         private boolean requireClientAuth;
         private boolean insecureSkipVerify;
         public String getCertChain() { return certChain; }
@@ -112,6 +113,8 @@ public class RpcProperties {
         public void setPrivateKey(String privateKey) { this.privateKey = privateKey; }
         public String getTrustCert() { return trustCert; }
         public void setTrustCert(String trustCert) { this.trustCert = trustCert; }
+        public String getServerName() { return serverName; }
+        public void setServerName(String serverName) { this.serverName = serverName; }
         public boolean isRequireClientAuth() { return requireClientAuth; }
         public void setRequireClientAuth(boolean requireClientAuth) { this.requireClientAuth = requireClientAuth; }
         public boolean isInsecureSkipVerify() { return insecureSkipVerify; }

@@ -16,6 +16,7 @@ public final class TlsSettings {
     private final String certChain;
     private final String privateKey;
     private final String trustCert;
+    private final String serverName;
     private final boolean requireClientAuth;
     private final boolean insecureSkipVerify;
 
@@ -23,6 +24,7 @@ public final class TlsSettings {
         this.certChain = trimToNull(builder.certChain);
         this.privateKey = trimToNull(builder.privateKey);
         this.trustCert = trimToNull(builder.trustCert);
+        this.serverName = trimToNull(builder.serverName);
         this.requireClientAuth = builder.requireClientAuth;
         this.insecureSkipVerify = builder.insecureSkipVerify;
         if ((certChain == null) != (privateKey == null)) {
@@ -57,6 +59,7 @@ public final class TlsSettings {
     public String getCertChain() { return certChain; }
     public String getPrivateKey() { return privateKey; }
     public String getTrustCert() { return trustCert; }
+    public String getServerName() { return serverName; }
     public boolean isRequireClientAuth() { return requireClientAuth; }
     public boolean isInsecureSkipVerify() { return insecureSkipVerify; }
 
@@ -72,12 +75,14 @@ public final class TlsSettings {
         private String certChain;
         private String privateKey;
         private String trustCert;
+        private String serverName;
         private boolean requireClientAuth;
         private boolean insecureSkipVerify;
 
         public Builder certChain(String value) { this.certChain = value; return this; }
         public Builder privateKey(String value) { this.privateKey = value; return this; }
         public Builder trustCert(String value) { this.trustCert = value; return this; }
+        public Builder serverName(String value) { this.serverName = value; return this; }
         public Builder requireClientAuth(boolean value) { this.requireClientAuth = value; return this; }
         public Builder insecureSkipVerify(boolean value) { this.insecureSkipVerify = value; return this; }
 

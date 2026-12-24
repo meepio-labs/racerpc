@@ -613,6 +613,7 @@ rpc:
 | rpc.transport.tls.cert-chain | — | PEM 证书链，必须与 private-key 同时配置 |
 | rpc.transport.tls.private-key | — | PEM 私钥，必须与 cert-chain 同时配置 |
 | rpc.transport.tls.trust-cert | — | 校验对端证书的 CA。Consumer 用它校验服务端，Provider 用它校验客户端 |
+| rpc.transport.tls.server-name | — | Consumer 校验证书和发送 SNI 时使用的服务名，留空时使用注册中心实例 host |
 | rpc.transport.tls.require-client-auth | false | 只对 Provider 生效，要求客户端出示证书，必须同时配置 trust-cert |
 | rpc.transport.tls.insecure-skip-verify | false | 只对 Consumer 生效，跳过服务端证书校验，与 trust-cert 互斥，仅用于本地调试 |
 
@@ -682,7 +683,7 @@ const cli = new Client(["provider.internal", 18888], {
 
 - `rpc.transport.tls.*` 是一份进程级配置。Provider 开启后 native、gRPC、grpc-standard 与 Thrift 的所有监听端口都要求 TLS，Java Consumer 的 native 与 gRPC 连接也使用同一份配置。
 - Thrift 只提供 Provider 监听器，Java 侧没有对应客户端。接入加密端口的外部 Thrift 客户端需要在自身的 socket 传输层完成 TLS 握手。
-- Java 单向 TLS 当前校验证书链但不做主机名校验。Go、Python、Node.js 默认执行主机名校验，可用各自客户端参数覆盖证书名称；仅本地调试时才应关闭校验。
+- Java native Consumer 默认同时校验证书链与主机名。显式设置 `insecure-skip-verify=true` 才会关闭证书链和主机名校验，仅本地调试时使用。Go、Python、Node.js 默认执行主机名校验，可用各自客户端参数覆盖证书名称。
 - Provider 开了 TLS 却没配 cert-chain/private-key 会直接启动失败，不会静默退回明文。gRPC、grpc-standard 与 Thrift 在绑定端口前做同样的校验。
 - Spring 上下文启动时会把 native 工厂登记到 `ExtensionLoader`，同一进程内的多个 Spring 上下文共享最后一次登记的结果。
 
@@ -770,7 +771,7 @@ mvn -o test                      # 全量测试
 11. **协议头常量已修正**（批次5扩展）：~~`ProtocolConstants.HEADER_LENGTH` 声明 32 与实际 34 字节头不符~~ 已修正为 34，并清理 decode 中未用的 totalNeeded 死代码。golden 测试三端（Java/Go/Python）双向断言。
 12. **跨语言 unary + server-streaming + bidi/client-streaming 已通**（批次5扩展）：Go/Python/Node SDK 支持 unary，Go 与 Node 支持 server-streaming + bidi + client-streaming，Python 客户端提供 unary 与 bidi/client-streaming。golden hex 四端（Java/Go/Python/Node）逐字符一致。Go/Python 治理（限流/熔断/重试）对齐，Go/Python Registry SPI（StaticRegistry + Nacos 适配）对齐 Java；Provider 启动成功后注册，停机在摘流后、排空前注销。控制面信封 protobuf 化使 payload 字节等价，attachments 顺序跨语言不保证（kv 集合，语义无关）。
 13. **Go/Python conformance 二进制需手动构建**：Java conformance 测试依赖 `/tmp/racerpc-conformance`（`cd racerpc-go && go build -o /tmp/racerpc-conformance ./cmd/conformance`）与 Python venv（`cd racerpc-python && python3 -m venv .venv && .venv/bin/pip install protobuf`）。CI 应集成此构建步骤。
-14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。剩余缺口是其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置，以及 Java Consumer 尚未做主机名校验。
+14. **TLS 覆盖全部 Java 监听入口**：native、gRPC、grpc-standard 与 Thrift 共用 `rpc.transport.tls.*`，Go、Python、Node.js 的 native 客户端也支持 TLS 与双向认证。Java native Consumer 默认启用主机名校验。其他语言的 gRPC、Thrift 客户端需要各自维护 TLS 配置。
 
 ---
 

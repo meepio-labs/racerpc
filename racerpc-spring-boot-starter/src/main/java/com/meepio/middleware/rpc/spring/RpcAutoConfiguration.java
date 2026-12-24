@@ -124,6 +124,7 @@ public class RpcAutoConfiguration {
                 .certChain(tls.getCertChain())
                 .privateKey(tls.getPrivateKey())
                 .trustCert(tls.getTrustCert())
+                .serverName(tls.getServerName())
                 .requireClientAuth(tls.isRequireClientAuth())
                 .insecureSkipVerify(tls.isInsecureSkipVerify())
                 .build();

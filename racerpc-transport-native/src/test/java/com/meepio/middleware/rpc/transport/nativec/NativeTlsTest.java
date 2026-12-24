@@ -132,6 +132,35 @@ public class NativeTlsTest {
     }
 
     @Test
+    public void tlsClientRejectsACertificateForAnotherHost() throws Exception {
+        AtomicInteger handled = new AtomicInteger();
+        TransportServer server = new NativeTransportFactory(0, 5000, serverTls()).createServer(0);
+        server.bind(0, frame -> handled.incrementAndGet());
+        Transport client = null;
+        try {
+            client = new NativeTransportFactory(0, 5000, NativeTlsConfig.builder()
+                    .trustCert(CA_CERT)
+                    .serverName("provider.internal")
+                    .build()).createClient(endpoint(server.boundPort()));
+            CountDownLatch replied = new CountDownLatch(1);
+            client.onFrame(frame -> replied.countDown());
+
+            try {
+                client.send(request(17L, "wrong-host"));
+            } catch (RuntimeException rejected) {
+                // TLS may close before the transport reports the asynchronous write failure.
+            }
+
+            assertFalse("client accepted a certificate for another host",
+                    replied.await(2, TimeUnit.SECONDS));
+            assertEquals(0, handled.get());
+        } finally {
+            closeQuietly(client);
+            server.shutdownGracefully();
+        }
+    }
+
+    @Test
     public void serverTlsWithoutCertificateFailsFast() {
         try {
             new NativeTransportFactory(0, 5000,
