@@ -2,12 +2,56 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
+	"sync/atomic"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
+
+// ErrStreamCancelled 表示客户端已用 STREAM_RST 取消本次流。sender 后续 Send/Close/Error
+// 都返回该错误且不再写连接，业务可据此尽快退出。
+var ErrStreamCancelled = errors.New("stream cancelled by client")
+
+// streamSession 一条 server-streaming 调用的取消句柄。cancel 触发 ctx.Done，
+// cancelled 让 sender 在写帧前快速短路（handler 不检查 ctx 时也能停止推送）。
+type streamSession struct {
+	cancel    context.CancelFunc
+	cancelled atomic.Bool
+}
+
+func (cs *connState) registerStream(streamID int32, session *streamSession) {
+	cs.streamMu.Lock()
+	if cs.streams == nil {
+		cs.streams = map[int32]*streamSession{}
+	}
+	cs.streams[streamID] = session
+	cs.streamMu.Unlock()
+}
+
+func (cs *connState) unregisterStream(streamID int32, session *streamSession) {
+	cs.streamMu.Lock()
+	if cs.streams[streamID] == session {
+		delete(cs.streams, streamID)
+	}
+	cs.streamMu.Unlock()
+}
+
+// cancelStream 在读循环收到客户端 STREAM_RST 时调用，返回是否命中本连接上正在执行的流。
+func (cs *connState) cancelStream(streamID int32) bool {
+	cs.streamMu.Lock()
+	session := cs.streams[streamID]
+	delete(cs.streams, streamID)
+	cs.streamMu.Unlock()
+	if session == nil {
+		return false
+	}
+	session.cancelled.Store(true)
+	session.cancel()
+	return true
+}
 
 // StreamHandler 服务端流处理接口，与 Java StreamService 语义一致。
 // 业务实现 Handle，通过 sender 推送多条结果，最后 sender.Close() 结束流。
@@ -27,6 +71,7 @@ type StreamHandlerWithContext interface {
 type StreamSender struct {
 	conn             net.Conn
 	cs               *connState
+	session          *streamSession
 	streamID         int32
 	requestID        int64
 	consistency      frame.ConsistencyLevel
@@ -35,7 +80,15 @@ type StreamSender struct {
 	compressMinBytes int
 }
 
+// Cancelled 报告客户端是否已取消本次流。
+func (s *StreamSender) Cancelled() bool {
+	return s.session != nil && s.session.cancelled.Load()
+}
+
 func (s *StreamSender) Send(msg proto.Message) error {
+	if s.Cancelled() {
+		return ErrStreamCancelled
+	}
 	s.sequence++
 	var body []byte
 	if msg != nil {
@@ -58,6 +111,9 @@ func (s *StreamSender) Send(msg proto.Message) error {
 }
 
 func (s *StreamSender) Close() error {
+	if s.Cancelled() {
+		return ErrStreamCancelled
+	}
 	f := &frame.Frame{
 		FrameType:        frame.FrameStreamClose,
 		SerializeType:    frame.SerializeProtobuf,
@@ -69,6 +125,9 @@ func (s *StreamSender) Close() error {
 }
 
 func (s *StreamSender) Error(err error) error {
+	if s.Cancelled() {
+		return ErrStreamCancelled
+	}
 	f := &frame.Frame{
 		FrameType:        frame.FrameStreamRst,
 		SerializeType:    frame.SerializeProtobuf,
@@ -182,16 +241,28 @@ func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 func (s *Server) runServerStream(conn net.Conn, cs *connState, f *frame.Frame,
 	parsed *wire.ParsedRequest, h StreamHandler, principal string, releaseStream func()) {
 	sender := s.newStreamSender(conn, cs, f)
+	ctx, cancel := context.WithCancel(
+		s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal))
+	session := &streamSession{cancel: cancel}
+	sender.session = session
+	// 先注册再起 goroutine：紧随 STREAM_OPEN 到达的 STREAM_RST 一定能命中。
+	if cs != nil {
+		cs.registerStream(f.StreamID, session)
+	}
 	go func() {
 		defer releaseStream()
+		defer cancel()
+		if cs != nil {
+			defer cs.unregisterStream(f.StreamID, session)
+		}
 		var err error
 		if sh, ok := h.(StreamHandlerWithContext); ok {
-			err = sh.HandleWithContext(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal),
-				parsed.ParamTypes, parsed.ParamBytes, sender)
+			err = sh.HandleWithContext(ctx, parsed.ParamTypes, parsed.ParamBytes, sender)
 		} else {
 			err = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
 		}
-		if err != nil {
+		// 客户端已取消的流不再回 RST，避免向已放弃的调用方报错。
+		if err != nil && !sender.Cancelled() {
 			_ = sender.Error(err)
 		}
 	}()

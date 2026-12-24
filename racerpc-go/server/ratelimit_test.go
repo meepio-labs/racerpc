@@ -143,12 +143,14 @@ func TestRateLimitAdmissionCoversUnaryAndStream(t *testing.T) {
 	}
 
 	secondStream := newMetricsStreamConsumer()
-	if err := c.InvokeStream(rateLimitConsistencyService, "events",
+	// 被限流的流在 STREAM_OPEN 阶段就被拒：InvokeStream 直接返回 LIMIT，
+	// 同一错误也会通过 handler.OnError 交付，两条路径取其一即可。
+	err = c.InvokeStream(rateLimitConsistencyService, "events",
 		[]proto.Message{&pb.EchoReq{Message: "second"}},
-		func() proto.Message { return &pb.EchoResp{} }, secondStream, 2000); err != nil {
-		t.Fatalf("second stream open: %v", err)
+		func() proto.Message { return &pb.EchoResp{} }, secondStream, 2000)
+	if err == nil {
+		err = <-secondStream.done
 	}
-	err = <-secondStream.done
 	if err == nil || !strings.Contains(err.Error(), "LIMIT") {
 		t.Fatalf("second stream should be limited, got %v", err)
 	}

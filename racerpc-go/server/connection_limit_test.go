@@ -76,23 +76,15 @@ func TestServerAdmitsConnectionAfterSlotIsReleased(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial first: %v", err)
 	}
+	// Dial 返回只代表客户端 TCP 建连完成，服务端 acceptLoop 可能还没登记这条连接。
+	// 不等登记就关闭，会让下面"等待槽位释放"的循环在登记发生前就看到 0，
+	// 随后第二条连接与迟到的第一条登记相撞而被 max-connections 拒绝。
+	awaitConnCount(t, srv, 1)
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		srv.mu.RLock()
-		active := len(srv.conns)
-		srv.mu.RUnlock()
-		if active == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("connection slot was not released, active=%d", active)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitConnCount(t, srv, 0)
 
 	second, err := client.Dial(srv.Addr())
 	if err != nil {
@@ -103,5 +95,23 @@ func TestServerAdmitsConnectionAfterSlotIsReleased(t *testing.T) {
 	if err := second.Call(inflightServiceKey, "echo",
 		[]proto.Message{&pb.EchoReq{Message: "second"}}, &resp); err != nil {
 		t.Fatalf("second call: %v", err)
+	}
+}
+
+// awaitConnCount 等到服务端登记的连接数达到 want，超时即失败。
+func awaitConnCount(t *testing.T, srv *Server, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		srv.mu.RLock()
+		active := len(srv.conns)
+		srv.mu.RUnlock()
+		if active == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connection count did not reach %d, active=%d", want, active)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

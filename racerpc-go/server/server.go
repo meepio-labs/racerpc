@@ -103,6 +103,10 @@ type Server struct {
 // connState 每连接状态：writeMu 串行化所有 conn.Write（异步 handler 并发回写不交错帧字节）。
 type connState struct {
 	writeMu sync.Mutex
+	// streamMu 保护 streams：记录本连接上正在执行的 server-streaming，
+	// 供客户端 STREAM_RST 取消时定位会话。bidi 会话另有 bidiStreams 管理。
+	streamMu sync.Mutex
+	streams  map[int32]*streamSession
 }
 
 // New 在 addr 上创建服务端（未监听，调 Start 开始）。
@@ -660,6 +664,13 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 					continue
 				case f.FrameType == frame.FrameStreamOpen:
 					s.dispatchStream(conn, cs, f)
+				case f.FrameType == frame.FrameStreamRst:
+					// 客户端取消/超时：取消会话 ctx 并让 sender 后续推送静默丢弃。
+					// 业务 handler 返回后照常归还 inflight 与配额，不在这里释放，避免重复归还。
+					if cs.cancelStream(f.StreamID) {
+						s.log().Info("rpc server stream cancelled by client", "streamId", f.StreamID,
+							"reason", f.Attachments["error"])
+					}
 				case f.FrameType == frame.FrameStreamData:
 					s.deliverBidiData(conn, f)
 				case f.FrameType == frame.FrameStreamClose:

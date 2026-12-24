@@ -594,6 +594,16 @@ err := client.CallWithGovernance(
 
 只有 `Idempotent=true` 时 `Retries` 才生效。`RetryOn` 和 `RecordOn` 省略或传空切片时都使用 `NETWORK`、`TIMEOUT`。重试共用同一个 deadline，重试间隔也会按剩余预算截断。熔断器对每次逻辑调用只准入一次，结束时只记录一个最终结果。`RecordOn: []string{errcode.LIMIT}` 可以把 Provider 限流计入错误率。
 
++### Go 流式调用的错误与取消语义
+
+`InvokeStream` / `InvokeStreamCtx` 现在把流的终止结果交还给调用方。Provider 用 `StreamSender.Error` 结束流时，返回值和 `OnError` 拿到同一个错误；收到 `STREAM_RST` 或 `STREAM_DATA` 反序列化失败时同样结束流并返回对应错误，不再当作正常结束处理。
+
+调用方超时后先从本地 `c.streams` 摘除该流，再向 Provider 写一帧 `STREAM_RST`，附件 `error=client cancelled: stream timeout`，本端返回 `stream timeout after <N>ms`。先摘除本地注册可以避免 Provider 的回执与本地清理互相覆盖。
+
+Provider 侧收到 `STREAM_RST` 后取消该流 handler 的 `ctx`，`StreamSender.Cancelled()` 变为 `true`，之后的 `Send`、`Close`、`Error` 都返回 `server.ErrStreamCancelled` 且不再写连接，Provider 也不会再回一帧 RST。handler 应监听 `ctx.Done()` 或轮询 `Cancelled()` 尽快退出。
+
+流从 `STREAM_OPEN` 起占用一个全局 inflight 名额以及服务级、方法级配额，直到 handler 返回才归还。客户端取消不会提前释放配额，否则慢 handler 可以用取消绕开并发上限。
+
 ### Node.js Consumer 超时、重试、熔断与降级
 
 Node.js 的 `Client` 用 `callTimeoutMs` 设置单次 unary 调用的等待上限，默认 10000 毫秒。单次调用也可以用 `client.call(serviceKey, method, args, OutType, { timeoutMs })` 覆盖该上限。需要限制重试时间预算或增加熔断时，用 `callWithGovernance` 包装底层调用。`CallOptions.timeoutMs` 默认 3000 毫秒，是整次逻辑调用的截止时间。`retries` 默认 0，`retryIntervalMs` 默认 0，`idempotent` 默认 false。重试等待和每次尝试共用同一份预算。
