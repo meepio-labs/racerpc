@@ -164,13 +164,14 @@ DEFAULT_HEARTBEAT_TIMEOUT = 5.0
 
 
 class Client:
-    def __init__(self, addr, auto_reconnect=False, reconnect_initial=0.1,
+    def __init__(self, addr, auto_reconnect=True, reconnect_initial=0.1,
                  reconnect_max=30.0, dial_timeout=3.0, logger=None,
                  heartbeat_interval=DEFAULT_HEARTBEAT_INTERVAL,
                  heartbeat_timeout=DEFAULT_HEARTBEAT_TIMEOUT, tls_config=None,
                  metadata=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
-        """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连。
+        """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连，默认开启。
+        显式传 False 可关闭。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
         metadata: 随每次调用发送的 attachments（authToken/caller/traceId 等），
         路由键 serviceKey/methodName 由框架写入，不允许覆盖。

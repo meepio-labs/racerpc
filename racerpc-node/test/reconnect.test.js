@@ -14,7 +14,7 @@ const root = protobuf.loadSync(path.join(__dirname, '..', 'demo', 'echo.proto'))
 const EchoReq = root.lookupType('demo.EchoReq');
 const EchoResp = root.lookupType('demo.EchoResp');
 
-test('auto reconnect recovers after server disconnectAll', async () => {
+test('auto reconnect is enabled by default after server disconnectAll', async () => {
   const srv = new Server();
   srv.register(SERVICE_KEY, 'echo', async (paramTypes, paramBytes) => {
     const req = EchoReq.decode(paramBytes[0]);
@@ -24,7 +24,6 @@ test('auto reconnect recovers after server disconnectAll', async () => {
   try {
     const addr = srv.actualAddr();
     const c = new Client([addr.host, addr.port], {
-      autoReconnect: true,
       reconnectInitialMs: 20,
       reconnectMaxMs: 200,
     });
@@ -55,6 +54,43 @@ test('auto reconnect recovers after server disconnectAll', async () => {
     assert.fail('reconnect did not recover within 3s, lastErr=' + lastErr);
   } finally {
     srv.stop();
+  }
+});
+
+test('auto reconnect can be disabled explicitly', async () => {
+  const srv = new Server();
+  srv.register(SERVICE_KEY, 'echo', async () => EchoResp.create({ from: 'node-reconnect' }));
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port], {
+      autoReconnect: false,
+      callTimeoutMs: 300,
+      reconnectInitialMs: 20,
+      reconnectMaxMs: 100,
+    });
+    try {
+      await c.call(SERVICE_KEY, 'echo', [EchoReq.create()], EchoResp);
+      srv.disconnectAll();
+      const deadline = Date.now() + 1000;
+      let lastErr = null;
+      while (Date.now() < deadline) {
+        try {
+          await c.call(SERVICE_KEY, 'echo', [EchoReq.create()], EchoResp);
+        } catch (e) {
+          lastErr = e;
+          assert.strictEqual(c.isReconnecting(), false);
+          assert.strictEqual(e.code, 'NETWORK');
+          return;
+        }
+        await new Promise((res) => setTimeout(res, 20));
+      }
+      assert.fail('connection loss was not observed after reconnect was disabled: ' + lastErr);
+    } finally {
+      c.close();
+    }
+  } finally {
+    await srv.stop();
   }
 });
 

@@ -68,6 +68,8 @@ bash racerpc-example/echo.sh client     # 终端二，预期 OK hello|java-serve
 | [Node.js](racerpc-node) | 在仓库根目录执行 `npm install ./racerpc-node`，通过 `require('racerpc-node')` 获取 `Client`、`Server`、`ClusterClient`、`StaticRegistry`、`NacosRegistry`、`callWithGovernance`、`TokenBucketRateLimiter` | 支持地址直连、unary 和流式调用、断线重连，以及 Static/Nacos 注册中心。Nacos 适配直接使用 OpenAPI，无额外运行时依赖；Provider 启动成功后注册，停机先摘流和注销再排空。Provider 默认限制 1024 个在途请求，handler 默认 10 秒超时，可分别通过 `Server.setMaxInflight` 与 `Server.setHandlerTimeout` 调整；`callTimeoutMs` 控制单次调用的等待上限。`callWithGovernance` 提供超时、重试和滑动窗口熔断，令牌桶可接到 `Server.setRateLimiter`。 |
 | [Python](racerpc-python) | 在虚拟环境中执行 `python -m pip install ./racerpc-python`，客户端入口为 `from racerpc.client import Client` | 提供基于 socket 的客户端、服务端、流式调用和集群客户端，包含 Static 和 Nacos 注册适配；Provider 启动成功后注册，停机摘流后注销。 |
 
+Go、Python 和 Node.js 的直连客户端默认在异常断链后按指数退避自动重连，初始退避 100ms，最长 30s。主动 `Close` 不会触发重连。需要关闭时，Go 设置 `client.Config{DisableAutoReconnect: true}`，Python 传 `auto_reconnect=False`，Node.js 传 `autoReconnect: false`。
+
 Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
 
 ## 服务发现与配置
