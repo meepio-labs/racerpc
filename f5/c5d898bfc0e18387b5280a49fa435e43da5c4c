@@ -1,0 +1,24 @@
+README.md
+  h_3407f4a8b1f0e2 68
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 522-537,1203-1207
+docs/structured-logging-design.md
+  h_3407f4a8b1f0e2 78-79,97,102,112,120,122
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 131,148
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 35-39,71,73,173-184,448-455,459-462,487-535,544-556,560
+racerpc-node/test/backpressure.test.js
+  h_3407f4a8b1f0e2 10-13,20-42,124-228
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f5c5d898bfc0e18387b5280a49fa435e43da5c4c",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
