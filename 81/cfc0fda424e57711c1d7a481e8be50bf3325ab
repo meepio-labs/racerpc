@@ -1,0 +1,44 @@
+README.md
+  h_3407f4a8b1f0e2 146
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 452-472
+docs/链路追踪.md
+  h_3407f4a8b1f0e2 1-103
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 18,68-71,153,242,261-267,288-318,424,433-440,462-464,467
+racerpc-go/client/tracing_test.go
+  h_3407f4a8b1f0e2 1-198
+racerpc-go/racetrace/tracing.go
+  h_3407f4a8b1f0e2 1-54
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 7,20,22,28-34,114-116,197-222,965,974-988,994-998,1034-1045,1089,1141-1149,1152-1153,1163,1185-1186
+racerpc-go/server/tracing_test.go
+  h_3407f4a8b1f0e2 1-118
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 17-18,78-79,225-261,272,287-290,333,341
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 20,117-118,380-404,642-645,701-706,742,765-766,776-779,786,794-797,803-806,810,833-837
+racerpc-node/test/tracing.test.js
+  h_3407f4a8b1f0e2 1-136
+racerpc-node/tracing.js
+  h_3407f4a8b1f0e2 1-32
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 9,203-204,215-216,238,346-372,456-461,463,508-511,513-517
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 7,409-410,432,557-581,1125-1127,1148-1154,1200,1209,1214,1227-1229,1249-1250
+racerpc-python/racerpc/tracing.py
+  h_3407f4a8b1f0e2 1-46
+racerpc-python/tests/test_tracing.py
+  h_3407f4a8b1f0e2 1-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "81cfc0fda424e57711c1d7a481e8be50bf3325ab",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
