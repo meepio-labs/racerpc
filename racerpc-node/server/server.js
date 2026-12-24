@@ -16,6 +16,7 @@ const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultRegisterOptions } = require('../registry/registry.js');
 const callCtx = require('../context/context.js');
+const { defaultLogger } = require('../logging/logging.js');
 
 function _peerAddr(sock) {
   try { return sock.remoteAddress + ':' + sock.remotePort; }
@@ -66,8 +67,8 @@ class Server {
     this._accessPolicy = null;
     this._ln = null;
     this._actualAddr = null;
-    // 结构化日志（批次 6⑩）：默认 no-op 静默，setLogger(fn) 注入 fn(level, msg, fields)。
-    this._log = () => {};
+    // 默认 WARN 级别写 stderr，setLogger(fn) 可注入 fn(level, msg, fields)。
+    this._log = defaultLogger;
     // 背压与优雅停机
     this._maxInflight = DEFAULT_MAX_INFLIGHT; // <=0 表示不限
     this._inflight = 0;
@@ -216,8 +217,8 @@ class Server {
     this._published = false;
   }
 
-  // 注入结构化 logger：fn(level, msg, fields)。默认 no-op（对齐 Go io.Discard）。
-  setLogger(fn) { this._log = fn; }
+  // 注入结构化 logger：fn(level, msg, fields)。None 恢复默认 stderr logger。
+  setLogger(fn) { this._log = typeof fn === 'function' ? fn : defaultLogger; }
 
   inflight() { return this._inflight; }
 

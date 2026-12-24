@@ -7,16 +7,7 @@ import threading
 import struct
 
 from racerpc import frame, wire, metrics
-
-
-class _NullLogger:
-    """默认静默 logger（对齐 Go io.Discard）。注入的 logger 需实现 log(level, msg, **fields)。"""
-
-    def log(self, level, msg, **fields):
-        pass
-
-
-_NULL = _NullLogger()
+from racerpc.logging import default_logger
 
 
 class RpcError(Exception):
@@ -171,7 +162,7 @@ class Client:
                  metadata=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连，默认开启。
-        显式传 False 可关闭。
+        显式传 False 可关闭。logger=None 使用写入 stderr 的默认结构化 logger。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
         metadata: 随每次调用发送的 attachments（authToken/caller/traceId 等），
         路由键 serviceKey/methodName 由框架写入，不允许覆盖。
@@ -188,7 +179,7 @@ class Client:
         self._compress_type = compress_type
         self._compress_min_bytes = compress_min_bytes
         self.addr = addr
-        self._logger = logger if logger is not None else _NULL
+        self._logger = logger if logger is not None else default_logger()
         self._metadata = dict(metadata or {})
         self._tls_config = tls_config
         self._tls_context = None

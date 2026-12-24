@@ -14,6 +14,7 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
   ShortReadError, MagicMismatchError } = require('../frame/frame.js');
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
+const { defaultLogger } = require('../logging/logging.js');
 
 /**
  * 把单次调用的 opts 归一成 attachments 片段。
@@ -48,8 +49,8 @@ class Client {
     opts = opts || {};
     this.addr = addr; // [host, port] or {host, port}
     const connOpts = Array.isArray(addr) ? { host: addr[0], port: addr[1] } : addr;
-    // 结构化日志（批次 6⑩）：默认 no-op，opts.logger 注入 fn(level, msg, fields)。
-    this._log = opts.logger || (() => {});
+    // 默认 WARN 级别写 stderr，opts.logger 可注入 fn(level, msg, fields)。
+    this._log = typeof opts.logger === 'function' ? opts.logger : defaultLogger;
     // 直连客户端默认自动重连，只有显式传 false 才关闭。
     this._autoReconnect = opts.autoReconnect !== false;
     this._reconnectInitialMs = opts.reconnectInitialMs || 100;

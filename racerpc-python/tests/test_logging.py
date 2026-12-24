@@ -1,15 +1,13 @@
-"""结构化日志测试，对齐 Go 6⑤ slog 关键链路日志点（批次 6⑩）。
-
-设计稿 docs/structured-logging-design.md：Python 用标准库 logging，
-默认静默（NullHandler），set_logger 注入捕获 logger 后断言关键链路日志点。
-对齐 Go server 9 点 + client 2 点。
-"""
-import logging
+"""结构化日志测试：注入 logger 与生产默认 logger。"""
+import contextlib
+import io
+import json
 import os
 import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -17,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from echo_pb2 import EchoReq, EchoResp
 from racerpc import client as cli_mod
 from racerpc import server as srv_mod
-from racerpc.client import RpcError
+from racerpc.logging import StructuredLogger
 
 SERVICE_KEY = "default/demo.EchoService:1.0.0"
 
@@ -252,49 +250,36 @@ class ClientLoggingTest(unittest.TestCase):
             srv.shutdown(timeout=2.0)
 
 
-class DefaultLoggerSilentTest(unittest.TestCase):
-    def test_default_logger_silent(self):
-        """不注入 logger，默认 NullHandler，跑完整流程不应有任何日志输出。
+class DefaultLoggerTest(unittest.TestCase):
+    def test_default_threshold_filters_info_and_emits_warning(self):
+        output = io.StringIO()
+        logger = StructuredLogger(level="warn", stream=output)
+        logger.log("info", "rpc connected", addr="127.0.0.1:18888")
+        logger.log("warn", "rpc dial failed", addr="127.0.0.1:1", err="refused")
 
-        通过捕获 logging 捕获 handler 验证 rpc logger 无 propagate 输出。"""
-        records = []
+        lines = [line for line in output.getvalue().splitlines() if line]
+        self.assertEqual(len(lines), 1, output.getvalue())
+        record = json.loads(lines[0])
+        self.assertEqual(record["level"], "warn")
+        self.assertEqual(record["msg"], "rpc dial failed")
+        self.assertEqual(record["err"], "refused")
 
-        class _PropCapture(logging.Handler):
-            def emit(self, record):
-                records.append(record.getMessage())
+    def test_off_disables_default_logger(self):
+        output = io.StringIO()
+        StructuredLogger(level="off", stream=output).log("error", "hidden")
+        self.assertEqual("", output.getvalue())
 
-        root = logging.getLogger("rpc")
-        backup_level = root.level
-        backup_propagate = root.propagate
-        root.addHandler(_PropCapture())
-        root.setLevel(logging.DEBUG)
-        root.propagate = True
-        try:
-            srv = srv_mod.Server(("127.0.0.1", 0))
-            srv.set_max_inflight(16)
-
-            class _H(srv_mod.Handler):
-                def handle(self, pt, pb):
-                    return EchoResp(message="ok")
-
-            srv.register(SERVICE_KEY, "echo", _H())
-            srv.start()
-            try:
-                host, port = srv.actual_addr()
-                c = cli_mod.Client((host, port))
+    def test_client_uses_visible_default_logger(self):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"RACERPC_LOG_LEVEL": "warn"}, clear=False):
+            with contextlib.redirect_stderr(output):
                 try:
-                    _safe_call(c, SERVICE_KEY, "echo")
-                finally:
-                    c.close()
-            finally:
-                srv.shutdown(timeout=2.0)
-            # 默认 NullHandler 不应产生任何记录
-            self.assertEqual(records, [],
-                             "default logger not silent: %r" % records)
-        finally:
-            root.removeHandler(_PropCapture())
-            root.setLevel(backup_level)
-            root.propagate = backup_propagate
+                    cli_mod.Client(("127.0.0.1", 1), dial_timeout=0.2)
+                except Exception:
+                    pass
+        records = [json.loads(line) for line in output.getvalue().splitlines() if line]
+        self.assertTrue(any(record.get("msg") == "rpc dial failed" for record in records),
+                        output.getvalue())
 
 
 if __name__ == "__main__":

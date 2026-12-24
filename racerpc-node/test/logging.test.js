@@ -1,8 +1,6 @@
 'use strict';
 
-// 结构化日志测试，对齐 Go 6⑤ slog 关键链路日志点（批次 6⑩）。
-// 设计稿 docs/structured-logging-design.md：Node 默认 no-op logger，
-// setLogger(fn) 注入 fn(level, msg, fields)，库内统一 this._log(...) 调用。
+// 结构化日志测试：注入 logger 与生产默认 logger。
 
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -11,6 +9,7 @@ const protobuf = require('protobufjs');
 
 const { Server } = require('../server/server.js');
 const { Client } = require('../client/client.js');
+const { createLogger, defaultLogger } = require('../logging/logging.js');
 
 const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
 
@@ -198,32 +197,28 @@ test('client connected log', async () => {
   }
 });
 
-test('default logger silent', async () => {
-  // 不注入 logger，默认 no-op。捕获 console.error/warn/log 验证库未输出。
-  const originals = {
-    error: console.error, warn: console.warn, log: console.log,
-  };
-  const seen = [];
-  console.error = (...a) => seen.push(['error', a.join(' ')]);
-  console.warn = (...a) => seen.push(['warn', a.join(' ')]);
-  console.log = (...a) => seen.push(['log', a.join(' ')]);
-  try {
-    const srv = new Server();
-    srv.setMaxInflight(16);
-    srv.register(SERVICE_KEY, 'echo', async () => EchoResp.create({ message: 'ok' }));
-    await srv.start({ host: '127.0.0.1', port: 0 });
-    const addr = srv.actualAddr();
-    const c = new Client([addr.host, addr.port]);
-    try {
-      try { await c.call(SERVICE_KEY, 'echo', [EchoReq.create()], EchoResp); } catch (_) {}
-    } finally {
-      c.close();
-    }
-    await srv.stop();
-    assert.deepEqual(seen, [], 'default logger not silent: ' + JSON.stringify(seen));
-  } finally {
-    console.error = originals.error;
-    console.warn = originals.warn;
-    console.log = originals.log;
-  }
+test('default logger filters info and emits warning records', () => {
+  const records = [];
+  const log = createLogger({
+    level: 'warn',
+    stream: { write: (line) => records.push(JSON.parse(line)) },
+  });
+  log('info', 'rpc connected', { addr: ['127.0.0.1', 18888] });
+  log('warn', 'rpc dial failed', { addr: ['127.0.0.1', 1], err: 'refused' });
+
+  assert.strictEqual(records.length, 1, JSON.stringify(records));
+  assert.strictEqual(records[0].level, 'warn');
+  assert.strictEqual(records[0].msg, 'rpc dial failed');
+  assert.strictEqual(records[0].err, 'refused');
+  assert.strictEqual(typeof defaultLogger, 'function');
+});
+
+test('default logger can be disabled', () => {
+  const records = [];
+  const log = createLogger({
+    level: 'off',
+    stream: { write: (line) => records.push(line) },
+  });
+  log('error', 'hidden');
+  assert.deepEqual(records, []);
 });

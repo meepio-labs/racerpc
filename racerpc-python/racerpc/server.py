@@ -5,18 +5,9 @@ import time
 
 from racerpc import context as call_context
 from racerpc import frame, wire, metrics
+from racerpc.logging import default_logger
 from racerpc.registry import default_register_options
 from google.protobuf import message as _pb_message
-
-
-class _NullLogger:
-    """默认静默 logger（对齐 Go io.Discard）。注入的 logger 需实现 log(level, msg, **fields)。"""
-
-    def log(self, level, msg, **fields):
-        pass
-
-
-_NULL = _NullLogger()
 
 
 def _peer_ok(conn):
@@ -217,7 +208,7 @@ class Server:
     DEFAULT_HANDLER_TIMEOUT = 10.0
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
-                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES):
+                 compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None):
         self.addr = addr
         self._tls_config = tls_config
         self._tls_context = None
@@ -237,8 +228,8 @@ class Server:
         # 调用方认证与授权（默认关闭）
         self._authenticator = None
         self._access_policy = None
-        # 结构化日志（批次 6⑩）：默认 NullHandler 静默，set_logger 注入。
-        self._logger = None  # 延迟初始化，set_logger 优先
+        # 默认 WARN 级别写 stderr，set_logger 可替换。
+        self._logger = logger if logger is not None else default_logger()
         # 背压与优雅停机
         self._max_inflight = self.DEFAULT_MAX_INFLIGHT
         self._inflight = 0
@@ -350,13 +341,12 @@ class Server:
         return principal, "", ""
 
     def set_logger(self, logger):
-        """注入结构化 logger，需实现 log(level, msg, **fields)。默认静默（对齐 Go io.Discard）。"""
-        self._logger = logger
+        """注入结构化 logger，需实现 log(level, msg, **fields)。None 恢复默认 logger。"""
+        self._logger = logger if logger is not None else default_logger()
 
     def _log(self, level, msg, **fields):
-        lg = self._logger if self._logger is not None else _NULL
         try:
-            lg.log(level, msg, **fields)
+            self._logger.log(level, msg, **fields)
         except Exception:
             # 日志不应影响主流程
             pass
