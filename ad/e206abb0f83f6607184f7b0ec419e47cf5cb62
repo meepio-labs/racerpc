@@ -1,0 +1,32 @@
+README.md
+  h_3407f4a8b1f0e2 43
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 638,677-693
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 161
+racerpc-go/client/bidi_backpressure_test.go
+  h_3407f4a8b1f0e2 1-122
+racerpc-go/client/bidistream.go
+  h_3407f4a8b1f0e2 19-23,47-52,59-60,103-107
+racerpc-go/client/client.go
+  h_3407f4a8b1f0e2 73-76,109-111,144,196-199,225
+racerpc-go/client/stream.go
+  h_3407f4a8b1f0e2 8,118-120,126-128,135-143,172-179,217-235
+racerpc-go/server/bidi_backpressure_test.go
+  h_3407f4a8b1f0e2 1-134
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 5,40-46,60-62,68-84,96-98,103,115-121,126-127,165-176,190-201
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 60-62,73-77,137,222-233,707
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ade206abb0f83f6607184f7b0ec419e47cf5cb62",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
