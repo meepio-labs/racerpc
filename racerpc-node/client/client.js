@@ -228,7 +228,17 @@ class Client {
         }
         return;
       }
-      this._sock.write(this._encode(frame));
+      try {
+        this._sock.write(this._encode(frame));
+      } catch (e) {
+        // 编码失败（正文或附件超限等）要立刻归还待响应名额并清掉定时器，
+        // 否则单连接上限会被一次失败调用占用到超时。
+        this._pending.delete(reqId);
+        if (entry.timer) clearTimeout(entry.timer);
+        result = 'error';
+        metrics.clientRequestDone(serviceKey, methodName, result, start);
+        reject(e);
+      }
     }).then((respFrame) => {
       const parsed = wire.parseResponse(respFrame.body);
       if (parsed.hasError) {
@@ -283,7 +293,13 @@ class Client {
       this._streams.delete(streamId);
       return Promise.reject(new Error('connection unavailable: reconnecting'));
     }
-    this._sock.write(this._encode(openFrame));
+    try {
+      this._sock.write(this._encode(openFrame));
+    } catch (e) {
+      // 编码失败时摘掉流注册，避免流名额泄漏。
+      this._streams.delete(streamId);
+      return Promise.reject(e);
+    }
     const bs = new BidiStream(this, streamId, reqId, st);
     return Promise.resolve(bs);
   }

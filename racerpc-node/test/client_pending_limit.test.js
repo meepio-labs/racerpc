@@ -7,6 +7,7 @@ const protobuf = require('protobufjs');
 
 const { Server } = require('../server/server.js');
 const { Client, RpcError } = require('../client/client.js');
+const { FrameTooLargeError } = require('../frame/frame.js');
 
 const SERVICE_KEY = 'default/demo.EchoService:1.0.0';
 
@@ -19,6 +20,52 @@ function deferred() {
   const promise = new Promise((r) => { resolve = r; });
   return { promise, resolve };
 }
+
+test('node unary encode failure releases pending slot', async () => {
+  const srv = new Server();
+  srv.register(SERVICE_KEY, 'echo', async () => EchoResp.create({ message: 'echo-ok', from: 'node' }));
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port]);
+    c.setMaxPending(1);
+    await assert.rejects(
+      c.call(SERVICE_KEY, 'echo', [EchoReq.create({ message: 'too-big' })], EchoResp,
+        { metadata: { blob: 'x'.repeat(70000) } }),
+      (err) => err instanceof FrameTooLargeError && err.field === 'attachLength'
+    );
+    assert.strictEqual(c._pending.size, 0, 'encode failure leaked pending slot');
+
+    const resp = await c.call(SERVICE_KEY, 'echo', [EchoReq.create({ message: 'after' })], EchoResp);
+    assert.strictEqual(resp.message, 'echo-ok');
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
+
+test('node stream encode failure releases stream registry', async () => {
+  const srv = new Server();
+  srv.register(SERVICE_KEY, 'echo', async () => EchoResp.create({ message: 'echo-ok', from: 'node' }));
+  await srv.start({ host: '127.0.0.1', port: 0 });
+  try {
+    const addr = srv.actualAddr();
+    const c = new Client([addr.host, addr.port]);
+    c.setMaxPending(1);
+    await assert.rejects(
+      c.invokeBidiStream(SERVICE_KEY, 'echo', [EchoReq.create({ message: 'too-big' })],
+        () => EchoResp.create(), { metadata: { blob: 'x'.repeat(70000) } }),
+      (err) => err instanceof FrameTooLargeError && err.field === 'attachLength'
+    );
+    assert.strictEqual(c._streams.size, 0, 'encode failure leaked stream registration');
+
+    const resp = await c.call(SERVICE_KEY, 'echo', [EchoReq.create({ message: 'after' })], EchoResp);
+    assert.strictEqual(resp.message, 'echo-ok');
+    c.close();
+  } finally {
+    srv.stop();
+  }
+});
 
 // 单连接在途上限：占满一个名额后，第二个 unary 调用立即返回 LIMIT，
 // 名额释放后恢复正常。对应 Java setConnectionLimits(..., pendingPerConnection)。
