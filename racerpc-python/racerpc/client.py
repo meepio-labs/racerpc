@@ -228,9 +228,13 @@ class Client:
         """返回 attachments 快照。"""
         return dict(self._metadata)
 
-    def _attachments(self, service_key, method_name):
-        """合并静态 metadata 与本次调用路由；路由键始终由框架覆盖。"""
+    def _attachments(self, service_key, method_name, extra=None):
+        """合并静态 metadata、本次调用附加 metadata 与路由键。
+
+        优先级从低到高：set_metadata < 调用参数 metadata < 路由键（框架覆盖）。
+        """
         merged = dict(self._metadata)
+        merged.update(extra or {})
         merged["serviceKey"] = service_key
         merged["methodName"] = method_name
         return merged
@@ -270,8 +274,12 @@ class Client:
 
         self._fail_all("connection closed")
 
-    def call(self, service_key, method_name, args, out=None):
-        """args: list of proto.Message；out: proto.Message 用于接收返回值。"""
+    def call(self, service_key, method_name, args, out=None, metadata=None):
+        """args: list of proto.Message；out: proto.Message 用于接收返回值。
+
+        metadata: 本次调用额外的 attachments（traceId/spanId/tenantId 等），
+        覆盖客户端静态 metadata；路由键始终由框架写入。
+        """
         start = time.time()
         result = "success"
         body = wire.build_request(service_key, method_name, args)
@@ -281,7 +289,7 @@ class Client:
             cond = threading.Event()
             self._pending[req_id] = [None, cond]
         f = frame.Frame(frame_type=frame.FRAME_REQUEST, request_id=req_id, body=body,
-                        attachments=self._attachments(service_key, method_name))
+                        attachments=self._attachments(service_key, method_name, metadata))
         with self._lock:
             sock = self._sock_ref
             if sock is None:
@@ -313,10 +321,11 @@ class Client:
             metrics.client_request_done(service_key, method_name, result, start)
 
     def invoke_bidi_stream(self, service_key, method_name, args, new_msg,
-                           timeout_millis=0):
+                           timeout_millis=0, metadata=None):
         """发起 bidi / client-streaming 调用，返回 BidiStream 句柄。
         new_msg: 工厂，返回用于反序列化对端推送的 proto.Message。
-        timeout_millis: 0 表示不限。"""
+        timeout_millis: 0 表示不限。
+        metadata: 本次调用额外的 attachments（traceId/tenantId 等）。"""
         body = wire.build_request(service_key, method_name, args)
         with self._lock:
             req_id = self._next_id
@@ -329,7 +338,7 @@ class Client:
                         serialize_type=frame.SERIALIZE_PROTOBUF,
                         consistency_level=frame.CONSISTENCY_AP,
                         stream_id=stream_id, request_id=req_id, body=body,
-                        attachments=self._attachments(service_key, method_name))
+                        attachments=self._attachments(service_key, method_name, metadata))
         with self._lock:
             sock = self._sock_ref
             if sock is None:

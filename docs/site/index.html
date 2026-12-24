@@ -20,7 +20,7 @@
 <a href="#java">Java</a><a href="#go">Go</a><a href="#node">Node.js</a><a href="#python">Python</a>
 <p class="nav-title">可选适配</p><a href="#multiprotocol">多协议示例</a>
 <p class="nav-title">发现与运维</p>
-<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#auth">调用认证与授权</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
+<a href="#nacos">Nacos 服务发现</a><a href="#limits">超时与并发配额</a><a href="#sentinel">Sentinel 服务端限流</a><a href="#auth">调用认证与授权</a><a href="#context">调用上下文</a><a href="#consumer-governance">消费端熔断与降级</a><a href="#metrics">观察 P99 延迟</a><a href="#errors">常见错误</a>
 </nav><a class="manual" href="../IntegrationGuide.md">完整技术手册 ↗</a></div></aside>
 <main id="content" tabindex="-1">
 <section data-page id="overview">
@@ -331,6 +331,25 @@ public class SecurityConfig {
 <pre data-label="OrderConsumer.java"><code>InvocationContext.current().setAuthToken(&quot;orders-token&quot;);
 Order order = orderService.queryOrder(&quot;SO-1001&quot;);</code></pre>
 <h2>确认拒绝行为</h2><p>不带 token 调用 <code>queryOrder</code> 应立即收到 <code>UNAUTHORIZED</code>，没有权限的方法收到 <code>FORBIDDEN</code>，被拒绝的请求不占用并发和 QPS 配额。认证通过的调用里，业务读取到的 <code>InvocationContext.current().getCaller()</code> 是 Provider 认证出的主体名，调用方自报的 <code>caller</code> 会被覆盖。流式调用认证失败只收到 <code>STREAM_RST</code>，不会收到业务数据。标准 gRPC 客户端分别看到 <code>UNAUTHENTICATED</code> 和 <code>PERMISSION_DENIED</code>，Thrift 客户端收到以错误码开头的应用异常。</p>
+<a class="next" href="#consumer-governance">配置消费端熔断与降级 →</a></section>
+<section data-page id="context"><div class="crumb">发现与运维 / 链路上下文</div><h1>透传调用上下文</h1>
+<p class="lead">把 traceId、租户和灰度标签随请求带到 Provider，四个 SDK 使用同一组附件 key。</p>
+<h2>调用方写入</h2>
+<p>Java 使用 <code>InvocationContext</code>，Go 使用 <code>rpccontext.WithMetadata</code> 配合 <code>CallCtx</code>，Node.js 传 <code>CallContext</code>，Python 给 <code>call</code> 传 <code>metadata</code>。自定义 key 会原样保留。</p>
+<pre data-label="Java · Consumer"><code>InvocationContext.current()
+        .setTraceId(&quot;trace-1001&quot;)
+        .setTenantId(&quot;tenant-a&quot;)
+        .setGrayTag(&quot;canary&quot;);
+orderService.queryOrder(&quot;SO-1001&quot;);</code></pre>
+<h2>Provider 读取</h2>
+<p>Java 在业务方法里调用 <code>InvocationContext.current()</code>。Go 用 <code>RegisterWithContext</code>，Node.js handler 的最后一个参数是 <code>CallContext</code>，Python 实现 <code>handle_with_context</code>。Node.js 和 Python 还能在深层异步代码中用 <code>context.current()</code> 读取。</p>
+<pre data-label="Go · Provider"><code>srv.RegisterWithContext(serviceKey, &quot;echo&quot;,
+    func(ctx context.Context, types []string, args [][]byte) (proto.Message, error) {
+        call, _ := rpccontext.From(ctx)
+        log.Printf(&quot;trace=%s tenant=%s&quot;, call.TraceID, call.TenantID)
+        return handleEcho(types, args)
+    })</code></pre>
+<h2>确认透传结果</h2><p>从 Go 客户端调用 Java Provider，在 Provider 日志里应看到客户端写入的 trace 和租户。认证开启时 <code>caller</code> 显示 Provider 认证出的主体名。附件编码后上限 64KB，未知 key 可通过 Java 的 <code>getExt()</code> 或 Go、Node.js、Python 的 metadata 读取。</p>
 <a class="next" href="#consumer-governance">配置消费端熔断与降级 →</a></section>
 <section data-page id="consumer-governance"><div class="crumb">发现与运维 / Java Consumer</div><h1>消费端熔断与降级</h1>
 <p class="lead">当订单查询持续超时，让客户端直接返回本地缓存，同时允许同一接口的其他方法继续访问服务端。</p>

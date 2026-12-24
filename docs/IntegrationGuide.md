@@ -303,6 +303,100 @@ c = Client((host, port), metadata={"authToken": "orders-token", "caller": "order
 
 四个 SDK 的 `metadata` 会与本次调用的路由键合并，框架写入的 `serviceKey`、`methodName` 覆盖同名键。认证器和授权策略在请求线程同步执行，应快速返回，需要远程校验时在实现内部缓存结果。标准 gRPC 入口把这两个错误分别映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`，Thrift 客户端收到以 `UNAUTHORIZED:` 或 `FORBIDDEN:` 开头的应用异常。
 
+### 调用上下文与 metadata 透传
+
+`traceId`、`spanId`、`grayTag`、`tenantId` 和任意扩展 key 都写入 RACE attachments，四个 SDK 使用同一组 key。跨语言调用不需要额外转换，Go 客户端写入的值可以在 Java Provider 的 `InvocationContext` 里读到。框架另外写入 `serviceKey`、`methodName`，认证通过后用可信主体名覆盖 `caller`。
+
+优先级从低到高依次是客户端静态 metadata、单次调用上下文、框架写入的路由键。值为空的字段不会写出，避免用空串覆盖上游已有值。附件编码后整体上限 64KB。
+
+Java 调用方直接使用 `InvocationContext`，未知 key 放在 `getExt()`。
+
+```java
+InvocationContext.current()
+        .setTraceId("trace-1001")
+        .setSpanId("span-1")
+        .setGrayTag("canary")
+        .setTenantId("tenant-a");
+InvocationContext.current().getExt().put("bizChannel", "app");
+Order order = orderService.queryOrder("SO-1001");
+```
+
+Java Provider 在业务方法里读取同一个上下文，`caller` 已是认证主体。
+
+```java
+InvocationContext ctx = InvocationContext.current();
+logger.info("trace={} tenant={} channel={}", ctx.getTraceId(), ctx.getTenantId(),
+        ctx.getExt().get("bizChannel"));
+```
+
+Go 调用方用 `rpccontext.WithMetadata` 构造带上下文的 `context.Context`，再调用 `CallCtx`。流式入口对应 `InvokeStreamCtx` 和 `InvokeBidiStreamCtx`。
+
+```go
+ctx := rpccontext.WithMetadata(context.Background(), map[string]string{
+    "traceId": "trace-1001", "spanId": "span-1",
+    "grayTag": "canary", "tenantId": "tenant-a", "bizChannel": "app",
+})
+var out demo.EchoResp
+err := c.CallCtx(ctx, serviceKey, "echo", []proto.Message{req}, &out)
+```
+
+Go Provider 用 `RegisterWithContext` 注册，handler 的 `ctx` 带同一个上下文。unary 的 `ctx` 会在 `SetHandlerTimeout` 到期时取消，流式 handler 使用 `HandleWithContext`，不附加 deadline。
+
+```go
+srv.RegisterWithContext(serviceKey, "echo",
+    func(ctx context.Context, paramTypes []string, paramBytes [][]byte) (proto.Message, error) {
+        call, _ := rpccontext.From(ctx)
+        log.Printf("trace=%s tenant=%s channel=%s",
+            call.TraceID, call.TenantID, call.Metadata["bizChannel"])
+        return handleEcho(paramTypes, paramBytes)
+    })
+```
+
+Node.js 调用方传 `CallContext` 或单次 `metadata`。服务端 handler 的最后一个参数是 `CallContext`，handler 内任意深度的异步代码还可以通过 `context.current()` 取回。
+
+```js
+const { CallContext } = require('racerpc-node');
+const out = await client.call(serviceKey, 'echo', [req], demo.EchoResp, {
+  context: new CallContext({
+    traceId: 'trace-1001', tenantId: 'tenant-a',
+    metadata: { bizChannel: 'app' },
+  }),
+});
+```
+
+```js
+const { context } = require('racerpc-node');
+server.register(serviceKey, 'echo', async (paramTypes, paramBytes, ctx) => {
+  console.log(ctx.traceId, ctx.tenantId, ctx.metadata.bizChannel);
+  return handleEcho(paramTypes, paramBytes);
+});
+// 深层异步函数中
+const ctx = context.current();
+```
+
+Python 调用方给 `call` 传 `metadata`，Provider 实现 `handle_with_context`，或在 handler 内用 `context.current()`。
+
+```python
+out = client.call(service_key, "echo", [req], EchoResp(),
+                  metadata={"traceId": "trace-1001", "tenantId": "tenant-a",
+                            "bizChannel": "app"})
+```
+
+```python
+from racerpc import context
+from racerpc.server import Handler
+
+class EchoHandler(Handler):
+    def handle_with_context(self, ctx, param_types, param_bytes):
+        print(ctx.trace_id, ctx.tenant_id, ctx.metadata.get("bizChannel"))
+        return handle_echo(param_types, param_bytes)
+
+# handler 内部或它调用的代码
+ctx = context.current()
+```
+
+线程池场景可以用 `context.copy_context()` 复制上下文，再用 `context.run_in(copied, fn)` 在 worker 线程里恢复。
+
 ### Java Provider 接入 Sentinel QPS 限流
 
 在 Provider 项目已有的 Spring Boot Starter 旁引入适配器。使用 RaceRPC BOM 时可直接复制下方依赖，独立声明时指定与 Starter 相同的版本。

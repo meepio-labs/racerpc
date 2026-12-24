@@ -15,6 +15,7 @@ import (
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -187,11 +188,16 @@ func (c *Client) Metadata() map[string]string {
 	return copyMetadata(c.metadata)
 }
 
-// attachments 合并静态 metadata 与当前调用路由；路由 key 始终由框架覆盖。
-func (c *Client) attachments(serviceKey, methodName string) map[string]string {
+// attachments 合并静态 metadata、ctx 中的调用上下文与当前调用路由。
+// 优先级从低到高：Config.Metadata < ctx 里的 rpccontext < 路由 key。
+// 路由 key 始终由框架覆盖，调用方无法伪造。
+func (c *Client) attachments(ctx context.Context, serviceKey, methodName string) map[string]string {
 	merged := c.Metadata()
-	merged["serviceKey"] = serviceKey
-	merged["methodName"] = methodName
+	for key, value := range rpccontext.Metadata(ctx) {
+		merged[key] = value
+	}
+	merged[rpccontext.ServiceKeyKey] = serviceKey
+	merged[rpccontext.MethodNameKey] = methodName
 	return merged
 }
 
@@ -280,7 +286,7 @@ func (c *Client) CallCtx(ctx context.Context, serviceKey, methodName string, arg
 
 	req := &frame.Frame{
 		FrameType:        frame.FrameRequest,
-		Attachments:      c.attachments(serviceKey, methodName),
+		Attachments:      c.attachments(ctx, serviceKey, methodName),
 		SerializeType:    frame.SerializeProtobuf,
 		ConsistencyLevel: frame.ConsistencyAP,
 		RequestID:        id,

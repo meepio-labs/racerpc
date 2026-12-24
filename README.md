@@ -122,6 +122,19 @@ rpc:
 
 Java 自带 `StaticTokenAuthenticator` 和 `AclAccessPolicy`，后者支持接口级、方法级规则和 `*` 通配。认证先于路由命中判断，未知方法对未认证调用方也回 `UNAUTHORIZED`。流式请求认证失败回 `STREAM_RST`，不推送业务数据。标准 gRPC 入口把两个错误映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`。[接入示例](docs/IntegrationGuide.md) · [错误码](docs/error-codes.md)
 
+## 调用上下文与 metadata 透传
+
+`traceId`、`spanId`、`grayTag`、`tenantId` 和任意扩展 key 可以随 RACE attachments 跨语言透传。四端使用相同的 key，Go 客户端调用 Java Provider 时，业务线程读到的就是 Go 侧写入的值。Provider 还能读到框架补充的 `serviceKey`、`methodName`。
+
+| SDK | Consumer 传入 | Provider 读取 |
+| --- | --- | --- |
+| Java | `InvocationContext.current().setTraceId(...)`、`getExt().put(...)` | `InvocationContext.current()` |
+| Go | `rpccontext.WithMetadata(ctx, ...)` 后调用 `CallCtx`、`InvokeStreamCtx` | `RegisterWithContext` 注册的 handler 读取 `ctx` |
+| Node.js | `call(..., { context })` 或 `{ metadata }` | handler 最后一个参数，或 `context.current()` |
+| Python | `call(..., metadata={...})` | `handle_with_context`，或 `context.current()` |
+
+优先级从低到高为客户端静态 metadata、单次调用上下文、框架写入的路由键。认证开启时 `caller` 固定为 Provider 认证出的主体名。unary 的 `ctx` 带处理超时，流式调用不带 deadline。未知 key 原样保留在 metadata 里，可以承载灰度标签、租户路由或业务扩展字段。[四语言示例](docs/IntegrationGuide.md#调用上下文与-metadata-透传)
+
 ## 观测、调试与验证
 
 - **看方法耗时。** Java Starter 设置 `rpc.metrics.enabled=true` 后在默认 `9464` 端口提供 `/metrics`。服务端可查看各方法的在途数、排队耗时和过载拒绝。调用方分别统计逻辑调用与单次尝试，还可查看熔断和降级结果。同机启动两个采集端时，分别配置 `rpc.metrics.port`。[Prometheus 示例配置](monitoring/prometheus.yml) · [Grafana 面板](monitoring/racerpc-methods.json)

@@ -13,15 +13,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
-	pb "github.com/meepio-labs/racerpc/racerpc-go/demo"
-	"github.com/meepio-labs/racerpc/racerpc-go/server"
 	"github.com/meepio-labs/racerpc/racerpc-go/client"
+	pb "github.com/meepio-labs/racerpc/racerpc-go/demo"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
+	"github.com/meepio-labs/racerpc/racerpc-go/server"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,6 +33,7 @@ func main() {
 	addr := flag.String("addr", "", "client: target addr host:port")
 	message := flag.String("message", "hi", "client: echo message")
 	stream := flag.Bool("stream", false, "client: invoke server-streaming instead of unary")
+	trace := flag.String("trace", "", "client: send this traceId plus fixed spanId/grayTag/tenantId as attachments")
 	flag.Parse()
 
 	switch *mode {
@@ -40,7 +43,7 @@ func main() {
 		if *stream {
 			runStreamClient(*addr, *message)
 		} else {
-			runClient(*addr, *message)
+			runClient(*addr, *message, *trace)
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "unknown mode:", *mode)
@@ -72,7 +75,7 @@ func runServer(port string) {
 	srv.Stop()
 }
 
-func runClient(addr, message string) {
+func runClient(addr, message, trace string) {
 	if addr == "" {
 		fmt.Fprintln(os.Stderr, "client: -addr required")
 		os.Exit(2)
@@ -83,8 +86,19 @@ func runClient(addr, message string) {
 		return
 	}
 	defer cli.Close()
+	ctx := context.Background()
+	if trace != "" {
+		// 跨语言上下文透传：Provider 端应能在调用上下文里读到这几个值。
+		ctx = rpccontext.WithMetadata(ctx, map[string]string{
+			rpccontext.TraceIDKey:  trace,
+			rpccontext.SpanIDKey:   "cross-span",
+			rpccontext.GrayTagKey:  "gray-ci",
+			rpccontext.TenantIDKey: "tenant-ci",
+			"bizChannel":           "ci-channel",
+		})
+	}
 	var resp pb.EchoResp
-	if err := cli.Call("default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "echo",
+	if err := cli.CallCtx(ctx, "default/com.meepio.middleware.rpc.example.api.EchoService:1.0.0", "echo",
 		[]proto.Message{&pb.EchoReq{Message: message}}, &resp); err != nil {
 		fmt.Println("ERR call:", err)
 		return

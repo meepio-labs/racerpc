@@ -20,6 +20,7 @@ import org.junit.Test;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
@@ -131,6 +132,67 @@ public class JavaGoConformanceTest {
             throw new org.junit.AssumptionViolatedException(
                     "Go conformance binary not found at " + CONFORMANCE_BIN
                             + ". Build it: cd racerpc-go && mkdir -p build && go build -o " + CONFORMANCE_BIN + " ./cmd/conformance");
+        }
+    }
+
+    /**
+     * Go consumer 通过 ctx 透传 traceId/tenantId/grayTag 与自定义 metadata，
+     * Java provider 的 InvocationContext 必须能读到同样的值。
+     */
+    @Test
+    public void testGoCallContextReachesJavaProvider() throws Exception {
+        assumeBinaryExists();
+
+        int port = 18992;
+        SerializerFactory sf = new SerializerFactory();
+        sf.setDefaultType(SerializeType.PROTOBUF);
+        NativeTransportFactory tf = new NativeTransportFactory();
+        RpcServer server = new RpcServer(tf.createServer(port), sf, new DefaultContextMapper());
+        server.setSendBackHook(new NativeResponseWriter());
+        CapturingEchoServiceImpl impl = new CapturingEchoServiceImpl();
+        server.export(SERVICE_KEY, EchoService.class, impl);
+        server.start(port);
+        try {
+            Process p = new ProcessBuilder(CONFORMANCE_BIN,
+                    "-mode=client", "-addr=127.0.0.1:" + port, "-message=ctx", "-trace=cross-trace")
+                    .redirectErrorStream(true).start();
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            boolean finished = p.waitFor(15, TimeUnit.SECONDS);
+            assertTrue("go client process timed out", finished);
+            String line = br.readLine();
+            assertNotNull("no output from go client", line);
+            assertEquals("OK ctx|java-server", line.trim());
+
+            assertEquals("cross-trace", impl.traceId.get());
+            assertEquals("cross-span", impl.spanId.get());
+            assertEquals("gray-ci", impl.grayTag.get());
+            assertEquals("tenant-ci", impl.tenantId.get());
+            assertEquals("ci-channel", impl.bizChannel.get());
+        } finally {
+            server.getTransportServer().shutdownGracefully();
+        }
+    }
+
+    /** 把 handler 里读到的 InvocationContext 字段留下来，供测试断言。 */
+    static class CapturingEchoServiceImpl implements EchoService {
+        final AtomicReference<String> traceId = new AtomicReference<String>();
+        final AtomicReference<String> spanId = new AtomicReference<String>();
+        final AtomicReference<String> grayTag = new AtomicReference<String>();
+        final AtomicReference<String> tenantId = new AtomicReference<String>();
+        final AtomicReference<String> bizChannel = new AtomicReference<String>();
+
+        @Override
+        public EchoProto.EchoResp echo(EchoProto.EchoReq request) {
+            InvocationContext ctx = InvocationContext.current();
+            traceId.set(ctx.getTraceId());
+            spanId.set(ctx.getSpanId());
+            grayTag.set(ctx.getGrayTag());
+            tenantId.set(ctx.getTenantId());
+            bizChannel.set(ctx.getExt().get("bizChannel"));
+            return EchoProto.EchoResp.newBuilder()
+                    .setMessage(request.getMessage())
+                    .setFrom("java-server")
+                    .build();
         }
     }
 
