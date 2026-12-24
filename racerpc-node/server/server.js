@@ -14,6 +14,7 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 const { defaultRegisterOptions } = require('../registry/registry.js');
+const callCtx = require('../context/context.js');
 
 function _peerAddr(sock) {
   try { return sock.remoteAddress + ':' + sock.remotePort; }
@@ -90,6 +91,18 @@ class Server {
   setAccessPolicy(fn) { this._accessPolicy = typeof fn === 'function' ? fn : null; }
 
   isAuthenticationEnabled() { return this._authenticator !== null; }
+
+  /**
+   * 由入站帧构造 handler 可见的调用上下文。认证通过时 caller 用可信 principal
+   * 覆盖，避免 handler 读到调用方自报的身份。
+   */
+  _callContext(f, parsed, principal) {
+    const ctx = callCtx.CallContext.fromAttachments(f.attachments);
+    if (principal) ctx.caller = principal;
+    ctx.serviceKey = parsed.serviceKey;
+    ctx.methodName = parsed.methodName;
+    return ctx;
+  }
 
   // 返回 { principal } 或 { code, message }；认证器抛错收敛为 UNAUTHORIZED。
   _authorize(f, parsed) {
@@ -423,7 +436,11 @@ class Server {
             'no method ' + parsed.methodName + ' on ' + parsed.serviceKey);
         } else {
           try {
-            const value = await h(parsed.paramTypes, parsed.paramBytes);
+            // 第三个参数是本次调用的 CallContext；既有 handler 不声明它，行为不变。
+            // 同时绑定 AsyncLocalStorage，handler 内深层异步代码可用 context.current() 读取。
+            const ctx = this._callContext(f, parsed, auth.principal);
+            const value = await callCtx.runWith(ctx,
+              () => h(parsed.paramTypes, parsed.paramBytes, ctx));
             body = wire.buildResponse(value);
           } catch (e) {
             result = 'error';
@@ -471,8 +488,9 @@ class Server {
       const recv = { newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false };
       bidiStreams.set(Number(f.streamId), recv);
       const sender = this._makeSender(sock, f);
+      const ctx = this._callContext(f, parsed, auth.principal);
       Promise.resolve()
-        .then(() => bidiOpts.handle(recv, sender))
+        .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
         .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
         .finally(() => {
           bidiStreams.delete(Number(f.streamId));
@@ -484,8 +502,10 @@ class Server {
     const streamH = this._streamHandlers.get(key);
     if (streamH) {
       const sender = this._makeSender(sock, f);
+      const ctx = this._callContext(f, parsed, auth.principal);
       Promise.resolve()
-        .then(() => streamH(parsed.paramTypes, parsed.paramBytes, sender))
+        .then(() => callCtx.runWith(ctx,
+          () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
         .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); });
       return;
     }

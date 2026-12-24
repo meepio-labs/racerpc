@@ -14,6 +14,18 @@ const { Frame, encode, decode, FRAME_REQUEST, FRAME_RESPONSE,
 const wire = require('../wire/wire.js');
 const metrics = require('../metrics/metrics.js');
 
+/**
+ * 把单次调用的 opts 归一成 attachments 片段。
+ * opts.metadata 直接使用，opts.context（CallContext）走它的 attachments()。
+ */
+function _callMetadata(opts) {
+  if (!opts) return {};
+  if (opts.context && typeof opts.context.attachments === 'function') {
+    return opts.context.attachments();
+  }
+  return opts.metadata || {};
+}
+
 class RpcError extends Error {
   constructor(code, message) {
     super('rpc error: ' + code + ': ' + message);
@@ -119,21 +131,27 @@ class Client {
     return Object.assign({}, this._metadata);
   }
 
-  _attachments(serviceKey, methodName) {
-    return Object.assign({}, this._metadata, { serviceKey, methodName });
+  /**
+   * 合并静态 metadata、本次调用附加的 metadata 与路由 key。
+   * 优先级从低到高：setMetadata < 调用参数 metadata < 路由 key（框架覆盖）。
+   */
+  _attachments(serviceKey, methodName, extra) {
+    return Object.assign({}, this._metadata, extra || {}, { serviceKey, methodName });
   }
 
   // args: array of proto.Message；outCtor: 返回值类型的构造器（用于 new）
-  call(serviceKey, methodName, args, outCtor) {
+  // opts: { metadata } 或 { context: CallContext }，用于单次调用透传 traceId 等上下文
+  call(serviceKey, methodName, args, outCtor, opts) {
     const start = Date.now();
     let result = 'success';
     return new Promise((resolve, reject) => {
       if (this._closed) return reject(new Error('client closed'));
       const body = wire.buildRequest(serviceKey, methodName, args);
       const reqId = this._nextId++;
+      const extra = _callMetadata(opts);
       const frame = new Frame({
         frameType: FRAME_REQUEST, requestId: reqId, body,
-        attachments: this._attachments(serviceKey, methodName),
+        attachments: this._attachments(serviceKey, methodName, extra),
       });
       const entry = { resolve, reject, timer: null };
       this._pending.set(reqId, entry);
@@ -191,7 +209,7 @@ class Client {
 
   // 发起 bidi/client-streaming 调用。返回 BidiStream。
   // newMsg: () => Type 用于反序列化入站消息。
-  invokeBidiStream(serviceKey, methodName, args, newMsg) {
+  invokeBidiStream(serviceKey, methodName, args, newMsg, opts) {
     if (this._closed) return Promise.reject(new Error('client closed'));
     const body = wire.buildRequest(serviceKey, methodName, args);
     const reqId = this._nextId++;
@@ -200,7 +218,7 @@ class Client {
     this._streams.set(streamId, st);
     const openFrame = new Frame({
       frameType: FRAME_STREAM_OPEN, streamId, requestId: reqId, body,
-      attachments: this._attachments(serviceKey, methodName),
+      attachments: this._attachments(serviceKey, methodName, _callMetadata(opts)),
     });
     if (!this._sock || this._sock.destroyed) {
       this._streams.delete(streamId);

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,13 @@ type NewMsgFn func() proto.Message
 //   - timeoutMillis：0 表示不限。
 func (c *Client) InvokeStream(serviceKey, methodName string, args []proto.Message,
 	newMsg NewMsgFn, handler StreamHandler, timeoutMillis int64) error {
+	return c.InvokeStreamCtx(context.Background(), serviceKey, methodName, args, newMsg, handler, timeoutMillis)
+}
+
+// InvokeStreamCtx 是 InvokeStream 的带 ctx 版本，ctx 中的 rpccontext 会随
+// STREAM_OPEN 的 attachments 透传给 Provider（traceId/tenantId/grayTag 等）。
+func (c *Client) InvokeStreamCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message,
+	newMsg NewMsgFn, handler StreamHandler, timeoutMillis int64) error {
 	if c.closed.Load() {
 		return errors.New("client closed")
 	}
@@ -58,7 +66,7 @@ func (c *Client) InvokeStream(serviceKey, methodName string, args []proto.Messag
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
-		Attachments:      c.attachments(serviceKey, methodName),
+		Attachments:      c.attachments(ctx, serviceKey, methodName),
 	}
 	c.mu.Lock()
 	c.connMu.RLock()

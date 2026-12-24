@@ -29,6 +29,13 @@ type BidiStream struct {
 //   - timeoutMillis：0 表示不限；超时关闭流并返回 ctx.Err()。
 func (c *Client) InvokeBidiStream(serviceKey, methodName string, args []proto.Message,
 	newMsg NewMsgFn, timeoutMillis int64) (*BidiStream, error) {
+	return c.InvokeBidiStreamCtx(context.Background(), serviceKey, methodName, args, newMsg, timeoutMillis)
+}
+
+// InvokeBidiStreamCtx 是 InvokeBidiStream 的带 ctx 版本，ctx 中的 rpccontext
+// 会随 STREAM_OPEN 的 attachments 透传给 Provider。
+func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName string, args []proto.Message,
+	newMsg NewMsgFn, timeoutMillis int64) (*BidiStream, error) {
 	if c.closed.Load() {
 		return nil, errors.New("client closed")
 	}
@@ -55,7 +62,7 @@ func (c *Client) InvokeBidiStream(serviceKey, methodName string, args []proto.Me
 		StreamID:         streamID,
 		RequestID:        id,
 		Body:             body,
-		Attachments:      c.attachments(serviceKey, methodName),
+		Attachments:      c.attachments(ctx, serviceKey, methodName),
 	}
 	c.mu.Lock()
 	c.connMu.RLock()

@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 
+from racerpc import context as call_context
 from racerpc import frame, wire, metrics
 from racerpc.registry import default_register_options
 from google.protobuf import message as _pb_message
@@ -53,6 +54,10 @@ class Handler:
         """返回 proto.Message 或抛异常。"""
         raise NotImplementedError
 
+    def handle_with_context(self, ctx, param_types, param_bytes):
+        """带调用上下文的入口。默认委托给 handle，子类可按需覆盖。"""
+        return self.handle(param_types, param_bytes)
+
 
 class StreamHandler:
     """server-streaming：业务实现 handle(param_types, param_bytes, sender)。
@@ -60,6 +65,10 @@ class StreamHandler:
 
     def handle(self, param_types, param_bytes, sender):
         raise NotImplementedError
+
+    def handle_with_context(self, ctx, param_types, param_bytes, sender):
+        """带调用上下文的入口。默认委托给 handle，子类可按需覆盖。"""
+        return self.handle(param_types, param_bytes, sender)
 
 
 class BidiStreamHandler:
@@ -72,6 +81,10 @@ class BidiStreamHandler:
 
     def handle(self, recv, sender):
         raise NotImplementedError
+
+    def handle_with_context(self, ctx, recv, sender):
+        """带调用上下文的入口。默认委托给 handle，子类可按需覆盖。"""
+        return self.handle(recv, sender)
 
 
 class StreamSender:
@@ -779,10 +792,13 @@ class Server:
             # inflight 在内层线程真正结束时释放（含超时后 handler 仍跑完的情况）。
             box = {}  # {"value":..} 或 {"err":..}
             done = threading.Event()
+            call_ctx = self._call_context(f, parsed, principal)
 
             def _run():
                 try:
-                    box["value"] = h.handle(parsed.param_types, parsed.param_bytes)
+                    with call_context.use(call_ctx):
+                        box["value"] = h.handle_with_context(
+                            call_ctx, parsed.param_types, parsed.param_bytes)
                 except Exception as e:
                     box["err"] = e
                     self._log("warn", "rpc handler panic", requestId=f.request_id,
@@ -834,7 +850,7 @@ class Server:
             sender.error("parse: " + str(e))
             return
         key = parsed.service_key + "#" + parsed.method_name
-        _, code, message = self._authorize(f, parsed)
+        principal, code, message = self._authorize(f, parsed)
         if code:
             self._log("warn", "rpc auth rejected", service=parsed.service_key,
                       method=parsed.method_name, requestId=f.request_id, code=code)
@@ -850,10 +866,11 @@ class Server:
             bidi_h = self._bidi_handlers.get(key)
             stream_h = self._stream_handlers.get(key)
         if bidi_h is not None:
-            self._run_bidi(conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h)
+            self._run_bidi(conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
+                           principal)
             return
         if stream_h is not None:
-            self._run_server_stream(conn, f, conn_lock, parsed, stream_h)
+            self._run_server_stream(conn, f, conn_lock, parsed, stream_h, principal)
             return
         sender = self._make_sender(conn, f, conn_lock)
         sender.error("BAD_REQUEST: no method " + parsed.method_name +
@@ -863,14 +880,32 @@ class Server:
         return StreamSender(conn, f.stream_id, f.request_id,
                             f.consistency_level, conn_lock)
 
-    def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h):
+    def _call_context(self, f, parsed, principal=""):
+        """由入站帧构造 handler 可见的调用上下文。
+
+        认证通过时 caller 用可信 principal 覆盖，避免 handler 读到调用方自报的身份。
+        """
+        ctx = call_context.CallContext.from_attachments(f.attachments)
+        if principal:
+            ctx.caller = principal
+        ctx.service_key = parsed.service_key
+        ctx.method_name = parsed.method_name
+        return ctx
+
+    def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h, principal=""):
         sender = self._make_sender(conn, f, conn_lock)
+        ctx = self._call_context(f, parsed, principal)
         start = time.time()
         metrics.server_request_start()
         result = "success"
         try:
             try:
-                stream_h.handle(parsed.param_types, parsed.param_bytes, sender)
+                with call_context.use(ctx):
+                    handler_with_context = getattr(stream_h, "handle_with_context", None)
+                    if handler_with_context is not None:
+                        handler_with_context(ctx, parsed.param_types, parsed.param_bytes, sender)
+                    else:
+                        stream_h.handle(parsed.param_types, parsed.param_bytes, sender)
             except StreamClosedError:
                 result = "error"
             except Exception as e:
@@ -881,18 +916,25 @@ class Server:
                                          result, start)
             metrics.server_request_end()
 
-    def _run_bidi(self, conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h):
+    def _run_bidi(self, conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
+                  principal=""):
         recv = BidiReceiver(bidi_h.new_client_message)
         with bidi_lock:
             bidi_streams[f.stream_id] = recv
         sender = self._make_sender(conn, f, conn_lock)
+        ctx = self._call_context(f, parsed, principal)
         start = time.time()
         metrics.server_request_start()
         result_box = ["success"]
 
         def _worker():
             try:
-                bidi_h.handle(recv, sender)
+                with call_context.use(ctx):
+                    handler_with_context = getattr(bidi_h, "handle_with_context", None)
+                    if handler_with_context is not None:
+                        handler_with_context(ctx, recv, sender)
+                    else:
+                        bidi_h.handle(recv, sender)
             except StreamClosedError:
                 result_box[0] = "error"
             except Exception as e:

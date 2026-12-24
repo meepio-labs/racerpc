@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net"
 	"sync"
@@ -19,6 +20,12 @@ type BidiStreamHandler interface {
 	NewClientMessage() proto.Message
 	// Handle 业务循环。recv 收 client 推送，sender 回推。
 	Handle(recv *BidiReceiver, sender *StreamSender) error
+}
+
+// BidiStreamHandlerWithContext 是上下文感知的 bidi/client-streaming 处理器。
+// 实现该接口时 Provider 优先调用 HandleWithContext，ctx 携带 STREAM_OPEN 的 rpccontext。
+type BidiStreamHandlerWithContext interface {
+	HandleWithContext(ctx context.Context, recv *BidiReceiver, sender *StreamSender) error
 }
 
 // BidiReceiver 服务端接收 client 推送的消息。
@@ -67,7 +74,8 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 	h, ok := s.bidiHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
 	rl := s.rateLimiter
 	s.mu.RUnlock()
-	if _, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName); code != "" {
+	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
+	if code != "" {
 		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
 			consistency: f.ConsistencyLevel}
 		sender.Error(&streamErr{code + ": " + message})
@@ -105,6 +113,7 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 		consistency: f.ConsistencyLevel}
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
 	// 清理在 goroutine 结束时执行，保证 Handle 期间 bidiStreams 可用
+	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)
 	go func() {
 		defer func() {
 			s.mu.Lock()
@@ -112,7 +121,13 @@ func (s *Server) handleBidiStream(conn net.Conn, f *frame.Frame) {
 			s.mu.Unlock()
 			recv.once.Do(func() { close(recv.closed) })
 		}()
-		if err := h.Handle(recv, sender); err != nil {
+		var err error
+		if ch, ok := h.(BidiStreamHandlerWithContext); ok {
+			err = ch.HandleWithContext(handlerCtx, recv, sender)
+		} else {
+			err = h.Handle(recv, sender)
+		}
+		if err != nil {
 			sender.Error(err)
 		}
 	}()

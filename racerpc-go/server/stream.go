@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net"
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
@@ -12,6 +13,13 @@ import (
 // 业务实现 Handle，通过 sender 推送多条结果，最后 sender.Close() 结束流。
 type StreamHandler interface {
 	Handle(paramTypes []string, paramBytes [][]byte, sender *StreamSender) error
+}
+
+// StreamHandlerWithContext 是上下文感知的流处理器。注册后 Provider 优先调用它，
+// ctx 中携带本次 STREAM_OPEN 的 rpccontext（traceId/grayTag/tenantId/metadata）。
+// 实现方通常内嵌一个普通 StreamHandler 并委托。
+type StreamHandlerWithContext interface {
+	HandleWithContext(ctx context.Context, paramTypes []string, paramBytes [][]byte, sender *StreamSender) error
 }
 
 // StreamSender Provider 端流式推送器，与 Java StreamSender 语义一致。
@@ -94,7 +102,8 @@ func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 	h, ok := s.streamHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
 	rl := s.rateLimiter
 	s.mu.RUnlock()
-	if _, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName); code != "" {
+	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
+	if code != "" {
 		sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
 			consistency: f.ConsistencyLevel}
 		sender.Error(&streamErr{code + ": " + message})
@@ -114,8 +123,15 @@ func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 	}
 	sender := &StreamSender{conn: conn, streamID: f.StreamID, requestID: f.RequestID,
 		consistency: f.ConsistencyLevel}
-	if err := h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender); err != nil {
-		sender.Error(err)
+	var err2 error
+	if sh, ok := h.(StreamHandlerWithContext); ok {
+		err2 = sh.HandleWithContext(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal),
+			parsed.ParamTypes, parsed.ParamBytes, sender)
+	} else {
+		err2 = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
+	}
+	if err2 != nil {
+		sender.Error(err2)
 	}
 }
 

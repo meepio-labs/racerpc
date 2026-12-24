@@ -49,6 +49,25 @@ public class DefaultContextMapper implements ContextMapper {
         if (to != null) {
             try { ctx.setTimeoutMillis(Long.parseLong(to)); } catch (NumberFormatException ignored) {}
         }
+        // 其余 key 一律作为扩展上下文保留：跨语言透传的自定义 metadata 在 Java 端
+        // 通过 InvocationContext.getExt() 可读，与 Go/Node/Python 的 metadata 视图一致。
+        for (Map.Entry<String, String> entry : attachments.entrySet()) {
+            if (!KNOWN_KEYS.contains(entry.getKey())) {
+                ctx.putExt(entry.getKey(), entry.getValue());
+            }
+        }
         return ctx;
     }
+
+    private static final java.util.Set<String> KNOWN_KEYS = new java.util.HashSet<String>(java.util.Arrays.asList(
+            ProtocolConstants.ATTACH_TRACE_ID,
+            ProtocolConstants.ATTACH_SPAN_ID,
+            ProtocolConstants.ATTACH_GRAY_TAG,
+            ProtocolConstants.ATTACH_TENANT_ID,
+            ProtocolConstants.ATTACH_AUTH_TOKEN,
+            ProtocolConstants.ATTACH_CALLER,
+            ProtocolConstants.ATTACH_SERVICE_KEY,
+            ProtocolConstants.ATTACH_METHOD_NAME,
+            "consistencyLevel",
+            "timeoutMillis"));
 }

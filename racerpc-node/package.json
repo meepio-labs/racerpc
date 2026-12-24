@@ -7,6 +7,7 @@
     "index.js",
     "client/",
     "cluster/",
+    "context/",
     "errcode/",
     "frame/",
     "governance/",

@@ -24,6 +24,12 @@ import (
 // 返回业务响应消息（proto.Message）或 error。
 type Handler func(paramTypes []string, paramBytes [][]byte) (proto.Message, error)
 
+// HandlerWithContext 是 Handler 的上下文感知版本。ctx 中携带本次调用的
+// rpccontext（traceId/spanId/grayTag/tenantId/metadata），可用
+// rpccontext.From(ctx) 或 rpccontext.Metadata(ctx) 读取。
+// 认证开启时，rpccontext.Caller 已被服务端覆盖为可信主体名。
+type HandlerWithContext func(ctx context.Context, paramTypes []string, paramBytes [][]byte) (proto.Message, error)
+
 // RateLimiter Provider 端限流接口，与 governance.TokenBucketRateLimiter 兼容。
 // 限流命中时 Provider 直接回写 LIMIT 错误响应，不进入 handler。
 type RateLimiter interface {
@@ -47,6 +53,7 @@ type Server struct {
 	ln             net.Listener
 	mu             sync.RWMutex
 	handlers       map[string]Handler
+	ctxHandlers    map[string]HandlerWithContext
 	streamHandlers map[string]StreamHandler
 	bidiHandlers   map[string]BidiStreamHandler
 	bidiStreams    map[int32]*BidiReceiver
@@ -86,6 +93,7 @@ func New(addr string) *Server {
 	s := &Server{
 		addr:           addr,
 		handlers:       map[string]Handler{},
+		ctxHandlers:    map[string]HandlerWithContext{},
 		streamHandlers: map[string]StreamHandler{},
 		bidiHandlers:   map[string]BidiStreamHandler{},
 		bidiStreams:    map[int32]*BidiReceiver{},
@@ -263,6 +271,14 @@ func (s *Server) waitInflight(ctx context.Context) bool {
 func (s *Server) Register(serviceKey, methodName string, h Handler) {
 	s.mu.Lock()
 	s.handlers[serviceKey+"#"+methodName] = h
+	s.mu.Unlock()
+}
+
+// RegisterWithContext 注册带调用上下文的处理器。与 Register 注册同一 key 时
+// 上下文版本优先。ctx 上的 deadline 与 handlerTimeout 一致（SetHandlerTimeout）。
+func (s *Server) RegisterWithContext(serviceKey, methodName string, h HandlerWithContext) {
+	s.mu.Lock()
+	s.ctxHandlers[serviceKey+"#"+methodName] = h
 	s.mu.Unlock()
 }
 
@@ -670,7 +686,8 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	method = parsed.MethodName
 
 	// 认证/授权：在限流与 handler 之前完成，拒绝请求不占用业务槽位。
-	if principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName); code != "" {
+	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
+	if code != "" {
 		result = "error"
 		s.log().Warn("rpc auth rejected", "service", parsed.ServiceKey, "method", parsed.MethodName,
 			"requestId", f.RequestID, "code", code)
@@ -683,16 +700,31 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 			Body:             body,
 		})
 		return
-	} else if principal != "" {
+	}
+	if principal != "" {
 		s.log().Debug("rpc authenticated", "service", parsed.ServiceKey,
 			"method", parsed.MethodName, "principal", principal)
+	}
+
+	// 入站调用上下文：traceId/spanId/grayTag/tenantId + 其余 attachments。
+	// 认证通过时 caller 已覆盖为可信主体名，handler 可直接引用。
+	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)
+	if hto > 0 {
+		var cancel context.CancelFunc
+		handlerCtx, cancel = context.WithTimeout(handlerCtx, hto)
+		defer cancel()
 	}
 
 	// Provider 端限流：命中回写 LIMIT，不进入 handler
 	s.mu.RLock()
 	rl := s.rateLimiter
-	h, hok := s.handlers[parsed.ServiceKey+"#"+parsed.MethodName]
+	handlerKey := parsed.ServiceKey + "#" + parsed.MethodName
+	h, hok := s.handlers[handlerKey]
+	hctx, hctxOk := s.ctxHandlers[handlerKey]
 	s.mu.RUnlock()
+	if hctxOk {
+		hok = true
+	}
 	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
 		metrics.RatelimitDecision(parsed.ServiceKey, "limit")
 		result = "error"
@@ -738,7 +770,13 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 				done <- handlerResult{nil, fmt.Errorf("handler panic: %v", r)}
 			}
 		}()
-		v, e := h(parsed.ParamTypes, parsed.ParamBytes)
+		var v proto.Message
+		var e error
+		if hctxOk {
+			v, e = hctx(handlerCtx, parsed.ParamTypes, parsed.ParamBytes)
+		} else {
+			v, e = h(parsed.ParamTypes, parsed.ParamBytes)
+		}
 		done <- handlerResult{v, e}
 	}()
 
