@@ -659,22 +659,7 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 				case f.FrameType == frame.FrameHeartbeatPong:
 					continue
 				case f.FrameType == frame.FrameStreamOpen:
-					if f.SerializeType != frame.SerializeProtobuf {
-						s.rejectStreamSerializer(conn, cs, f)
-						continue
-					}
-					// bidi 优先：若 bidiHandlers 命中走 bidi，否则 server-streaming
-					isBidi := false
-					if parsed, err := wire.ParseRequest(f.Body); err == nil {
-						s.mu.RLock()
-						_, isBidi = s.bidiHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
-						s.mu.RUnlock()
-					}
-					if isBidi {
-						s.handleBidiStream(conn, f)
-					} else {
-						s.handleStream(conn, f)
-					}
+					s.dispatchStream(conn, cs, f)
 				case f.FrameType == frame.FrameStreamData:
 					s.deliverBidiData(conn, f)
 				case f.FrameType == frame.FrameStreamClose:
@@ -746,6 +731,34 @@ func (s *Server) dispatchUnary(conn net.Conn, cs *connState, f *frame.Frame) {
 		return
 	}
 	go s.handleAsync(conn, cs, f)
+}
+
+// dispatchStream 处理 STREAM_OPEN：序列化、摘流、全局在途等快路径在 read loop 同步判定。
+// 流从 STREAM_OPEN 起占用一个全局 inflight 名额，直到业务 handler 结束才归还，
+// 这样摘流排空和背压都能看到长连接流式请求的真实负载。
+func (s *Server) dispatchStream(conn net.Conn, cs *connState, f *frame.Frame) {
+	if f.SerializeType != frame.SerializeProtobuf {
+		s.rejectStreamSerializer(conn, cs, f)
+		return
+	}
+	if s.IsDraining() {
+		s.log().Warn("rpc reject: draining", "requestId", f.RequestID, "streamId", f.StreamID)
+		s.rejectStream(conn, cs, f, "NETWORK", "server draining")
+		return
+	}
+	if !s.acquireInflight() {
+		s.log().Warn("rpc reject: inflight full", "requestId", f.RequestID,
+			"streamId", f.StreamID, "inflight", s.InFlight())
+		s.rejectStream(conn, cs, f, "LIMIT", "server busy")
+		return
+	}
+	s.startStream(conn, cs, f)
+}
+
+// rejectStream 用 STREAM_RST 回绝流式请求，错误串与 unary 的 code: message 保持一致。
+func (s *Server) rejectStream(conn net.Conn, cs *connState, f *frame.Frame, code, message string) {
+	sender := s.newStreamSender(conn, cs, f)
+	_ = sender.Error(&streamErr{code + ": " + message})
 }
 
 // serializeTypeName 把线路上的序列化标识还原成与 Java 枚举同名的名字，用于错误信息。

@@ -675,49 +675,95 @@ class Server {
         'SERIALIZE: provider does not accept ' + _serializeTypeName(f.serializeType));
       return;
     }
-    let parsed;
-    try { parsed = wire.parseRequest(f.body); }
-    catch (e) { this._sendRst(sock, f, 'parse: ' + e.message); return; }
-    const key = parsed.serviceKey + '#' + parsed.methodName;
-    const auth = this._authorize(f, parsed);
-    if (auth.code) {
-      this._log('warn', 'rpc auth rejected', {
-        requestId: String(f.requestId), service: parsed.serviceKey,
-        method: parsed.methodName, code: auth.code,
+    if (this._draining) {
+      this._log('warn', 'rpc reject: draining',
+        { requestId: String(f.requestId), streamId: String(f.streamId) });
+      this._sendRst(sock, f, 'NETWORK: server draining');
+      return;
+    }
+    if (!this._acquireInflight()) {
+      this._log('warn', 'rpc reject: inflight full', {
+        requestId: String(f.requestId), streamId: String(f.streamId), inflight: this._inflight,
       });
-      this._sendRst(sock, f, auth.code + ': ' + auth.message);
+      this._sendRst(sock, f, 'LIMIT: server busy');
       return;
     }
-    if (!this._admitRateLimit(parsed)) {
-      this._sendRst(sock, f, 'LIMIT: rate limited'); return;
-    }
-    const bidiOpts = this._bidiHandlers.get(key);
-    if (bidiOpts) {
-      const recv = { newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false };
-      bidiStreams.set(Number(f.streamId), recv);
-      const sender = this._makeSender(sock, f);
-      const ctx = this._callContext(f, parsed, auth.principal);
-      Promise.resolve()
-        .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
-        .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
-        .finally(() => {
-          bidiStreams.delete(Number(f.streamId));
-          recv.closed = true;
-          while (recv.waiters.length) recv.waiters.shift()(null);
+    // 流从 STREAM_OPEN 起占用一个全局 inflight 名额，直到 handler 结束才归还；
+    // 服务/方法级额度按需叠加。早退路径在 finally 归还，成功路径把归还交给流的 finally。
+    let released = false;
+    let releaseLimit = null;
+    let transferred = false;
+    const releaseStream = () => {
+      if (released) return;
+      released = true;
+      if (releaseLimit) {
+        const release = releaseLimit;
+        releaseLimit = null;
+        release();
+      }
+      this._releaseInflight();
+    };
+    try {
+      let parsed;
+      try { parsed = wire.parseRequest(f.body); }
+      catch (e) { this._sendRst(sock, f, 'BAD_REQUEST: parse request: ' + e.message); return; }
+      const key = parsed.serviceKey + '#' + parsed.methodName;
+      const auth = this._authorize(f, parsed);
+      if (auth.code) {
+        this._log('warn', 'rpc auth rejected', {
+          requestId: String(f.requestId), service: parsed.serviceKey,
+          method: parsed.methodName, code: auth.code,
         });
-      return;
+        this._sendRst(sock, f, auth.code + ': ' + auth.message);
+        return;
+      }
+      const slot = this._admitInflightLimits(parsed.serviceKey, parsed.methodName);
+      if (!slot.ok) {
+        this._log('warn', 'rpc reject: inflight limit full', {
+          requestId: String(f.requestId), service: parsed.serviceKey,
+          method: parsed.methodName, scope: slot.scope,
+        });
+        this._sendRst(sock, f, 'LIMIT: server busy');
+        return;
+      }
+      releaseLimit = slot.release || null;
+      if (!this._admitRateLimit(parsed)) {
+        this._sendRst(sock, f, 'LIMIT: rate limited'); return;
+      }
+      const bidiOpts = this._bidiHandlers.get(key);
+      if (bidiOpts) {
+        const recv = { newMsg: bidiOpts.newMsg, queue: [], waiters: [], closed: false };
+        bidiStreams.set(Number(f.streamId), recv);
+        const sender = this._makeSender(sock, f);
+        const ctx = this._callContext(f, parsed, auth.principal);
+        transferred = true;
+        Promise.resolve()
+          .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
+          .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
+          .finally(() => {
+            bidiStreams.delete(Number(f.streamId));
+            recv.closed = true;
+            while (recv.waiters.length) recv.waiters.shift()(null);
+            releaseStream();
+          });
+        return;
+      }
+      const streamH = this._streamHandlers.get(key);
+      if (streamH) {
+        const sender = this._makeSender(sock, f);
+        const ctx = this._callContext(f, parsed, auth.principal);
+        transferred = true;
+        Promise.resolve()
+          .then(() => callCtx.runWith(ctx,
+            () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
+          .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); })
+          .finally(() => releaseStream());
+        return;
+      }
+      this._sendRst(sock, f, 'BAD_REQUEST: no method ' + parsed.methodName);
+    } finally {
+      if (!transferred) releaseStream();
     }
-    const streamH = this._streamHandlers.get(key);
-    if (streamH) {
-      const sender = this._makeSender(sock, f);
-      const ctx = this._callContext(f, parsed, auth.principal);
-      Promise.resolve()
-        .then(() => callCtx.runWith(ctx,
-          () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
-        .catch((e) => { this._sendRst(sock, f, String(e && e.message || e)); });
-      return;
-    }
-    this._sendRst(sock, f, 'BAD_REQUEST: no method ' + parsed.methodName);
   }
 
   _deliverBidiData(f, bidiStreams) {

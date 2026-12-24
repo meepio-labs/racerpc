@@ -938,37 +938,85 @@ class Server:
             sender.error("SERIALIZE: provider does not accept " +
                          _serialize_type_name(f.serialize_type))
             return
+        if self._draining:
+            self._log("warn", "rpc reject: draining", requestId=f.request_id,
+                      streamId=f.stream_id)
+            sender = self._make_sender(conn, f, conn_lock)
+            sender.error("NETWORK: server draining")
+            return
+        if not self._acquire_inflight():
+            self._log("warn", "rpc reject: inflight full", requestId=f.request_id,
+                      streamId=f.stream_id, inflight=self.inflight())
+            sender = self._make_sender(conn, f, conn_lock)
+            sender.error("LIMIT: server busy")
+            return
+        # 流从 STREAM_OPEN 起占用一个全局在途名额，直到 handler 结束才归还；
+        # 服务/方法级额度按需求配置叠加，早退路径在 finally 统一归还。
+        released = [False]
+        limit_release = [None]
+
+        def _release_stream():
+            if released[0]:
+                return
+            released[0] = True
+            if limit_release[0] is not None:
+                limit_release[0]()
+            self._release_inflight()
+
+        transferred = [False]
         try:
-            parsed = wire.parse_request(f.body)
-        except Exception as e:
+            try:
+                parsed = wire.parse_request(f.body)
+            except Exception as e:
+                sender = self._make_sender(conn, f, conn_lock)
+                sender.error("BAD_REQUEST: parse request: " + str(e))
+                return
+            key = parsed.service_key + "#" + parsed.method_name
+            principal, code, message = self._authorize(f, parsed)
+            if code:
+                self._log("warn", "rpc auth rejected", service=parsed.service_key,
+                          method=parsed.method_name, requestId=f.request_id, code=code)
+                sender = self._make_sender(conn, f, conn_lock)
+                sender.error(code + ": " + message)
+                return
+            scope, release, admitted = self._admit_inflight_limits(
+                parsed.service_key, parsed.method_name)
+            if not admitted:
+                self._log("warn", "rpc reject: inflight limit full",
+                          service=parsed.service_key, method=parsed.method_name,
+                          scope=scope, requestId=f.request_id)
+                sender = self._make_sender(conn, f, conn_lock)
+                sender.error("LIMIT: server busy")
+                return
+            limit_release[0] = release
+            if not self._admit_rate_limit(parsed):
+                sender = self._make_sender(conn, f, conn_lock)
+                sender.error("LIMIT: rate limited for " + parsed.service_key)
+                return
+            with self._lock:
+                bidi_h = self._bidi_handlers.get(key)
+                stream_h = self._stream_handlers.get(key)
+            if bidi_h is not None:
+                self._run_bidi(conn, f, conn_lock, bidi_streams, bidi_lock, parsed,
+                               bidi_h, principal, _release_stream)
+                transferred[0] = True
+                return
+            if stream_h is not None:
+                try:
+                    ex = self._get_executor()
+                    ex.submit(self._run_server_stream, conn, f, conn_lock, parsed,
+                              stream_h, principal, _release_stream)
+                    transferred[0] = True
+                except RuntimeError:
+                    sender = self._make_sender(conn, f, conn_lock)
+                    sender.error("NETWORK: server shutting down")
+                return
             sender = self._make_sender(conn, f, conn_lock)
-            sender.error("parse: " + str(e))
-            return
-        key = parsed.service_key + "#" + parsed.method_name
-        principal, code, message = self._authorize(f, parsed)
-        if code:
-            self._log("warn", "rpc auth rejected", service=parsed.service_key,
-                      method=parsed.method_name, requestId=f.request_id, code=code)
-            sender = self._make_sender(conn, f, conn_lock)
-            sender.error(code + ": " + message)
-            return
-        if not self._admit_rate_limit(parsed):
-            sender = self._make_sender(conn, f, conn_lock)
-            sender.error("LIMIT: rate limited for " + parsed.service_key)
-            return
-        with self._lock:
-            bidi_h = self._bidi_handlers.get(key)
-            stream_h = self._stream_handlers.get(key)
-        if bidi_h is not None:
-            self._run_bidi(conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
-                           principal)
-            return
-        if stream_h is not None:
-            self._run_server_stream(conn, f, conn_lock, parsed, stream_h, principal)
-            return
-        sender = self._make_sender(conn, f, conn_lock)
-        sender.error("BAD_REQUEST: no method " + parsed.method_name +
-                     " on " + parsed.service_key)
+            sender.error("BAD_REQUEST: no method " + parsed.method_name +
+                         " on " + parsed.service_key)
+        finally:
+            if not transferred[0]:
+                _release_stream()
 
     def _make_sender(self, conn, f, conn_lock):
         return StreamSender(conn, f.stream_id, f.request_id,
@@ -986,7 +1034,8 @@ class Server:
         ctx.method_name = parsed.method_name
         return ctx
 
-    def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h, principal=""):
+    def _run_server_stream(self, conn, f, conn_lock, parsed, stream_h, principal="",
+                           release=None):
         sender = self._make_sender(conn, f, conn_lock)
         ctx = self._call_context(f, parsed, principal)
         start = time.time()
@@ -1009,9 +1058,11 @@ class Server:
             metrics.server_request_done(parsed.service_key, parsed.method_name,
                                          result, start)
             metrics.server_request_end()
+            if release is not None:
+                release()
 
     def _run_bidi(self, conn, f, conn_lock, bidi_streams, bidi_lock, parsed, bidi_h,
-                  principal=""):
+                  principal="", release=None):
         recv = BidiReceiver(bidi_h.new_client_message)
         with bidi_lock:
             bidi_streams[f.stream_id] = recv
@@ -1044,6 +1095,8 @@ class Server:
                 metrics.server_request_done(parsed.service_key,
                                              parsed.method_name, result_box[0], start)
                 metrics.server_request_end()
+                if release is not None:
+                    release()
 
         threading.Thread(target=_worker, daemon=True).start()
 

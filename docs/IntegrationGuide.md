@@ -264,7 +264,7 @@ rpc:
 
 上例中，一个 Java Provider 实例的所有 OrderService 方法合计最多占 32 个名额，其中导出最多占 5 个。native、grpc-standard 和 thrift 访问同一服务方法时共用名额。任一并发上限或业务队列已满即拒绝。RACE 返回 `LIMIT`，标准 gRPC 返回 `RESOURCE_EXHAUSTED`，Thrift 返回带 `LIMIT:` 前缀的应用异常。服务端单连接限制按实际入站连接计数，同一客户端进程建立的两条连接分别计数。
 
-Go、Python 和 Node.js 提供同一维度的并发隔离，通过启动前 API 配置。Go 用 `SetServiceMaxInflight(serviceKey, n)` 与 `SetMethodMaxInflight(serviceKey, methodName, n)`，Python 用 `set_service_max_inflight` 与 `set_method_max_inflight`，Node.js 用 `setServiceMaxInflight` 与 `setMethodMaxInflight`。判定顺序是先取 `服务键#方法名` 的方法级配额，没有配置时回落到服务级配额，两者都没有配置才只受全局 inflight 上限约束。溢出统一返回 `LIMIT: server busy`，与全局在途上限的错误码一致。方法级和服务级在途数分别上报 `rpc_server_method_inflight{service,method}` 和 `rpc_server_service_inflight{service}`，与 Java 同名同标签。当前实现覆盖 unary 请求，流式请求仍只受全局在途上限约束。
+Go、Python 和 Node.js 提供同一维度的并发隔离，通过启动前 API 配置。Go 用 `SetServiceMaxInflight(serviceKey, n)` 与 `SetMethodMaxInflight(serviceKey, methodName, n)`，Python 用 `set_service_max_inflight` 与 `set_method_max_inflight`，Node.js 用 `setServiceMaxInflight` 与 `setMethodMaxInflight`。判定顺序是先取 `服务键#方法名` 的方法级配额，没有配置时回落到服务级配额，两者都没有配置才只受全局 inflight 上限约束。溢出统一返回 `LIMIT: server busy`，与全局在途上限的错误码一致；流式请求通过 `STREAM_RST` 携带同一错误串。方法级和服务级在途数分别上报 `rpc_server_method_inflight{service,method}` 和 `rpc_server_service_inflight{service}`，与 Java 同名同标签。unary 与流式请求共用这套配额，流从 `STREAM_OPEN` 起占用一个名额，直到业务 handler 结束才归还。
 
 方法处理超时优先于接口配置，其次取实例默认值；显式设为 0 可关闭该层继承的处理超时。计时从业务线程开始处理请求，到序列化返回值为止。等待者收到超时后，仍在运行的业务继续计入并发，直到真正退出。Consumer 的 `timeout-millis` 单独控制等待响应的时长。客户端连接池按目标地址复用连接；达到上限会回收最久未使用的空闲连接，全部繁忙时返回 `LIMIT`。每条出站连接的待响应数包含 unary 与尚未结束的流。
 

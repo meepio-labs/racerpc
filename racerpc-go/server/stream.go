@@ -26,6 +26,7 @@ type StreamHandlerWithContext interface {
 // Send 推 STREAM_DATA（body=裸 protobuf 字节，sequence 递增），Close 推 STREAM_CLOSE。
 type StreamSender struct {
 	conn             net.Conn
+	cs               *connState
 	streamID         int32
 	requestID        int64
 	consistency      frame.ConsistencyLevel
@@ -53,7 +54,7 @@ func (s *StreamSender) Send(msg proto.Message) error {
 		Sequence:         s.sequence,
 		Body:             body,
 	}
-	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
+	return writeConn(s.conn, s.cs, f, s.compress, s.compressMinBytes)
 }
 
 func (s *StreamSender) Close() error {
@@ -64,7 +65,7 @@ func (s *StreamSender) Close() error {
 		StreamID:         s.streamID,
 		RequestID:        s.requestID,
 	}
-	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
+	return writeConn(s.conn, s.cs, f, s.compress, s.compressMinBytes)
 }
 
 func (s *StreamSender) Error(err error) error {
@@ -76,23 +77,30 @@ func (s *StreamSender) Error(err error) error {
 		RequestID:        s.requestID,
 		Attachments:      map[string]string{"error": err.Error()},
 	}
-	return writeConn(s.conn, f, s.compress, s.compressMinBytes)
+	return writeConn(s.conn, s.cs, f, s.compress, s.compressMinBytes)
 }
 
-func writeConn(conn net.Conn, f *frame.Frame, compress frame.CompressType, minBytes int) error {
+// writeConn 与 writeFrame 共用 connState.writeMu，保证流式推送、心跳 PONG 和 unary 响应
+// 在同一连接上不会交织成半帧。
+func writeConn(conn net.Conn, cs *connState, f *frame.Frame, compress frame.CompressType, minBytes int) error {
 	frame.MaybeCompress(f, compress, minBytes)
 	wire, err := frame.Encode(f)
 	if err != nil {
 		return err
 	}
+	if cs != nil {
+		cs.writeMu.Lock()
+		defer cs.writeMu.Unlock()
+	}
 	_, err = conn.Write(wire)
 	return err
 }
 
-func (s *Server) newStreamSender(conn net.Conn, f *frame.Frame) *StreamSender {
+func (s *Server) newStreamSender(conn net.Conn, cs *connState, f *frame.Frame) *StreamSender {
 	compress, minBytes := s.compressionSettings()
 	return &StreamSender{
 		conn:             conn,
+		cs:               cs,
 		streamID:         f.StreamID,
 		requestID:        f.RequestID,
 		consistency:      f.ConsistencyLevel,
@@ -108,44 +116,85 @@ func (s *Server) RegisterStream(serviceKey, methodName string, h StreamHandler) 
 	s.mu.Unlock()
 }
 
-// handleStream 处理 STREAM_OPEN 帧（与 Java handleStreamOpen 对齐）。
-func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
+// startStream 在 read loop 线程完成解析、认证和服务/方法准入，随后把业务 handler 放到
+// 独立 goroutine，避免长流阻塞同连接的 PONG 与其他请求。早退路径只归还全局在途名额，
+// 进入 goroutine 后由 releaseStream 统一归还服务/方法额度和全局在途。
+func (s *Server) startStream(conn net.Conn, cs *connState, f *frame.Frame) {
 	parsed, err := wire.ParseRequest(f.Body)
 	if err != nil {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(err)
+		s.rejectStream(conn, cs, f, "BAD_REQUEST", "parse request: "+err.Error())
+		s.releaseInflight()
 		return
 	}
+	key := parsed.ServiceKey + "#" + parsed.MethodName
 	s.mu.RLock()
-	h, ok := s.streamHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
+	bidiHandler, isBidi := s.bidiHandlers[key]
+	streamHandler, isStream := s.streamHandlers[key]
 	s.mu.RUnlock()
+
 	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
 	if code != "" {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{code + ": " + message})
+		s.log().Warn("rpc auth rejected", "requestId", f.RequestID, "service", parsed.ServiceKey,
+			"method", parsed.MethodName, "code", code)
+		s.rejectStream(conn, cs, f, code, message)
+		s.releaseInflight()
+		return
+	}
+	releaseLimit, scope, admitted := s.admitInflightLimits(parsed.ServiceKey, parsed.MethodName)
+	if !admitted {
+		s.log().Warn("rpc reject: inflight limit full", "requestId", f.RequestID,
+			"service", parsed.ServiceKey, "method", parsed.MethodName,
+			"scope", scope, "inflight", s.InFlight())
+		s.rejectStream(conn, cs, f, "LIMIT", "server busy")
+		s.releaseInflight()
 		return
 	}
 	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{"LIMIT: rate limited for " + parsed.ServiceKey})
+		s.rejectStream(conn, cs, f, "LIMIT", "rate limited for "+parsed.ServiceKey)
+		if releaseLimit != nil {
+			releaseLimit()
+		}
+		s.releaseInflight()
 		return
 	}
-	if !ok {
-		sender := s.newStreamSender(conn, f)
-		sender.Error(&streamErr{"BAD_REQUEST: no method " + parsed.MethodName + " on " + parsed.ServiceKey})
+	if !isBidi && !isStream {
+		s.rejectStream(conn, cs, f, "BAD_REQUEST", "no method "+parsed.MethodName+" on "+parsed.ServiceKey)
+		if releaseLimit != nil {
+			releaseLimit()
+		}
+		s.releaseInflight()
 		return
 	}
-	sender := s.newStreamSender(conn, f)
-	var err2 error
-	if sh, ok := h.(StreamHandlerWithContext); ok {
-		err2 = sh.HandleWithContext(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal),
-			parsed.ParamTypes, parsed.ParamBytes, sender)
-	} else {
-		err2 = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
+	releaseStream := func() {
+		if releaseLimit != nil {
+			releaseLimit()
+		}
+		s.releaseInflight()
 	}
-	if err2 != nil {
-		sender.Error(err2)
+	if isBidi {
+		s.runBidiStream(conn, cs, f, parsed, bidiHandler, principal, releaseStream)
+		return
 	}
+	s.runServerStream(conn, cs, f, parsed, streamHandler, principal, releaseStream)
+}
+
+// runServerStream 异步执行 server-streaming handler，流结束才归还 inflight 与配额。
+func (s *Server) runServerStream(conn net.Conn, cs *connState, f *frame.Frame,
+	parsed *wire.ParsedRequest, h StreamHandler, principal string, releaseStream func()) {
+	sender := s.newStreamSender(conn, cs, f)
+	go func() {
+		defer releaseStream()
+		var err error
+		if sh, ok := h.(StreamHandlerWithContext); ok {
+			err = sh.HandleWithContext(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal),
+				parsed.ParamTypes, parsed.ParamBytes, sender)
+		} else {
+			err = h.Handle(parsed.ParamTypes, parsed.ParamBytes, sender)
+		}
+		if err != nil {
+			_ = sender.Error(err)
+		}
+	}()
 }
 
 type streamErr struct{ msg string }
