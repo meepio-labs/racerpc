@@ -101,6 +101,8 @@ public class RpcServer {
     private volatile List<UnaryAdmission> admissions = Collections.emptyList();
     private volatile Authenticator authenticator;
     private volatile AccessPolicy accessPolicy = AccessPolicy.ALLOW_ALL;
+    private volatile boolean requireAuthentication;
+    private volatile boolean warnOnDisabledAuthentication = true;
 
     public void setAdmissions(List<UnaryAdmission> values) {
         admissions = Collections.unmodifiableList(new java.util.ArrayList<>(values));
@@ -124,6 +126,19 @@ public class RpcServer {
     /** 当前是否启用了认证。 */
     public boolean isAuthenticationEnabled() {
         return authenticator != null;
+    }
+
+    /**
+     * 要求启动时必须已配置 {@link Authenticator}。开启后未配置认证会让启动直接失败，
+     * 避免把“忘记接入认证”的进程当作正常实例对外提供服务。
+     */
+    public void setRequireAuthentication(boolean requireAuthentication) {
+        this.requireAuthentication = requireAuthentication;
+    }
+
+    /** 未配置认证时是否在启动阶段打告警。默认开启。 */
+    public void setWarnOnDisabledAuthentication(boolean warnOnDisabledAuthentication) {
+        this.warnOnDisabledAuthentication = warnOnDisabledAuthentication;
     }
 
     private boolean requiresRoute() {
@@ -261,8 +276,28 @@ public class RpcServer {
      * filter 可通过 sendBackHook 回写拒绝响应。
      */
     public void start(int port, final Consumer<Frame> frameFilter) {
+        checkAuthenticationOnStart(port);
         transportServer.bind(port, withAllowedSerializers(frameFilter == null ? this::submit : frameFilter));
         log.info("rpc server started on port {}", transportServer.boundPort());
+    }
+
+    /**
+     * 未配置认证时的启动兜底。强制模式直接启动失败，默认模式留一条告警，
+     * 让“服务在无认证状态下对外可达”这件事在日志里可见。
+     */
+    private void checkAuthenticationOnStart(int port) {
+        if (authenticator != null) {
+            return;
+        }
+        if (requireAuthentication) {
+            throw new IllegalStateException("authentication is required but no Authenticator is configured;"
+                    + " register an Authenticator or turn require-auth off (rpc.security.require-auth)");
+        }
+        if (warnOnDisabledAuthentication) {
+            log.warn("rpc server starts without authentication: every caller that reaches port {} is accepted;"
+                    + " register an Authenticator or enable rpc.security.require-auth to enforce it",
+                    transportServer.isActive() ? transportServer.boundPort() : port);
+        }
     }
 
     private Consumer<Frame> withAllowedSerializers(Consumer<Frame> next) {

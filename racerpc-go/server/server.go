@@ -112,7 +112,7 @@ type Server struct {
 	closed    bool
 	logger    *slog.Logger
 	// tracer 是链路追踪钩子，nil 表示不采集。provider 在每个 unary 请求上
-	// 用上游 traceId 开启一个服务端 span，并把新的 spanId 写进 handler 上下文。
+	// 用上游 traceId 开启一个服务端 span，spanId 沿用请求里的值并写进 handler 上下文。
 	tracer racetrace.Tracer
 	// 活跃连接集合（供 DisconnectAll 测试/运维用：强制断开所有 client）
 	conns map[net.Conn]*connState
@@ -126,6 +126,9 @@ type Server struct {
 	// 调用方认证与授权（默认关闭）。
 	authenticator Authenticator
 	accessPolicy  AccessPolicy
+	// 未配置认证时的启动兜底：requireAuth 打开时 Start 直接失败，默认只打告警。
+	requireAuth        bool
+	warnOnDisabledAuth bool
 	// 出站正文压缩（默认关闭）。compressMinBytes<0 使用 frame.DefaultCompressMinBytes，0 表示所有非空 body 都可压缩。
 	compress         frame.CompressType
 	compressMinBytes int
@@ -156,6 +159,7 @@ func New(addr string) *Server {
 		bidiRecvQueue:       defaultBidiRecvQueueSize,
 		bidiRecvBufferBytes: defaultBidiRecvBufferBytes,
 		maxConnections:      defaultMaxConnections,
+		warnOnDisabledAuth:  true,
 	}
 	s.drainCond = sync.NewCond(&s.drainMu)
 	s.logger = rpclog.DefaultLogger()
@@ -638,6 +642,10 @@ func localAdvertiseHost() string {
 
 // Start 开始监听并接受连接。
 func (s *Server) Start() error {
+	if err := s.checkAuthentication(); err != nil {
+		s.log().Error("rpc start rejected", "addr", s.addr, "err", err)
+		return err
+	}
 	s.mu.RLock()
 	compress := s.compress
 	tlsConfig := s.tlsConfig

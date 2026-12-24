@@ -110,6 +110,9 @@ class Server {
     // 调用方认证与授权（默认关闭）。
     this._authenticator = null;
     this._accessPolicy = null;
+    // 未配置认证时的启动兜底：requireAuth 打开时 start() 失败，默认只打告警。
+    this._requireAuth = opts.requireAuth === true;
+    this._warnOnDisabledAuth = opts.warnOnDisabledAuth !== false;
     this._ln = null;
     this._actualAddr = null;
     // 默认 WARN 级别写 stderr，setLogger(fn) 可注入 fn(level, msg, fields)。
@@ -196,6 +199,28 @@ class Server {
   setAccessPolicy(fn) { this._accessPolicy = typeof fn === 'function' ? fn : null; }
 
   isAuthenticationEnabled() { return this._authenticator !== null; }
+
+  /** 要求 start() 前必须配置 authenticator；未配置时启动失败而不是静默放行。 */
+  setRequireAuth(require) { this._requireAuth = require === true; }
+
+  /** 未配置认证时是否在启动阶段打告警，默认开启。 */
+  setWarnOnDisabledAuth(warn) { this._warnOnDisabledAuth = warn !== false; }
+
+  // 返回非 null 表示必须拒绝启动；没有认证但允许启动时留一条告警。
+  _checkAuthenticationOnStart(addr) {
+    if (this._authenticator) return null;
+    if (this._requireAuth) {
+      return new Error('authentication is required but no authenticator is configured;'
+        + ' call setAuthenticator or turn requireAuth off');
+    }
+    if (this._warnOnDisabledAuth) {
+      this._log('warn', 'rpc server starts without authentication', {
+        addr,
+        hint: 'call setAuthenticator or enable requireAuth to enforce it',
+      });
+    }
+    return null;
+  }
 
   /**
    * 由入站帧构造 handler 可见的调用上下文。认证通过时 caller 用可信 principal
@@ -457,6 +482,11 @@ class Server {
 
   start(addr = { host: '127.0.0.1', port: 0 }) {
     return new Promise((resolve, reject) => {
+      const authGuard = this._checkAuthenticationOnStart(addr);
+      if (authGuard) {
+        reject(authGuard);
+        return;
+      }
       if (this._tlsOptions) {
         this._ln = tls.createServer(this._tlsOptions, (sock) => this._serve(sock));
         // TLS 回调在握手完成后才触发，原始连接先在这里占位，避免握手连接绕过上限。

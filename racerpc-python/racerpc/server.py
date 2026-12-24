@@ -407,7 +407,7 @@ class Server:
 
     def __init__(self, addr, tls_config=None, compress_type=frame.COMPRESS_NONE,
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES, logger=None,
-                 tracer=None):
+                 tracer=None, require_auth=False, warn_on_disabled_auth=True):
         self.addr = addr
         self._tls_config = tls_config
         self._tls_context = None
@@ -427,6 +427,9 @@ class Server:
         # 调用方认证与授权（默认关闭）
         self._authenticator = None
         self._access_policy = None
+        # 未配置认证时的启动兜底：require_auth 打开时 start() 失败，默认只打告警。
+        self._require_auth = bool(require_auth)
+        self._warn_on_disabled_auth = bool(warn_on_disabled_auth)
         # 默认 WARN 级别写 stderr，set_logger 可替换。
         self._logger = logger if logger is not None else default_logger()
         self._tracer = tracer
@@ -516,6 +519,26 @@ class Server:
 
     def is_authentication_enabled(self):
         return self._authenticator is not None
+
+    def set_require_auth(self, require):
+        """要求 start() 前必须配置 authenticator；未配置时启动失败而不是静默放行。"""
+        self._require_auth = bool(require)
+
+    def set_warn_on_disabled_auth(self, warn):
+        """未配置认证时是否在启动阶段打告警，默认开启。"""
+        self._warn_on_disabled_auth = bool(warn)
+
+    def _check_authentication_on_start(self):
+        if self._authenticator is not None:
+            return
+        if self._require_auth:
+            raise RuntimeError(
+                "authentication is required but no authenticator is configured;"
+                " call set_authenticator or turn require_auth off")
+        if self._warn_on_disabled_auth:
+            self._log("warn", "rpc server starts without authentication",
+                      addr=self.addr,
+                      hint="call set_authenticator or enable require_auth to enforce it")
 
     def _authorize(self, f, parsed):
         """执行认证与授权，返回 (principal, code, message)；code 为空表示通过。
@@ -821,6 +844,7 @@ class Server:
             return True
 
     def start(self):
+        self._check_authentication_on_start()
         if self._tls_config is not None and self._tls_config.enabled:
             self._tls_context = self._tls_config.create_server_context()
         try:

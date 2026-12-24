@@ -93,9 +93,8 @@ public class JavaGoConformanceTest {
         Process p = new ProcessBuilder(CONFORMANCE_BIN, "-mode=server", "-port=" + port)
                 .redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-        String ready = br.readLine();
+        String ready = ConformanceProcessOutput.awaitReady(br);
         assertNotNull("no READY from go server", ready);
-        assertTrue("expected READY, got: " + ready, ready.startsWith("READY "));
         try {
             SerializerFactory sf = new SerializerFactory();
             sf.setDefaultType(SerializeType.PROTOBUF);
@@ -177,9 +176,8 @@ public class JavaGoConformanceTest {
         Process p = new ProcessBuilder(CONFORMANCE_BIN, "-mode=server", "-port=" + port, "-compress=gzip")
                 .redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-        String ready = br.readLine();
+        String ready = ConformanceProcessOutput.awaitReady(br);
         assertNotNull("no READY from go server", ready);
-        assertTrue("expected READY, got: " + ready, ready.startsWith("READY "));
         try {
             SerializerFactory sf = new SerializerFactory();
             sf.setDefaultType(SerializeType.PROTOBUF);

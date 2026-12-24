@@ -355,6 +355,22 @@ c = Client((host, port), metadata={"authToken": "orders-token", "caller": "order
 
 四个 SDK 的 `metadata` 会与本次调用的路由键合并，框架写入的 `serviceKey`、`methodName` 覆盖同名键。认证器和授权策略在请求线程同步执行，应快速返回，需要远程校验时在实现内部缓存结果。标准 gRPC 入口把这两个错误分别映射为 `UNAUTHENTICATED` 和 `PERMISSION_DENIED`，Thrift 客户端收到以 `UNAUTHORIZED:` 或 `FORBIDDEN:` 开头的应用异常。
 
+### 未配置认证时的启动兜底
+
+认证关闭时 Provider 接受任何能连上端口的调用方。为了不让这种情况只存在于代码阅读里，四个 SDK 在启动阶段都会检查一次：
+
+- 默认放行并打一条 `rpc server starts without authentication` 告警，带上监听地址。
+- 打开强制开关后，未配置认证器直接启动失败，进程不会进入可服务状态。
+
+| SDK | 强制开关 | 关闭告警 |
+| --- | --- | --- |
+| Java | `rpc.security.require-auth=true`，或 `RpcServer.setRequireAuthentication(true)` | `rpc.security.warn-on-disabled=false` |
+| Go | `Server.SetRequireAuthentication(true)` | `Server.SetWarnOnDisabledAuthentication(false)` |
+| Python | `Server(..., require_auth=True)` 或 `Server.set_require_auth(True)` | `Server(..., warn_on_disabled_auth=False)` |
+| Node.js | `new Server({ requireAuth: true })` 或 `Server.setRequireAuth(true)` | `new Server({ warnOnDisabledAuth: false })` |
+
+Java 的强制开关在 `start()` 里生效，覆盖单端口与 `rpc.provider.listeners` 多协议监听两种形态。生产环境建议打开强制开关，让漏配认证在部署阶段暴露。
+
 ### 调用上下文与 metadata 透传
 
 `traceId`、`spanId`、`grayTag`、`tenantId` 和任意扩展 key 都写入 RACE attachments，四个 SDK 使用同一组 key。跨语言调用不需要额外转换，Go 客户端写入的值可以在 Java Provider 的 `InvocationContext` 里读到。框架另外写入 `serviceKey`、`methodName`，认证通过后用可信主体名覆盖 `caller`。
