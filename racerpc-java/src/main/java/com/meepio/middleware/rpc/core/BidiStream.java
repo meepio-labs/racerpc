@@ -20,6 +20,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -30,6 +31,8 @@ public final class BidiStream<T> implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(BidiStream.class);
     public static final int DEFAULT_INBOUND_QUEUE_SIZE = 64;
+    /** 每条流未读正文的累计字节上限，与 Go / Python / Node.js 的 32 MiB 对齐。 */
+    public static final long DEFAULT_INBOUND_BUFFER_BYTES = 32L * 1024 * 1024;
 
     /** 发送等待出站缓冲可写的默认上限。 */
     public static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 10_000L;
@@ -44,6 +47,8 @@ public final class BidiStream<T> implements AutoCloseable {
     private final long writeTimeoutMillis;
     private final Consumer<BidiStream<?>> cleanup;
     private final BlockingQueue<Frame> inbound;
+    private final long inboundByteLimit;
+    private final AtomicLong inboundBytes = new AtomicLong();
     private final AtomicInteger sequence = new AtomicInteger();
     private final AtomicBoolean sendClosed = new AtomicBoolean();
     private final AtomicBoolean terminal = new AtomicBoolean();
@@ -55,12 +60,15 @@ public final class BidiStream<T> implements AutoCloseable {
     BidiStream(Transport transport, Serializer serializer, Class<T> responseType,
                int streamId, long requestId, SerializeType serializeType,
                ConsistencyLevel consistencyLevel, long writeTimeoutMillis,
-               int inboundQueueSize, Consumer<BidiStream<?>> cleanup) {
+               int inboundQueueSize, long inboundBufferBytes, Consumer<BidiStream<?>> cleanup) {
         if (transport == null || serializer == null || responseType == null || cleanup == null) {
             throw new IllegalArgumentException("bidi stream requires transport, serializer, response type and cleanup");
         }
         if (inboundQueueSize <= 0) {
             throw new IllegalArgumentException("bidi receive queue size must be positive");
+        }
+        if (inboundBufferBytes <= 0) {
+            throw new IllegalArgumentException("bidi receive buffer bytes must be positive");
         }
         this.transport = transport;
         this.serializer = serializer;
@@ -71,6 +79,7 @@ public final class BidiStream<T> implements AutoCloseable {
         this.consistencyLevel = consistencyLevel;
         this.writeTimeoutMillis = writeTimeoutMillis;
         this.inbound = new LinkedBlockingQueue<Frame>(inboundQueueSize);
+        this.inboundByteLimit = inboundBufferBytes;
         this.cleanup = cleanup;
     }
 
@@ -132,6 +141,7 @@ public final class BidiStream<T> implements AutoCloseable {
                 throw new RpcException(RpcErrorCode.NETWORK, "interrupted while waiting for bidi data", e);
             }
             if (frame != null) {
+                releaseInbound(inboundSize(frame));
                 switch (frame.getFrameType()) {
                     case STREAM_DATA:
                         try {
@@ -182,18 +192,25 @@ public final class BidiStream<T> implements AutoCloseable {
         if (terminal.get()) {
             return;
         }
+        long inboundSize = inboundSize(frame);
+        if (!reserveInbound(inboundSize)) {
+            failAfterDrain(new RpcException(RpcErrorCode.LIMIT, "bidi receive buffer full"), true);
+            return;
+        }
         if (type == FrameType.STREAM_CLOSE) {
             terminate();
         } else if (type == FrameType.STREAM_RST) {
             terminate();
         }
         if (!inbound.offer(frame)) {
+            releaseInbound(inboundSize);
             if (type == FrameType.STREAM_DATA) {
                 failAfterDrain(new RpcException(RpcErrorCode.LIMIT, "bidi receive queue full"), true);
                 return;
             }
             // 终止帧必须对调用方可见，丢弃尚未消费的数据以保留最终状态。
             inbound.clear();
+            inboundBytes.set(0L);
             inbound.offer(frame);
         }
     }
@@ -292,6 +309,7 @@ public final class BidiStream<T> implements AutoCloseable {
         failure = error;
         if (!drainInbound) {
             inbound.clear();
+            inboundBytes.set(0L);
         }
         cancelTimeout();
         cleanup.accept(this);
@@ -304,6 +322,31 @@ public final class BidiStream<T> implements AutoCloseable {
         if (terminal.compareAndSet(false, true)) {
             cancelTimeout();
             cleanup.accept(this);
+        }
+    }
+
+    private static long inboundSize(Frame frame) {
+        if (frame.getFrameType() != FrameType.STREAM_DATA || frame.getBody() == null) {
+            return 0L;
+        }
+        return frame.getBody().length;
+    }
+
+    private boolean reserveInbound(long size) {
+        if (size <= 0) {
+            return true;
+        }
+        long next = inboundBytes.addAndGet(size);
+        if (next <= inboundByteLimit) {
+            return true;
+        }
+        inboundBytes.addAndGet(-size);
+        return false;
+    }
+
+    private void releaseInbound(long size) {
+        if (size > 0) {
+            inboundBytes.updateAndGet(current -> Math.max(0L, current - size));
         }
     }
 

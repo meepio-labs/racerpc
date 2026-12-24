@@ -686,8 +686,11 @@ Java Consumer 在打开流之前调用 `RpcClient.setStreamRecvQueue(64)`，Prov
 
 ```java
 client.setStreamRecvQueue(64);
+client.setStreamRecvBufferBytes(32L * 1024 * 1024);
 server.setBidiRecvQueue(64);
 ```
+
+Java Consumer 的入站队列同样有 32 MiB 累计正文字节预算，`RpcClient.setStreamRecvBufferBytes` 可调。超限后已缓存消息仍可读完，随后 `receive` 以 `LIMIT: bidi receive buffer full` 结束该流并回 `STREAM_RST`，同连接上的 unary 与其他流不受影响。
 
 Java、Go、Python 与 Node.js 的 Provider 另有按字节计的缓存预算，默认 32 MiB。单帧正文上限 10 MiB，只限制条数时一条流最多可缓存约 640 MiB，字节预算用于封住这个口子：入队累计、取走即归还，超限以 `LIMIT: bidi receive buffer full` 结束该流。`RpcServer.setBidiRecvBufferBytes`、`Server.SetBidiRecvBufferBytes`、`Server.set_bidi_recv_buffer_bytes` 与 `Server.setBidiRecvBufferBytes` 可调，修改只对之后打开的流生效。
 
