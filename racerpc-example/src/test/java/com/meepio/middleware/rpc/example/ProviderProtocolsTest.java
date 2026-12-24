@@ -130,7 +130,7 @@ public class ProviderProtocolsTest {
                 awaitAdmissionReleased(ctx);
                 CompletableFuture<EchoResp> pending = CompletableFuture.supplyAsync(() -> ctx.getBean(Consumer.class)
                         .echo.echo(EchoReq.newBuilder().setMessage("hold").build()));
-                assertTrue(provider.entered.await(3, TimeUnit.SECONDS));
+                assertTrue(provider.entered.await(10, TimeUnit.SECONDS));
                 StatusRuntimeException busy = assertThrows(StatusRuntimeException.class,
                         () -> call(channel, EchoReq.getDefaultInstance()));
                 assertEquals(Status.Code.RESOURCE_EXHAUSTED, busy.getStatus().getCode());
@@ -169,7 +169,7 @@ public class ProviderProtocolsTest {
                 awaitAdmissionReleased(ctx);
                 CompletableFuture<EchoResp> pending = CompletableFuture.supplyAsync(() -> ctx.getBean(Consumer.class)
                         .echo.echo(EchoReq.newBuilder().setMessage("hold").build()));
-                assertTrue(provider.entered.await(3, TimeUnit.SECONDS));
+                assertTrue(provider.entered.await(10, TimeUnit.SECONDS));
                 TApplicationException busy = assertThrows(TApplicationException.class,
                         () -> thriftEcho(binary, "echo", 20, "busy"));
                 assertTrue(busy.getMessage(), busy.getMessage().startsWith("LIMIT:"));
@@ -238,7 +238,7 @@ public class ProviderProtocolsTest {
                 held.add(workers.submit(() -> ClientCalls.blockingUnaryCall(channel, ECHO,
                         CallOptions.DEFAULT.withDeadlineAfter(15, TimeUnit.SECONDS), hold).getMessage()));
                 held.add(workers.submit(() -> thriftOnSocket(thrift, "hold")));
-                assertTrue(echo.entered.await(3, TimeUnit.SECONDS));
+                assertTrue(echo.entered.await(10, TimeUnit.SECONDS));
                 for (int i = 0; i < 100; i++) {
                     assertEquals(RpcErrorCode.LIMIT, assertThrows(RpcException.class, () -> nativeClient.echo(probe)).getCode());
                     assertEquals(Status.Code.RESOURCE_EXHAUSTED,

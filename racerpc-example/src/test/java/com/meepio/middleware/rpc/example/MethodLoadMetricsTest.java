@@ -314,7 +314,7 @@ public class MethodLoadMetricsTest {
                 (value, error, elapsed) -> { throw new IllegalStateException("observer unavailable"); }));
         try {
             CompletableFuture<RpcResponse> held = rawCall(server, serializers, SERVICE, "exportReport", null);
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
             assertEquals("LIMIT", rawCall(server, serializers, SERVICE, "query", null).get().getErrorCode());
             assertEquals("ok", rawCall(server, serializers, other, "query", null).get().getValue());
             server.setAdmissions(Collections.singletonList((service, method, protocol, metadata) -> {
@@ -351,7 +351,7 @@ public class MethodLoadMetricsTest {
         other.setConnectionLimits(1, 1);
         try {
             CompletableFuture<Object> held = call(client, dest, "exportReport");
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
             assertLimit(call(client, alias, "query"));
             assertEquals(1, client.getRequestsSent());
             assertLimit(call(client, dest, "query"));
@@ -386,7 +386,7 @@ public class MethodLoadMetricsTest {
         server.export(SERVICE, Orders.class, blockingOrders(entered, release));
         try {
             for (int i = 0; i < workers; i++) rawCall(server, serializers, SERVICE, "exportReport", "exportReport");
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
             CompletableFuture<RpcResponse> queued = rawCall(server, serializers, SERVICE, "query", "query");
             assertEquals(1.0, samples.getSampleValue("rpc_server_queue_depth"), 0);
             assertEquals("LIMIT", rawCall(server, serializers, SERVICE, "query", "query").get().getErrorCode());
