@@ -44,14 +44,13 @@ public class RpcStreamTest {
         server.setSendBackHook(new NativeResponseWriter());
 
         String serviceKey = ServiceKeyUtil.build("default", "stream.HelloStream", "1.0.0");
-        // Provider：推送 3 条消息后 close
+        // Provider：推送 3 条消息后正常返回，由框架自动发送 STREAM_CLOSE
         server.exportStream(serviceKey, new StreamService<HelloService.HelloReq, HelloService.HelloResp>() {
             @Override
             public void handle(HelloService.HelloReq req, StreamSender sender) throws Exception {
                 for (int i = 1; i <= 3; i++) {
                     sender.send("msg-" + i + "-to-" + req.getName());
                 }
-                sender.close();
             }
         });
 

@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Provider 端流式推送器。业务方法收到此对象后，调用 send 推送数据分片，
- * 最后 close 表示流结束。异常调用 error 发送 STREAM_RST。
+ * close 表示流结束；handler 正常返回时框架也会自动调用 close。
+ * 异常调用 error 发送 STREAM_RST。close 与 error 只会生效一次。
  */
 public class StreamSender {
 

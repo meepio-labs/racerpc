@@ -34,7 +34,7 @@ func (b *bidiEchoHandler) Handle(recv *server.BidiReceiver, sender *server.Strea
 			return err
 		}
 	}
-	return sender.Close()
+	return nil
 }
 
 // 验证 bidi-streaming：client 发 3 条，server echo 回 3 条。
@@ -103,7 +103,7 @@ func (h *clientStreamSumHandler) Handle(recv *server.BidiReceiver, sender *serve
 	if err := sender.Send(&pb.EchoResp{Message: strconv.Itoa(count), From: "client-stream-sum"}); err != nil {
 		return err
 	}
-	return sender.Close()
+	return nil
 }
 
 func TestGoClientStreamSelfLoop(t *testing.T) {

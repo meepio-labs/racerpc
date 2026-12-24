@@ -26,7 +26,6 @@ class _BidiEchoHandler(srv_mod.BidiStreamHandler):
             if msg is None:  # client CloseSend
                 break
             sender.send(EchoResp(message=msg.message, **{"from": "bidi-echo"}))
-        sender.close()
 
 
 class _ClientStreamSumHandler(srv_mod.BidiStreamHandler):
@@ -41,14 +40,12 @@ class _ClientStreamSumHandler(srv_mod.BidiStreamHandler):
                 break
             count += 1
         sender.send(EchoResp(message=str(count), **{"from": "client-stream-sum"}))
-        sender.close()
 
 
 class _ServerStreamHandler(srv_mod.StreamHandler):
     def handle(self, param_types, param_bytes, sender):
         for m in ("s1", "s2", "s3"):
             sender.send(EchoResp(message=m, **{"from": "server-stream"}))
-        sender.close()
 
 
 class _SlowStreamHandler(srv_mod.StreamHandler):

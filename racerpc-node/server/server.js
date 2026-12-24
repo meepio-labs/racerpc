@@ -140,7 +140,8 @@ class Server {
     return encode(frame, this._compress, this._compressMinBytes);
   }
 
-  // server-streaming: handler(paramTypes, paramBytes, sender) -> Promise
+  // server-streaming: handler(paramTypes, paramBytes, sender[, ctx]) -> Promise
+  // 正常返回后框架自动发送 STREAM_CLOSE；handler 也可以提前 sender.close()。
   registerStream(serviceKey, methodName, handler) {
     this._streamHandlers.set(serviceKey + '#' + methodName, handler);
   }
@@ -828,7 +829,7 @@ class Server {
         transferred = true;
         Promise.resolve()
           .then(() => callCtx.runWith(ctx, () => bidiOpts.handle(recv, sender, ctx)))
-          .catch((e) => sender.error(e))
+          .then(() => sender.close(), (e) => sender.error(e))
           .finally(() => {
             bidiStreams.delete(Number(f.streamId));
             streamSenders.delete(Number(f.streamId));
@@ -847,7 +848,7 @@ class Server {
         Promise.resolve()
           .then(() => callCtx.runWith(ctx,
             () => streamH(parsed.paramTypes, parsed.paramBytes, sender, ctx)))
-          .catch((e) => sender.error(e))
+          .then(() => sender.close(), (e) => sender.error(e))
           .finally(() => {
             streamSenders.delete(Number(f.streamId));
             releaseStream();
