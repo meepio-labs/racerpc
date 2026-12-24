@@ -85,9 +85,8 @@ public class JavaNodeConformanceTest {
         Process p = new ProcessBuilder(NODE_BIN, CONFORMANCE_SCRIPT,
                 "-mode=server", "-port=" + port).redirectErrorStream(true).start();
         BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-        String ready = br.readLine();
+        String ready = ConformanceProcessOutput.awaitReady(br);
         assertNotNull("no READY from node server", ready);
-        assertTrue("expected READY, got: " + ready, ready.startsWith("READY "));
         try {
             SerializerFactory sf = new SerializerFactory();
             sf.setDefaultType(SerializeType.PROTOBUF);
