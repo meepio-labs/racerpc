@@ -3,6 +3,7 @@ module github.com/meepio-labs/racerpc/racerpc-go
 go 1.26.0
 
 require (
+	github.com/go-zookeeper/zk v1.0.4
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 	google.golang.org/protobuf v1.36.12
 )

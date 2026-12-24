@@ -11,6 +11,14 @@ jobs:
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Go ZooKeeper 集成用例读取该变量；本地不设置时相关用例自动跳过。
+      RACERPC_ZK_ADDR: 127.0.0.1:2181
+    services:
+      zookeeper:
+        image: zookeeper:3.9
+        ports:
+          - 2181:2181
     steps:
       - uses: actions/checkout@v4
 
