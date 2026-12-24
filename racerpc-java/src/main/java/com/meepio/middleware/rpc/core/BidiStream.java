@@ -31,6 +31,9 @@ public final class BidiStream<T> implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(BidiStream.class);
     private static final int DEFAULT_INBOUND_CAPACITY = 64;
 
+    /** 发送等待出站缓冲可写的默认上限。 */
+    public static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 10_000L;
+
     private final Transport transport;
     private final Serializer serializer;
     private final Class<T> responseType;
@@ -38,6 +41,7 @@ public final class BidiStream<T> implements AutoCloseable {
     private final long requestId;
     private final SerializeType serializeType;
     private final ConsistencyLevel consistencyLevel;
+    private final long writeTimeoutMillis;
     private final Consumer<BidiStream<?>> cleanup;
     private final BlockingQueue<Frame> inbound = new LinkedBlockingQueue<Frame>(DEFAULT_INBOUND_CAPACITY);
     private final AtomicInteger sequence = new AtomicInteger();
@@ -49,7 +53,8 @@ public final class BidiStream<T> implements AutoCloseable {
 
     BidiStream(Transport transport, Serializer serializer, Class<T> responseType,
                int streamId, long requestId, SerializeType serializeType,
-               ConsistencyLevel consistencyLevel, Consumer<BidiStream<?>> cleanup) {
+               ConsistencyLevel consistencyLevel, long writeTimeoutMillis,
+               Consumer<BidiStream<?>> cleanup) {
         if (transport == null || serializer == null || responseType == null || cleanup == null) {
             throw new IllegalArgumentException("bidi stream requires transport, serializer, response type and cleanup");
         }
@@ -60,6 +65,7 @@ public final class BidiStream<T> implements AutoCloseable {
         this.requestId = requestId;
         this.serializeType = serializeType;
         this.consistencyLevel = consistencyLevel;
+        this.writeTimeoutMillis = writeTimeoutMillis;
         this.cleanup = cleanup;
     }
 
@@ -75,6 +81,7 @@ public final class BidiStream<T> implements AutoCloseable {
                 .setSequence(sequence.incrementAndGet())
                 .setBody(serializer.serialize(message));
         ProtocolConstants.checkBodyLength(frame.getBody().length);
+        awaitWritable();
         sendFrame(frame);
     }
 
@@ -222,6 +229,30 @@ public final class BidiStream<T> implements AutoCloseable {
         } catch (RuntimeException cause) {
             fail(writeError(cause), false);
         }
+    }
+
+    /** 对端读得慢时先在本地等待出站缓冲，超过上限则结束整条流并回 LIMIT。 */
+    private void awaitWritable() {
+        if (!transport.isActive()) {
+            RpcException error = new RpcException(RpcErrorCode.NETWORK, "bidi connection closed");
+            fail(error, false);
+            throw error;
+        }
+        try {
+            if (transport.awaitWritable(writeTimeoutMillis)) {
+                return;
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            RpcException error = new RpcException(RpcErrorCode.NETWORK,
+                    "interrupted while waiting for bidi write buffer", interrupted);
+            fail(error, true);
+            throw error;
+        }
+        RpcException error = new RpcException(RpcErrorCode.LIMIT,
+                "bidi send buffer full after " + writeTimeoutMillis + "ms");
+        fail(error, true);
+        throw error;
     }
 
     private RpcException writeError(Throwable cause) {

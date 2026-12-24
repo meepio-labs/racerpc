@@ -58,6 +58,18 @@ public class RpcClient {
         maxPending = pendingPerConnection;
     }
 
+    private volatile long streamWriteTimeoutMillis = BidiStream.DEFAULT_WRITE_TIMEOUT_MILLIS;
+
+    /** 双向流发送等待出站缓冲可写的最长时间（毫秒）。0 表示不等待，缓冲已满时立即失败。 */
+    public void setStreamWriteTimeoutMillis(long millis) {
+        if (millis < 0) {
+            throw new IllegalArgumentException("stream write timeout must not be negative");
+        }
+        this.streamWriteTimeoutMillis = millis;
+    }
+
+    public long getStreamWriteTimeoutMillis() { return streamWriteTimeoutMillis; }
+
     private static final class Connection {
         final Transport transport;
         final Map<Long, CompletableFuture<Frame>> pending = new ConcurrentHashMap<>();
@@ -470,7 +482,7 @@ public class RpcClient {
         Connection connection = acquire(instance, c -> {
             final BidiStream<T>[] holder = new BidiStream[1];
             holder[0] = new BidiStream<T>(c.transport, serializer, responseType, streamId, requestId,
-                    defaultSerializeType, open.getConsistencyLevel(),
+                    defaultSerializeType, open.getConsistencyLevel(), streamWriteTimeoutMillis,
                     stream -> c.bidiStreams.remove(streamId, stream));
             c.bidiStreams.put(streamId, holder[0]);
             created.set(holder[0]);

@@ -227,6 +227,10 @@ rpc:
 | rpc.transport.max-connections | 10000 | 每个协议监听器的入站连接上限，小于等于 0 表示不限。超限连接会被立即关闭，已建立连接不受影响。 |
 | rpc.transport.compress.type | none | native RACE 的正文压缩算法，支持 `none`、`gzip`。SNAPPY 保留但未实现。 |
 | rpc.transport.compress.min-bytes | 1024 | body 达到该字节数后才尝试 gzip。设为 `0` 时所有非空 body 都可参与压缩，负值回落到默认 1024；压缩后不变小仍回退 NONE。 |
+| rpc.transport.stream-write-timeout-millis | 10000 | 流式发送等待 Netty 出站缓冲可写的最长时间。`0` 表示不等待，缓冲已满时直接回 `LIMIT`。 |
+| rpc.transport.max-stream-pending-bytes | 33554432 | 单条流已提交但尚未写完的正文上限，超过即回 `LIMIT`。小于等于 `0` 关闭该保护。 |
+| rpc.transport.write-buffer-low-water-mark | 32768 | native 监听器出站写缓冲低水位，缓冲回落到该值以下恢复可写。 |
+| rpc.transport.write-buffer-high-water-mark | 65536 | native 监听器出站写缓冲高水位，达到后流式发送进入等待。必须不小于低水位，且两者都要在 bind 前设置。 |
 | rpc.registry.type | static | static 仅同 JVM 可见，nacos 提供跨进程服务发现 |
 | rpc.registry.address | — | 选择 nacos 时必填 |
 | rpc.governance.timeout-millis | 3000 | 方法级可在 `@RpcReferenced` 覆盖 |
@@ -642,6 +646,22 @@ Node.js 的 `sender.send(msg)` 与 `socket.write()` 一样同步返回布尔值�
 单条流默认最多在 socket 中排队 32 MiB。生产者完全忽略返回值时，超过上限的 `send()` 会抛出 `StreamBufferFullError`，框架先向客户端回一帧 `STREAM_RST`（`errorCode=LIMIT`），再把异常交给 handler，避免一条慢流把进程内存拖垮。上限可用 `server.setStreamBufferedBytesLimit(n)` 调整，传 0 关闭限制。`send()` 因消息编码失败、连接写失败或缓冲超限抛错后，该流立即进入终止状态，后续 `send()` 继续抛 `StreamWriteError`，`close()` 也不会再补发正常的 `STREAM_CLOSE`，客户端不会把截断数据当成完整结果。
 
 Go、Python、Node.js 的 `STREAM_RST` 附件（`errorCode` + `error`）上限为 64 KiB。业务异常消息超过上限时，三端统一把 `error` 替换为 `error message exceeds RACE attachment limit`，保留 `errorCode`，保证终止帧一定能发出，客户端不会因为 RST 编码失败一直等待流结束。框架内部拒绝路径仍把 `CODE: message` 写进 `error`，兼容只读取 `error` 的客户端。
+
+### 流式发送失败与写背压（Java）
+
+Java 的 native 服务端为每条连接提供一个 `ReplyChannel`，`StreamSender.send` 写帧前先看这条连接在 Netty 里的出站缓冲。缓冲达到高水位时 `send` 会阻塞等待，直到缓冲回落到低水位以下再写下一帧。等待期间仍然持有该流的发送锁，但异步写完成回调只更新原子计数，不会和等待线程互相卡住。
+
+```java
+rpcServer.setStreamWriteTimeoutMillis(10000);   // 等待出站缓冲的最长时间，0 表示不等待
+rpcServer.setMaxStreamPendingBytes(32L * 1024 * 1024); // 单流排队正文上限，<=0 关闭该保护
+nativeTransportServer.setWriteBufferWaterMark(32 * 1024, 64 * 1024); // 须在 bind 前设置
+```
+
+Spring Boot 场景用对应配置项：`rpc.transport.stream-write-timeout-millis` 默认 10000，`rpc.transport.max-stream-pending-bytes` 默认 33554432，`rpc.transport.write-buffer-low-water-mark` 与 `rpc.transport.write-buffer-high-water-mark` 默认 32768 和 65536。水位是连接级配置，`rpc.provider.listeners` 模式会转发给每个协议监听器；只有支持写队列的传输会生效，gRPC 与 Thrift 监听器忽略该配置。
+
+等待超过上限，或单流已提交未写完的正文超过 32 MiB 时，Provider 先向客户端发 `STREAM_RST`（`errorCode=LIMIT`），再把 `RpcException` 抛给 handler。handler 之后无论返回还是抛错，框架都不会再写第二帧终止帧。写帧的 future 失败时，流直接进入 `NETWORK` 终态，后续 `send` 继续抛 `NETWORK`，`close()` 也不补发 `STREAM_CLOSE`，客户端不会把截断的数据当成完整结果。`getPendingBytes()` 可以观察单流当前排队量。
+
+客户端 `BidiStream.send` 同样在写前检查出站缓冲，等待上限由 `rpcClient.setStreamWriteTimeoutMillis(long)` 或 `rpc.transport.stream-write-timeout-millis` 控制。等待超时抛 `LIMIT` 并结束整条流，连接断开或等待中断抛 `NETWORK`。没有实现 `ReplyChannel` 的传输保持原来的 fire-and-forget 语义。
 
 ### Node.js Consumer 超时、重试、熔断与降级
 

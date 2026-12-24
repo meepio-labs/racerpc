@@ -8,10 +8,12 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +38,8 @@ public class NativeTransportServer implements TransportServer {
     private final CompressionConfig compression;
     private volatile int maxConnections = DEFAULT_MAX_CONNECTIONS;
     private final AtomicInteger activeConnections = new AtomicInteger();
+    private int writeBufferLowWaterMark = 32 * 1024;
+    private int writeBufferHighWaterMark = 64 * 1024;
 
     public NativeTransportServer() {
         this(null, CompressionConfig.none());
@@ -57,6 +61,18 @@ public class NativeTransportServer implements TransportServer {
     @Override
     public void setMaxConnections(int maxConnections) {
         this.maxConnections = maxConnections;
+    }
+
+    @Override
+    public void setWriteBufferWaterMark(int low, int high) {
+        if (isActive()) {
+            throw new IllegalStateException("write buffer water mark must be configured before bind");
+        }
+        if (low < 0 || high <= 0 || low > high) {
+            throw new IllegalArgumentException("write buffer water mark requires 0 <= low <= high");
+        }
+        this.writeBufferLowWaterMark = low;
+        this.writeBufferHighWaterMark = high;
     }
 
     int activeConnections() {
@@ -85,6 +101,8 @@ public class NativeTransportServer implements TransportServer {
         ServerBootstrap b = new ServerBootstrap();
         b.group(boss, worker)
                 .channel(NioServerSocketChannel.class)
+                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK,
+                        new WriteBufferWaterMark(writeBufferLowWaterMark, writeBufferHighWaterMark))
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
@@ -107,6 +125,9 @@ public class NativeTransportServer implements TransportServer {
                         ch.pipeline().addLast(new FrameDecoder(new DefaultFrameCodec(compression)));
                         ch.pipeline().addLast(new FrameEncoder(new DefaultFrameCodec(compression)));
                         ch.pipeline().addLast(new NativeHeartbeatHandler(0));
+                        NativeReplyChannel.WritabilityMonitor monitor = new NativeReplyChannel.WritabilityMonitor();
+                        ch.attr(NativeReplyChannel.MONITOR).set(monitor);
+                        ch.pipeline().addLast(new WritabilitySignalHandler(monitor));
                         ch.pipeline().addLast(new ServerFrameHandler(onFrame, sendBackHook));
                     }
                 });

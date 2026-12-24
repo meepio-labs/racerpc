@@ -14,14 +14,25 @@ public class ServerFrameHandler extends SimpleChannelInboundHandler<Frame> {
     private static final Logger log = LoggerFactory.getLogger(ServerFrameHandler.class);
 
     private final Consumer<Frame> onFrame;
+    private NativeReplyChannel replyChannel;
 
     public ServerFrameHandler(Consumer<Frame> onFrame, Consumer<Frame> sendBackHook) {
         this.onFrame = onFrame;
     }
 
+    /** 每个 handler 实例只服务一条连接，可以安全缓存同一个回写通道。 */
+    private NativeReplyChannel replyChannel(io.netty.channel.Channel channel) {
+        if (replyChannel != null) {
+            return replyChannel;
+        }
+        replyChannel = new NativeReplyChannel(channel);
+        return replyChannel;
+    }
+
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, Frame frame) throws Exception {
-        frame.setReplyWriter(ctx.channel()::writeAndFlush);
+        NativeReplyChannel reply = replyChannel(ctx.channel());
+        frame.setReplyWriter(reply::accept).setReplyChannel(reply);
         if (onFrame != null) {
             onFrame.accept(frame.setInboundConnection(ctx.channel()).setInboundProtocol("native"));
         }

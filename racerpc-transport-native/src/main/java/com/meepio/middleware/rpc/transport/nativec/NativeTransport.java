@@ -139,6 +139,34 @@ public class NativeTransport implements Transport {
         });
     }
 
+    @Override
+    public boolean awaitWritable(long timeoutMillis) throws InterruptedException {
+        Channel current = channel;
+        if (current == null || !current.isActive()) {
+            return false;
+        }
+        if (current.isWritable()) {
+            return true;
+        }
+        if (timeoutMillis <= 0) {
+            return false;
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return current.isWritable();
+            }
+            Thread.sleep(Math.min(2L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remaining))));
+            if (!current.isActive()) {
+                return false;
+            }
+            if (current.isWritable()) {
+                return true;
+            }
+        }
+    }
+
     private ChannelFuture write(Frame frame) {
         // 连接生命周期由 RpcClient.getOrCreateTransport 统一管理（synchronized）。
         // send 不再自行重连——非受控重连会导致多 EventLoopGroup 泄漏、旧 channel 响应丢失。
