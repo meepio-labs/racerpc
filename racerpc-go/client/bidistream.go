@@ -53,11 +53,12 @@ func (c *Client) InvokeBidiStreamCtx(ctx context.Context, serviceKey, methodName
 	id := int64(atomic.AddUint64(&c.nextID, 1))
 	streamID := int32(id)
 	sh := &streamState{
-		newMsg: newMsg,
-		done:   make(chan struct{}),
-		bidi:   true,
-		recvCh: make(chan proto.Message, c.streamRecvQueue),
-		conn:   conn,
+		newMsg:       newMsg,
+		done:         make(chan struct{}),
+		bidi:         true,
+		recvCh:       make(chan bidiInbound, c.streamRecvQueue),
+		maxRecvBytes: c.streamRecvBufferBytes.Load(),
+		conn:         conn,
 	}
 	c.pendingMu.Lock()
 	if !c.hasCapacityLocked() {
@@ -160,13 +161,15 @@ func (b *BidiStream) CloseSend() error {
 // Recv 接收对端一条推送。流正常结束时返回 nil, io.EOF。
 func (b *BidiStream) Recv() (proto.Message, error) {
 	select {
-	case msg := <-b.state.recvCh:
-		return msg, nil
+	case env := <-b.state.recvCh:
+		b.state.releaseRecvBytes(env.size)
+		return env.msg, nil
 	case <-b.state.done:
 		// The read loop may already have queued DATA before processing CLOSE or RST.
 		select {
-		case msg := <-b.state.recvCh:
-			return msg, nil
+		case env := <-b.state.recvCh:
+			b.state.releaseRecvBytes(env.size)
+			return env.msg, nil
 		default:
 			return nil, b.state.terminalErr
 		}

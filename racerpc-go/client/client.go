@@ -74,6 +74,10 @@ type Config struct {
 	// 业务不调用 Recv 导致队列满时，该流以 LIMIT 结束并回 STREAM_RST，
 	// 同连接上的其他请求不受影响。
 	StreamRecvQueueSize int
+	// StreamRecvBufferBytes 单个双向流入站队列最多缓存的字节数（按线路正文长度计）。<=0 用默认 32 MiB。
+	// 条数没满但字节超限时同样以 LIMIT 结束该流并回 STREAM_RST，
+	// 避免单帧可达 10 MiB 时一条流缓存几百 MiB。
+	StreamRecvBufferBytes int64
 }
 
 // TimeoutError 调用级超时错误，Code() 对齐 Java RpcErrorCode.TIMEOUT。
@@ -109,6 +113,8 @@ const (
 	// defaultStreamRecvQueueSize 单个双向流入站队列上限，与 Java BidiStream 的 64 条对齐。
 	// 业务不 Recv 时队列满即结束该流，避免阻塞连接读循环或无限占用内存。
 	defaultStreamRecvQueueSize = 64
+	// defaultStreamRecvBufferBytes 单个双向流入站队列的字节上限，与 Java BidiStream 默认 32 MiB 对齐。
+	defaultStreamRecvBufferBytes int64 = 32 << 20
 )
 
 // Client 维护到单个服务端的 TCP 长连接，按 requestId 配对请求/响应，按 streamId 路由流帧。
@@ -142,6 +148,9 @@ type Client struct {
 	compress         frame.CompressType
 	compressMinBytes int
 	streamRecvQueue  int
+	// streamRecvBufferBytes 单个双向流入站队列的字节上限。
+	// 用原子量保存：调用发流时只做一次 Load，不与 metadata 锁交叉。
+	streamRecvBufferBytes atomic.Int64
 }
 
 // Dial 建立到 addr 的连接并启动读循环（默认超时）。
@@ -197,6 +206,10 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 	if streamRecvQueue <= 0 {
 		streamRecvQueue = defaultStreamRecvQueueSize
 	}
+	streamRecvBufferBytes := cfg.StreamRecvBufferBytes
+	if streamRecvBufferBytes <= 0 {
+		streamRecvBufferBytes = defaultStreamRecvBufferBytes
+	}
 	tlsConfig := cloneTLSConfig(cfg.TLSConfig)
 	conn, err := dialRPC(addr, dialTimeout, tlsConfig)
 	if err != nil {
@@ -224,6 +237,7 @@ func DialWithConfig(addr string, cfg Config) (*Client, error) {
 		compressMinBytes:  cfg.CompressMinBytes,
 		streamRecvQueue:   streamRecvQueue,
 	}
+	c.streamRecvBufferBytes.Store(streamRecvBufferBytes)
 	c.writeTimeoutNanos.Store(int64(writeTimeout))
 	logger.Info("rpc connected", "addr", addr)
 	go c.readLoop(conn)
@@ -287,6 +301,20 @@ func (c *Client) SetWriteTimeout(d time.Duration) {
 		d = 0
 	}
 	c.writeTimeoutNanos.Store(int64(d))
+}
+
+// SetStreamRecvBufferBytes 设置单个双向流入站队列的字节上限，必须为正数。
+// 只影响之后创建的流；已存在的流沿用创建时的预算。
+func (c *Client) SetStreamRecvBufferBytes(n int64) {
+	if n <= 0 {
+		panic("stream recv buffer bytes requires a positive value")
+	}
+	c.streamRecvBufferBytes.Store(n)
+}
+
+// StreamRecvBufferBytes 返回当前的双向流入站字节上限。
+func (c *Client) StreamRecvBufferBytes() int64 {
+	return c.streamRecvBufferBytes.Load()
 }
 
 func (c *Client) writeTimeout() time.Duration {
