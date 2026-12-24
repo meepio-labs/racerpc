@@ -118,7 +118,6 @@ func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 	}
 	s.mu.RLock()
 	h, ok := s.streamHandlers[parsed.ServiceKey+"#"+parsed.MethodName]
-	rl := s.rateLimiter
 	s.mu.RUnlock()
 	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
 	if code != "" {
@@ -126,7 +125,7 @@ func (s *Server) handleStream(conn net.Conn, f *frame.Frame) {
 		sender.Error(&streamErr{code + ": " + message})
 		return
 	}
-	if rl != nil && !rl.TryAcquire(parsed.ServiceKey, 1) {
+	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
 		sender := s.newStreamSender(conn, f)
 		sender.Error(&streamErr{"LIMIT: rate limited for " + parsed.ServiceKey})
 		return

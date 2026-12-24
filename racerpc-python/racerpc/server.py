@@ -233,6 +233,7 @@ class Server:
         self._accept_thread = None
         self._actual_addr = None
         self._rate_limiter = None  # RateLimiter: try_acquire(key, permits) -> bool
+        self._rate_limit_key_resolver = None  # (service_key, method_name) -> key
         # 调用方认证与授权（默认关闭）
         self._authenticator = None
         self._access_policy = None
@@ -277,9 +278,26 @@ class Server:
         with self._lock:
             self._bidi_handlers[service_key + "#" + method_name] = handler
 
-    def set_rate_limiter(self, limiter):
-        """注入限流器，需实现 try_acquire(key:str, permits:int)->bool。"""
+    def set_rate_limiter(self, limiter, key_resolver=None):
+        """注入 Provider 限流器，需实现 try_acquire(key, permits)->bool。
+
+        key_resolver(service_key, method_name) 可返回方法级或其他维度的键；
+        省略或返回空值时沿用 service_key。每次准入记录 allow/limit 指标。
+        """
         self._rate_limiter = limiter
+        self._rate_limit_key_resolver = key_resolver
+
+    def _admit_rate_limit(self, parsed):
+        if self._rate_limiter is None:
+            return True
+        key = parsed.service_key
+        if self._rate_limit_key_resolver is not None:
+            key = self._rate_limit_key_resolver(
+                parsed.service_key, parsed.method_name) or parsed.service_key
+        allowed = bool(self._rate_limiter.try_acquire(key, 1))
+        metrics.ratelimit_decision(
+            parsed.service_key, "allow" if allowed else "limit")
+        return allowed
 
     def set_authenticator(self, fn):
         """启用调用方认证。fn(auth_request) 返回可信 principal，返回空值或抛错即拒绝。
@@ -780,15 +798,12 @@ class Server:
                 self._log("debug", "rpc authenticated", service=parsed.service_key,
                           method=parsed.method_name, principal=principal)
             # 限流：命中回 LIMIT，不进 handler
-            if self._rate_limiter is not None and \
-                    not self._rate_limiter.try_acquire(parsed.service_key, 1):
-                metrics.ratelimit_decision(parsed.service_key, "limit")
+            if not self._admit_rate_limit(parsed):
                 result = "error"
                 body = wire.build_error_response(
                     "LIMIT", "rate limit exceeded for " + parsed.service_key)
                 self._send_unary_resp(conn, f, conn_lock, body)
                 return
-            metrics.ratelimit_decision(parsed.service_key, "allow")
             with self._lock:
                 h = self._handlers.get(parsed.service_key + "#" + parsed.method_name)
             if h is None:
@@ -866,8 +881,7 @@ class Server:
             sender = self._make_sender(conn, f, conn_lock)
             sender.error(code + ": " + message)
             return
-        if self._rate_limiter is not None and \
-                not self._rate_limiter.try_acquire(parsed.service_key, 1):
+        if not self._admit_rate_limit(parsed):
             sender = self._make_sender(conn, f, conn_lock)
             sender.error("LIMIT: rate limited for " + parsed.service_key)
             return
