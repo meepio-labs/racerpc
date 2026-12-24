@@ -1,0 +1,38 @@
+README.md
+  h_3407f4a8b1f0e2 43
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 636-637
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcStreamTest.java
+  h_3407f4a8b1f0e2 47
+racerpc-go/client/bidistream_test.go
+  h_3407f4a8b1f0e2 37,106
+racerpc-go/server/bidistream.go
+  h_3407f4a8b1f0e2 16-17,101-103,106-107
+racerpc-go/server/stream.go
+  h_3407f4a8b1f0e2 19-21,61-62,76,87,99-101,127-129,144-146,327-330,332-333
+racerpc-go/server/stream_auto_close_test.go
+  h_3407f4a8b1f0e2 1-36
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/BidiStreamService.java
+  h_3407f4a8b1f0e2 6-7
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 848-850
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 20-21
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamService.java
+  h_3407f4a8b1f0e2 5
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 143-144,832,851
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 77,90,115-116,118,121-137,149,155-156,170-171,1204-1205,1242-1243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "daaa2381811fd8910d406ca05fe1736fe8280c4b",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
