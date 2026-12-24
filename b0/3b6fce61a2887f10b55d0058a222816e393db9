@@ -1,0 +1,36 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 607-614
+docs/灰度上线方案.md
+  h_3407f4a8b1f0e2 135,154
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcStreamTest.java
+  h_3407f4a8b1f0e2 103-177
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java
+  h_3407f4a8b1f0e2 263-273,408-410
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 157-159,536-544,597-602,841-845,850-853
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/StreamSender.java
+  h_3407f4a8b1f0e2 29,52-54,100-111
+racerpc-node/client/client.js
+  h_3407f4a8b1f0e2 296-301,418
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 460,475,482-486,489,495-497,500-502,681,749,757,767,774-777,804,807-808,810,820,827,837-860,873,875-877,895-902
+racerpc-node/test/stream.test.js
+  h_3407f4a8b1f0e2 8,115-190
+racerpc-python/racerpc/client.py
+  h_3407f4a8b1f0e2 142-143
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 92,95-96,111-112,124-125,138-144,150-190,199,204-205,219-227,761,770,774,796,798,811,822,830-838,1011,1084,1087-1088,1090,1093,1120-1121,1140-1141,1205-1213
+racerpc-python/tests/test_stream.py
+  h_3407f4a8b1f0e2 6,54-94,167-208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b03b6fce61a2887f10b55d0058a222816e393db9",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
