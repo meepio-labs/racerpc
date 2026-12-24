@@ -69,7 +69,7 @@ type Server struct {
 	ctxHandlers    map[string]HandlerWithContext
 	streamHandlers map[string]StreamHandler
 	bidiHandlers   map[string]BidiStreamHandler
-	bidiStreams    map[int32]*BidiReceiver
+	bidiStreams    map[bidiStreamKey]*BidiReceiver
 	// bidiRecvQueue 单个双向流入站队列上限（条）。业务不 Recv 时队列满即回 LIMIT，
 	// 避免阻塞连接读循环或无限占用内存。
 	bidiRecvQueue int
@@ -117,8 +117,8 @@ type connState struct {
 	writeMu sync.Mutex
 	// writeTimeout 单帧写超时，<=0 表示不限。写超时或写失败后连接会被关闭。
 	writeTimeout time.Duration
-	// streamMu 保护 streams：记录本连接上正在执行的 server-streaming，
-	// 供客户端 STREAM_RST 取消时定位会话。bidi 会话另有 bidiStreams 管理。
+	// streamMu 保护 streams：记录本连接上正在执行的流，供客户端 STREAM_RST
+	// 和连接断开时定位并取消会话。
 	streamMu sync.Mutex
 	streams  map[int32]*streamSession
 }
@@ -131,7 +131,7 @@ func New(addr string) *Server {
 		ctxHandlers:    map[string]HandlerWithContext{},
 		streamHandlers: map[string]StreamHandler{},
 		bidiHandlers:   map[string]BidiStreamHandler{},
-		bidiStreams:    map[int32]*BidiReceiver{},
+		bidiStreams:    map[bidiStreamKey]*BidiReceiver{},
 		handlerTimeout: defaultHandlerTimeout,
 		writeTimeout:   defaultWriteTimeout,
 		bidiRecvQueue:  defaultBidiRecvQueueSize,
@@ -674,6 +674,7 @@ func (s *Server) reserveConn(conn net.Conn) (*connState, bool) {
 func (s *Server) serve(conn net.Conn, cs *connState) {
 	defer conn.Close()
 	defer func() {
+		cs.cancelAllStreams()
 		s.mu.Lock()
 		delete(s.conns, conn)
 		s.mu.Unlock()
@@ -704,14 +705,13 @@ func (s *Server) serve(conn net.Conn, cs *connState) {
 					// 客户端取消/超时：取消会话 ctx 并让 sender 后续推送静默丢弃。
 					// 业务 handler 返回后照常归还 inflight 与配额，不在这里释放，避免重复归还。
 					if cs.cancelStream(f.StreamID) {
-						s.cancelBidiRecv(f)
 						s.log().Info("rpc server stream cancelled by client", "streamId", f.StreamID,
 							"reason", f.Attachments["error"])
 					}
 				case f.FrameType == frame.FrameStreamData:
-					s.deliverBidiData(conn, f)
+					s.deliverBidiData(cs, f)
 				case f.FrameType == frame.FrameStreamClose:
-					s.closeBidiRecv(f)
+					s.closeBidiRecv(cs, f)
 				default:
 					s.dispatchUnary(conn, cs, f)
 				}

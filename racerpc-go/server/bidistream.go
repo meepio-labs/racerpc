@@ -29,6 +29,13 @@ type BidiStreamHandlerWithContext interface {
 	HandleWithContext(ctx context.Context, recv *BidiReceiver, sender *StreamSender) error
 }
 
+// bidiStreamKey 以连接身份和流 ID 共同定位 bidi 会话。不同客户端都会从 1 分配
+// streamId，只有加上连接维度才能避免串流和误取消。
+type bidiStreamKey struct {
+	conn     *connState
+	streamID int32
+}
+
 // BidiReceiver 服务端接收 client 推送的消息。
 type BidiReceiver struct {
 	conn     net.Conn
@@ -103,13 +110,24 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 		recvCh:   make(chan proto.Message, queueSize),
 		closed:   make(chan struct{}),
 	}
-	// 注册 stream ctx 供后续 STREAM_DATA 投递
+	key := bidiStreamKey{conn: cs, streamID: f.StreamID}
+	// 注册 stream ctx 供后续 STREAM_DATA 投递。重复 streamId 属于客户端协议错误，
+	// 不能覆盖已有会话。
 	s.mu.Lock()
 	if s.bidiStreams == nil {
-		s.bidiStreams = map[int32]*BidiReceiver{}
+		s.bidiStreams = map[bidiStreamKey]*BidiReceiver{}
 	}
-	s.bidiStreams[f.StreamID] = recv
+	_, duplicate := s.bidiStreams[key]
+	if !duplicate {
+		s.bidiStreams[key] = recv
+	}
 	s.mu.Unlock()
+	if duplicate {
+		_ = s.newStreamSender(conn, cs, f).Error(
+			errors.New("BAD_REQUEST: duplicate bidi stream id"))
+		releaseStream()
+		return
+	}
 
 	sender := s.newStreamSender(conn, cs, f)
 	recv.sender = sender
@@ -117,6 +135,10 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 	// 停止推送，避免业务 handler 在 Recv 或推送循环里长期占用 inflight。
 	handlerCtx, cancel := context.WithCancel(s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal))
 	session := &streamSession{cancel: cancel}
+	session.onCancel = func() {
+		recv.fail(ErrStreamCancelled)
+		s.removeBidiStream(key, recv)
+	}
 	sender.session = session
 	cs.registerStream(f.StreamID, session)
 	// bidi handler 可能阻塞（循环 Recv），放独立 goroutine，不阻塞 serve 帧分发
@@ -125,9 +147,7 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 		defer func() {
 			cs.unregisterStream(f.StreamID, session)
 			cancel()
-			s.mu.Lock()
-			delete(s.bidiStreams, f.StreamID)
-			s.mu.Unlock()
+			s.removeBidiStream(key, recv)
 			recv.once.Do(func() { close(recv.closed) })
 			releaseStream()
 		}()
@@ -149,9 +169,10 @@ func (s *Server) runBidiStream(conn net.Conn, cs *connState, f *frame.Frame,
 }
 
 // deliverBidiData 由 serve 在收到 STREAM_DATA 时调用，投递到对应 recv ctx。
-func (s *Server) deliverBidiData(conn net.Conn, f *frame.Frame) {
+func (s *Server) deliverBidiData(cs *connState, f *frame.Frame) {
+	key := bidiStreamKey{conn: cs, streamID: f.StreamID}
 	s.mu.RLock()
-	recv, ok := s.bidiStreams[f.StreamID]
+	recv, ok := s.bidiStreams[key]
 	s.mu.RUnlock()
 	if !ok || recv.newMsg == nil {
 		return
@@ -172,15 +193,17 @@ func (s *Server) deliverBidiData(conn net.Conn, f *frame.Frame) {
 		// 都会被这一个慢流拖住。队列满即回 LIMIT 并终止该流。
 		err := errors.New("LIMIT: bidi receive queue full")
 		recv.fail(err)
+		s.removeBidiStream(key, recv)
 		// 写 RST 放后台：读循环不能等连接写锁，也不必等待写超时。
 		go func() { _ = recv.sender.Error(err) }()
 	}
 }
 
 // closeBidiRecv 处理 client CloseSend（STREAM_CLOSE），关闭 recv 让 Recv 返回 EOF。
-func (s *Server) closeBidiRecv(f *frame.Frame) {
+func (s *Server) closeBidiRecv(cs *connState, f *frame.Frame) {
+	key := bidiStreamKey{conn: cs, streamID: f.StreamID}
 	s.mu.RLock()
-	recv, ok := s.bidiStreams[f.StreamID]
+	recv, ok := s.bidiStreams[key]
 	s.mu.RUnlock()
 	if !ok {
 		return
@@ -188,14 +211,11 @@ func (s *Server) closeBidiRecv(f *frame.Frame) {
 	recv.once.Do(func() { close(recv.closed) })
 }
 
-// cancelBidiRecv 处理 client STREAM_RST：让阻塞中的 Recv 立即返回取消原因，
-// 业务 handler 不必等到下一次推送失败才退出。
-func (s *Server) cancelBidiRecv(f *frame.Frame) {
-	s.mu.RLock()
-	recv, ok := s.bidiStreams[f.StreamID]
-	s.mu.RUnlock()
-	if !ok {
-		return
+// removeBidiStream 只删除仍然指向同一个接收方的会话，避免旧流清理误删新流。
+func (s *Server) removeBidiStream(key bidiStreamKey, recv *BidiReceiver) {
+	s.mu.Lock()
+	if s.bidiStreams[key] == recv {
+		delete(s.bidiStreams, key)
 	}
-	recv.fail(ErrStreamCancelled)
+	s.mu.Unlock()
 }

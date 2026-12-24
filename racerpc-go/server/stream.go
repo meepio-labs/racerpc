@@ -24,6 +24,8 @@ var ErrStreamClosed = errors.New("stream already closed")
 type streamSession struct {
 	cancel    context.CancelFunc
 	cancelled atomic.Bool
+	// onCancel 用于同步唤醒 bidi 接收方；server-streaming 会话留空。
+	onCancel func()
 }
 
 func (cs *connState) registerStream(streamID int32, session *streamSession) {
@@ -54,7 +56,30 @@ func (cs *connState) cancelStream(streamID int32) bool {
 	}
 	session.cancelled.Store(true)
 	session.cancel()
+	if session.onCancel != nil {
+		session.onCancel()
+	}
 	return true
+}
+
+// cancelAllStreams 在连接断开时取消本连接上仍在执行的流。先取出会话再释放锁，
+// 避免 bidi 的唤醒回调与 read loop 清理互相等待。
+func (cs *connState) cancelAllStreams() {
+	cs.streamMu.Lock()
+	sessions := make([]*streamSession, 0, len(cs.streams))
+	for _, session := range cs.streams {
+		sessions = append(sessions, session)
+	}
+	cs.streams = nil
+	cs.streamMu.Unlock()
+
+	for _, session := range sessions {
+		session.cancelled.Store(true)
+		session.cancel()
+		if session.onCancel != nil {
+			session.onCancel()
+		}
+	}
 }
 
 // StreamHandler 服务端流处理接口，与 Java StreamService 语义一致。
