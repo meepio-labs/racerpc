@@ -1,0 +1,26 @@
+README.md
+  h_3407f4a8b1f0e2 67,78,80
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 464,466,488-515,800,910
+racerpc-node/registry/nacos.js
+  h_3407f4a8b1f0e2 1-288
+racerpc-node/registry/registry.js
+  h_3407f4a8b1f0e2 105,115-121
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 7,16,55-59,82-93,117-124,128,130,165,169-177,184-240,483-497
+racerpc-node/test/nacos_registry.test.js
+  h_3407f4a8b1f0e2 1-138
+racerpc-node/test/registry_lifecycle.test.js
+  h_3407f4a8b1f0e2 1-117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2e301d4a245712f5873c272ddb9b61c242435813",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
