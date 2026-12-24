@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,10 +17,19 @@ import (
 
 	"github.com/meepio-labs/racerpc/racerpc-go/frame"
 	"github.com/meepio-labs/racerpc/racerpc-go/metrics"
+	"github.com/meepio-labs/racerpc/racerpc-go/racetrace"
 	"github.com/meepio-labs/racerpc/racerpc-go/registry"
+	"github.com/meepio-labs/racerpc/racerpc-go/rpccontext"
 	"github.com/meepio-labs/racerpc/racerpc-go/rpclog"
 	"github.com/meepio-labs/racerpc/racerpc-go/wire"
 	"google.golang.org/protobuf/proto"
+)
+
+// 链路追踪用的失败标记：准入拒绝和 handler 超时都没有业务 error 可用，
+// 用固定错误让追踪后端按失败统计，并能和正常 handler 错误区分开。
+var (
+	errRequestRejected = errors.New("rpc request rejected before handler")
+	errHandlerTimeout  = errors.New("rpc handler timeout")
 )
 
 // Handler 处理一个 unary 请求。args 为已解析的参数字节列表（每个对应 ParamTypes[i]），
@@ -101,6 +111,9 @@ type Server struct {
 	drainMu   sync.Mutex
 	closed    bool
 	logger    *slog.Logger
+	// tracer 是链路追踪钩子，nil 表示不采集。provider 在每个 unary 请求上
+	// 用上游 traceId 开启一个服务端 span，并把新的 spanId 写进 handler 上下文。
+	tracer racetrace.Tracer
 	// 活跃连接集合（供 DisconnectAll 测试/运维用：强制断开所有 client）
 	conns map[net.Conn]*connState
 	// 入站连接上限，0 表示不限。在 accept 时原子占位，避免并发超限。
@@ -179,6 +192,32 @@ func (s *Server) SetLogger(l *slog.Logger) {
 	s.mu.Lock()
 	s.logger = l
 	s.mu.Unlock()
+}
+
+// SetTracer 替换链路追踪钩子，nil 表示关闭采集。对之后到达的请求生效。
+// 钩子在请求处理线程同步调用，实现里不要做阻塞 IO。
+func (s *Server) SetTracer(tracer racetrace.Tracer) {
+	s.mu.Lock()
+	s.tracer = tracer
+	s.mu.Unlock()
+}
+
+// startSpan 用当前配置的 tracer 开启服务端 span；未配置时返回 nil。
+// 追踪实现自身的 panic 会被吞掉并降级为不采集，不影响业务请求。
+func (s *Server) startSpan(name, traceID, spanID string) (span racetrace.Span) {
+	s.mu.RLock()
+	tracer := s.tracer
+	s.mu.RUnlock()
+	if tracer == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.log().Warn("tracer StartSpan panicked", "span", name, "panic", r)
+			span = nil
+		}
+	}()
+	return tracer.StartSpan(name, traceID, spanID)
 }
 
 // SetCompression 设置响应正文压缩。支持 frame.CompressNone 与 frame.CompressGzip，
@@ -923,6 +962,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	var inflightReleased int32 // 0=未释放,1=已释放；atomic 防 double-release
 	handlerStarted := false    // 是否进入了内层 handler goroutine
 	var releaseLimit func()    // 服务/方法级并发额度，nil 表示未配置上限
+	result := "success"
 	releaseInflightOnce := func() {
 		if atomic.CompareAndSwapInt32(&inflightReleased, 0, 1) {
 			if releaseLimit != nil {
@@ -931,18 +971,37 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 			s.releaseInflight()
 		}
 	}
+	// 链路追踪：service/method 解析出来后创建 span。正常路径由 handler goroutine
+	// 在业务真正结束时结束；解析失败/认证拒绝/限流等早退路径由下面的 defer 结束。
+	// spanTimedOut 用原子量，因为 handler goroutine 结束时主线程可能已判定超时。
+	var span racetrace.Span
+	var spanTimedOut atomic.Bool
+	var endSpanOnce sync.Once
+	endSpan := func(err error) {
+		endSpanOnce.Do(func() {
+			if span != nil {
+				// Span.End 的 panic 不能把已完成的请求变成连接级故障。
+				defer func() { _ = recover() }()
+				span.End(err)
+			}
+		})
+	}
 	defer func() {
 		// 兜底：仅早退路径（未进内层 goroutine）在此释放；
 		// 进入内层 goroutine 的由内层 defer 释放，外层不重复释放。
 		if !handlerStarted {
 			releaseInflightOnce()
+			if result == "success" {
+				endSpan(nil)
+			} else {
+				endSpan(errRequestRejected)
+			}
 		}
 	}()
 	start := time.Now()
 	release := metrics.ServerRequestStart()
 	service := "unknown"
 	method := "unknown"
-	result := "success"
 	defer func() {
 		metrics.ServerRequestDone(service, method, result, start)
 		release()
@@ -972,6 +1031,18 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	service = parsed.ServiceKey
 	method = parsed.MethodName
 
+	// 链路追踪：traceId/spanId 沿用上游注入值，缺失时本端生成后写进 handler 上下文，
+	// handler 里发起的下游调用因此延续同一条链路。
+	traceID := f.Attachments[rpccontext.TraceIDKey]
+	if traceID == "" {
+		traceID = racetrace.NewTraceID()
+	}
+	spanID := f.Attachments[rpccontext.SpanIDKey]
+	if spanID == "" {
+		spanID = racetrace.NewSpanID()
+	}
+	span = s.startSpan(service+"#"+method, traceID, spanID)
+
 	// 认证/授权：在限流与 handler 之前完成，拒绝请求不占用业务槽位。
 	principal, code, message := s.authorize(f, parsed.ServiceKey, parsed.MethodName)
 	if code != "" {
@@ -979,6 +1050,8 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Warn("rpc auth rejected", "service", parsed.ServiceKey, "method", parsed.MethodName,
 			"requestId", f.RequestID, "code", code)
 		body, _ := wire.BuildErrorResponse(code, message)
+		// 先收尾再回写：客户端拿到拒绝响应时 span 必然已经关闭。
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1002,6 +1075,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		s.log().Warn("rpc reject: inflight limit full", "service", parsed.ServiceKey,
 			"method", parsed.MethodName, "scope", scope, "requestId", f.RequestID)
 		body, _ := wire.BuildErrorResponse("LIMIT", "server busy")
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1015,6 +1089,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	// 入站调用上下文：traceId/spanId/grayTag/tenantId + 其余 attachments。
 	// 认证通过时 caller 已覆盖为可信主体名，handler 可直接引用。
 	handlerCtx := s.callContext(f, parsed.ServiceKey, parsed.MethodName, principal)
+	handlerCtx = rpccontext.WithTrace(handlerCtx, traceID, spanID)
 	if hto > 0 {
 		var cancel context.CancelFunc
 		handlerCtx, cancel = context.WithTimeout(handlerCtx, hto)
@@ -1033,6 +1108,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	if !s.admitRateLimit(parsed.ServiceKey, parsed.MethodName) {
 		result = "error"
 		body, _ := wire.BuildErrorResponse("LIMIT", "rate limited for "+parsed.ServiceKey)
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1046,6 +1122,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		result = "error"
 		body, _ := wire.BuildErrorResponse("BAD_REQUEST",
 			fmt.Sprintf("no method %s on %s", parsed.MethodName, parsed.ServiceKey))
+		endSpan(errRequestRejected)
 		s.writeFrame(conn, cs, &frame.Frame{
 			FrameType:        frame.FrameResponse,
 			SerializeType:    frame.SerializeProtobuf,
@@ -1066,9 +1143,19 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 	handlerStarted = true
 	go func() {
 		defer releaseInflightOnce() // handler 真正结束（含 panic/超时后跑完）才释放 inflight
+		var handlerErr error
+		// 注册在 recover 之前，LIFO 顺序保证它最后执行，能读到 panic 写入的错误。
+		defer func() {
+			if handlerErr == nil && spanTimedOut.Load() {
+				endSpan(errHandlerTimeout)
+				return
+			}
+			endSpan(handlerErr)
+		}()
 		defer func() {
 			if r := recover(); r != nil {
-				done <- handlerResult{nil, fmt.Errorf("handler panic: %v", r)}
+				handlerErr = fmt.Errorf("handler panic: %v", r)
+				done <- handlerResult{nil, handlerErr}
 			}
 		}()
 		var v proto.Message
@@ -1078,6 +1165,7 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 		} else {
 			v, e = h(parsed.ParamTypes, parsed.ParamBytes)
 		}
+		handlerErr = e
 		done <- handlerResult{v, e}
 	}()
 
@@ -1099,6 +1187,8 @@ func (s *Server) handleAsync(conn net.Conn, cs *connState, f *frame.Frame) {
 			}
 		case <-timer.C:
 			result = "error"
+			// handler 仍在跑：span 由 goroutine 结束时收尾，并标记成超时失败。
+			spanTimedOut.Store(true)
 			s.log().Warn("rpc handler timeout", "service", service, "method", method,
 				"requestId", f.RequestID, "timeout", hto)
 			body, _ = wire.BuildErrorResponse("TIMEOUT",

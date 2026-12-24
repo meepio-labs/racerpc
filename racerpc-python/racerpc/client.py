@@ -6,7 +6,7 @@ import time
 import threading
 import struct
 
-from racerpc import frame, wire, metrics
+from racerpc import frame, wire, metrics, tracing
 from racerpc.logging import default_logger
 
 
@@ -200,7 +200,8 @@ class Client:
                  compress_min_bytes=frame.DEFAULT_COMPRESS_MIN_BYTES,
                  write_timeout=DEFAULT_WRITE_TIMEOUT,
                  stream_recv_queue=DEFAULT_STREAM_RECV_QUEUE,
-                 stream_recv_buffer_bytes=DEFAULT_STREAM_RECV_BUFFER_BYTES):
+                 stream_recv_buffer_bytes=DEFAULT_STREAM_RECV_BUFFER_BYTES,
+                 tracer=None):
         """addr: (host, port)；auto_reconnect: 连接意外断开后指数退避重连，默认开启。
         显式传 False 可关闭。logger=None 使用写入 stderr 的默认结构化 logger。
         tls_config: racerpc.tls.TlsConfig；None 保持明文。TLS 配置会复用于重连。
@@ -211,7 +212,8 @@ class Client:
         负数回落到 DEFAULT_COMPRESS_MIN_BYTES。
         write_timeout: 单帧写超时秒数，默认 10 秒，<=0 关闭。
         stream_recv_queue: 每条 bidi 流入站队列上限，默认 64。
-        stream_recv_buffer_bytes: 每条 bidi 流入站队列累计正文字节上限，默认 32 MiB。"""
+        stream_recv_buffer_bytes: 每条 bidi 流入站队列累计正文字节上限，默认 32 MiB。
+        tracer: racerpc.tracing.Tracer 实现；None 表示不采集，但仍会生成并透传 traceId。"""
         if (not math.isfinite(heartbeat_interval) or heartbeat_interval < 0
                 or not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0):
             raise ValueError("heartbeat requires finite interval >= 0 and timeout > 0 (seconds)")
@@ -233,6 +235,7 @@ class Client:
         self.addr = addr
         self._logger = logger if logger is not None else default_logger()
         self._metadata = dict(metadata or {})
+        self._tracer = tracer
         self._tls_config = tls_config
         self._tls_context = None
         self._tls_server_name = None
@@ -340,6 +343,33 @@ class Client:
         merged["methodName"] = method_name
         return merged
 
+    def set_tracer(self, tracer):
+        """替换链路追踪钩子，None 表示关闭采集。对之后发起的调用生效。"""
+        self._tracer = tracer
+
+    def _start_trace(self, service_key, method_name, metadata):
+        """为本次调用确定 traceId/spanId 并开启 span。
+
+        traceId/spanId 优先沿用上游注入值，缺失时本端生成，与 Java
+        TracingClusterInvoker 的语义一致。未配置 tracer 时只透传 ID 不采集，
+        下游仍能拿到一条完整可串联的 traceId。
+        """
+        merged = dict(self._metadata)
+        merged.update(metadata or {})
+        trace_id = merged.get(tracing.TRACE_ID_HEADER) or tracing.new_trace_id()
+        span_id = merged.get(tracing.SPAN_ID_HEADER) or tracing.new_span_id()
+        tracer = self._tracer
+        if tracer is None:
+            return trace_id, span_id, None
+        try:
+            return trace_id, span_id, tracer.start_span(
+                service_key + "#" + method_name, trace_id, span_id)
+        except Exception as e:
+            # 追踪实现异常不能中断业务调用：降级为只透传 ID。
+            self._log("warn", "tracer start_span failed", service=service_key,
+                      method=method_name, error=str(e))
+            return trace_id, span_id, None
+
     def _encode(self, f):
         return frame.encode(f, self._compress_type, self._compress_min_bytes)
 
@@ -423,8 +453,14 @@ class Client:
             raise ValueError("call timeout must be > 0")
         start = time.time()
         result = "success"
-        body = wire.build_request(service_key, method_name, args)
+        trace_id, span_id, span = self._start_trace(service_key, method_name, metadata)
+        # 本次调用的 trace 上下文并入 attachments，下游据此延续同一条链路。
+        metadata = dict(metadata or {})
+        metadata[tracing.TRACE_ID_HEADER] = trace_id
+        metadata[tracing.SPAN_ID_HEADER] = span_id
+        span_error = None
         try:
+            body = wire.build_request(service_key, method_name, args)
             with self._lock:
                 if not self._has_capacity_locked():
                     result = "error"
@@ -469,7 +505,16 @@ class Client:
             if out is not None and parsed.value_bytes:
                 out.ParseFromString(parsed.value_bytes)
             return out
+        except BaseException as exc:
+            # 记录失败原因后原样抛出：超时、取消、解析错误都会落到 span 上。
+            span_error = exc
+            raise
         finally:
+            if span is not None:
+                try:
+                    span.end(span_error)
+                except Exception as e:
+                    self._log("warn", "tracer span end failed", error=str(e))
             metrics.client_request_done(service_key, method_name, result, start)
 
     def invoke_bidi_stream(self, service_key, method_name, args, new_msg,
