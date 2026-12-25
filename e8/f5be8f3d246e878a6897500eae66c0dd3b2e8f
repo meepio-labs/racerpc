@@ -1,0 +1,16 @@
+.github/workflows/release.yml
+  h_3407f4a8b1f0e2 83-86,137,140,142-149
+docs/Release.md
+  h_3407f4a8b1f0e2 60-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e8f5be8f3d246e878a6897500eae66c0dd3b2e8f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
