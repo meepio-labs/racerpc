@@ -1,0 +1,10 @@
+# 默认所有改动由仓库维护者审阅
+* @linzixiang199141
+
+# 协议与编解码是四端共享的契约，改动必须同步四端
+/racerpc-protocol/ @linzixiang199141
+/docs/协议演进与兼容.md @linzixiang199141
+
+# 发布与流水线
+/.github/ @linzixiang199141
+/ci/ @linzixiang199141
