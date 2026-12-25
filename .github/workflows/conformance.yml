@@ -76,3 +76,30 @@ jobs:
           name: surefire-reports
           path: '**/target/surefire-reports/**'
           if-no-files-found: ignore
+
+  # JDK 8 是发布基线，但公司内已有大量服务跑在 17 运行时上。这里不启用 jdk17 profile，
+  # 保持 source/target=8，只把运行时换成 17，验证字节码、Netty 反射与 Spring Boot 2.7
+  # 在 17 上不炸。注册中心集成用例读不到 RACERPC_* 地址时会自动跳过。
+  java17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '17'
+          cache: maven
+
+      - name: Run Java tests on JDK 17
+        run: mvn -B -ntp test
+
+      - name: Upload surefire reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports-jdk17
+          path: '**/target/surefire-reports/**'
+          if-no-files-found: ignore

@@ -74,6 +74,8 @@ Go、Python 和 Node.js 的直连客户端默认在异常断链后按指数退�
 
 Java 模块版本为 `1.1.0`，已发布到 GitHub Packages（`https://maven.pkg.github.com/meepio-labs/racerpc`），按 [发布流程](docs/Release.md) 配好仓库与凭据后可直接引入 `racerpc-bom` 与所需模块；也可以从仓库根目录执行 `mvn install -DskipTests` 安装到本地仓库。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
 
+Java 产物按 JDK 8 编译，CI 除 JDK 8 全量一致性测试外，还会在 JDK 17 运行时上跑一遍单测。Spring Boot 集成目前是 2.7（`javax`），Spring Boot 3 的 `jakarta` 命名空间尚未适配。
+
 ## 服务发现与配置
 
 | 需求 | 接入方式 |
