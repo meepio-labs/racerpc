@@ -397,6 +397,58 @@ func (s *Server) IsDraining() bool {
 	return s.draining
 }
 
+// Readiness 是一次就绪状态快照，字段与 Java 侧 Readiness 对齐。
+type Readiness struct {
+	// Ready 表示可以接新流量：listener 已绑定且未进入摘流。
+	Ready bool
+	// Listening 表示 listener 已绑定（Start 成功且尚未关闭）。
+	Listening bool
+	// Draining 表示正在优雅停机，新请求会被拒。
+	Draining bool
+	// Addr 是实际监听地址，端口 0 时是内核分配的端口。
+	Addr string
+	// InFlight 是当前在途请求数（含 unary/stream/bidi）。
+	InFlight int64
+}
+
+// Reason 返回状态名：serving / draining / listener-not-bound。
+// 可以直接作为健康检查的 detail 输出，便于区分“还在启动”和“正在摘流”。
+func (r Readiness) Reason() string {
+	switch {
+	case r.Draining:
+		return "draining"
+	case !r.Listening:
+		return "listener-not-bound"
+	default:
+		return "serving"
+	}
+}
+
+// Readiness 返回当前就绪快照。探活与 K8s readinessProbe 应读这里，
+// 不要在业务代码里自己拼 ln/closed 判断，避免和摘流状态脱节。
+func (s *Server) Readiness() Readiness {
+	s.mu.Lock()
+	listening := s.ln != nil && !s.closed
+	addr := s.addr
+	if s.ln != nil {
+		addr = s.ln.Addr().String()
+	}
+	s.mu.Unlock()
+	draining := s.IsDraining()
+	return Readiness{
+		Ready:     listening && !draining,
+		Listening: listening,
+		Draining:  draining,
+		Addr:      addr,
+		InFlight:  s.InFlight(),
+	}
+}
+
+// Ready 是 Readiness().Ready 的简写，供健康检查直接调用。
+func (s *Server) Ready() bool {
+	return s.Readiness().Ready
+}
+
 // markDraining 进入摘流状态：拒新请求。幂等。
 func (s *Server) markDraining() {
 	s.drainMu.Lock()
@@ -665,7 +717,10 @@ func (s *Server) Start() error {
 		}
 		ln = tls.NewListener(ln, tlsConfig)
 	}
+	s.mu.Lock()
 	s.ln = ln
+	s.closed = false
+	s.mu.Unlock()
 	s.log().Info("rpc listening", "addr", s.Addr())
 	// 先注册再接受连接：消费者发现该实例时，端口已经在监听。
 	if err := s.registerSelf(); err != nil {
@@ -687,11 +742,15 @@ func (s *Server) Addr() string {
 	return s.ln.Addr().String()
 }
 
-// Stop 停止监听。
+// Stop 停止监听。closed 置位后 Ready 立即变 false，避免摘流后探针仍报健康。
 func (s *Server) Stop() {
 	s.unregisterSelf()
-	if s.ln != nil {
-		s.ln.Close()
+	s.mu.Lock()
+	ln := s.ln
+	s.closed = true
+	s.mu.Unlock()
+	if ln != nil {
+		ln.Close()
 	}
 }
 

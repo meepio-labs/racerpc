@@ -483,6 +483,31 @@ class Server {
 
   isDraining() { return this._draining; }
 
+  /**
+   * 就绪状态快照，字段与 Java 侧 Readiness 对齐。
+   * listening 表示 listener 已绑定（start 成功且未 stop），draining 表示正在
+   * 优雅停机。reason 取 serving / draining / listener-not-bound，可直接作为
+   * 健康检查的 detail 输出。
+   */
+  readiness() {
+    const listening = this._ln !== null && !this._stopped;
+    const draining = this._draining;
+    let reason = 'serving';
+    if (draining) reason = 'draining';
+    else if (!listening) reason = 'listener-not-bound';
+    return {
+      ready: listening && !draining,
+      listening,
+      draining,
+      addr: this._actualAddr,
+      inflight: this._inflight,
+      reason,
+    };
+  }
+
+  /** 就绪判定：listener 已绑定且未进入摘流。供健康检查 / K8s 探针直接调用。 */
+  isReady() { return this.readiness().ready; }
+
   _acquireInflight() {
     if (this._draining) return false;
     if (this._maxInflight <= 0) { this._inflight++; return true; }
