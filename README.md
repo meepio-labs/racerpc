@@ -72,7 +72,7 @@ Go、Python 和 Node.js 的直连客户端默认在异常断链后按指数退�
 
 三端默认 logger 将 `warn` 及以上事件以结构化记录写入 stderr，连接失败、重连失败、协议错误、handler panic 和过载拒绝无需额外配置即可见。`RACERPC_LOG_LEVEL=info` 可增加建连与生命周期事件，`error` 可收窄输出，`off` 可关闭。应用仍可通过 Go `SetLogger`、Python `set_logger` 和 Node.js `setLogger` 接入现有日志平台。
 
-Java 模块版本为 `1.0.0`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
+Java 模块版本为 `1.1.0`。供其他本地 Maven 项目依赖时，先在仓库根目录执行 `mvn install -DskipTests`。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
 
 ## 服务发现与配置
 

@@ -16,8 +16,8 @@
 ## 打 tag 并产出制品
 
 ```bash
-git tag -a v1.0.0 -m "RaceRPC 1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "RaceRPC 1.1.0"
+git push origin v1.1.0
 ```
 
 tag 推送后 [release.yml](../.github/workflows/release.yml) 会构建 Java jar、Python sdist/wheel、npm tgz，创建同名 GitHub Release 并挂上这些制品。Release 正文由 GitHub 自动生成的变更说明填充。
