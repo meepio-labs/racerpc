@@ -48,6 +48,7 @@ import io.prometheus.client.CollectorRegistry;
 import io.prometheus.client.exporter.HTTPServer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,6 +209,22 @@ public class RpcAutoConfiguration {
         public HTTPServer rpcMetricsHttpServer(PrometheusMetricsProvider provider,
                                                @Value("${rpc.metrics.port:9464}") int port) {
             return provider.startHttpServer(port);
+        }
+    }
+
+    /**
+     * 就绪探针装配。actuator 不在 classpath 时整段跳过，轻量部署不受影响。
+     * 需要在 management.endpoint.health.group.readiness.include 里加上 rpc，
+     * 该指标才会出现在 /actuator/health/readiness。
+     */
+    @Configuration
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    @ConditionalOnProperty(prefix = "rpc.readiness", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public static class ReadinessConfiguration {
+        @Bean
+        @ConditionalOnMissingBean(RpcHealthIndicator.class)
+        public RpcHealthIndicator rpcHealthIndicator(RpcServer server) {
+            return new RpcHealthIndicator(server);
         }
     }
 

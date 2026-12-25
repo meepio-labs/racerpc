@@ -13,5 +13,7 @@
         <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-observability</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-configuration-processor</artifactId><optional>true</optional></dependency>
+        <!-- optional：编译 RpcHealthIndicator 需要，运行期由使用方按需引入，不随 starter 传递 -->
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-actuator</artifactId><optional>true</optional></dependency>
     </dependencies>
 </project>

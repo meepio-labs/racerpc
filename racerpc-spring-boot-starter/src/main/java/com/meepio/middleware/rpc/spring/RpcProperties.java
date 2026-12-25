@@ -53,6 +53,7 @@ public class RpcProperties {
     private TraceProps trace = new TraceProps();
     private SerializeProps serialize = new SerializeProps();
     private SecurityProps security = new SecurityProps();
+    private ReadinessProps readiness = new ReadinessProps();
 
     public AppProps getApplication() { return application; }
     public void setApplication(AppProps application) { this.application = application; }
@@ -77,6 +78,17 @@ public class RpcProperties {
 
     public SecurityProps getSecurity() { return security; }
     public void setSecurity(SecurityProps security) { this.security = security; }
+
+    public ReadinessProps getReadiness() { return readiness; }
+    public void setReadiness(ReadinessProps readiness) { this.readiness = readiness; }
+
+    /** 就绪探针配置。 */
+    public static class ReadinessProps {
+        /** 是否把 Provider 就绪状态注册为 Actuator HealthIndicator，需 actuator 在 classpath。 */
+        private boolean enabled = true;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    }
 
     /** Provider 认证准入的启动策略。 */
     public static class SecurityProps {
