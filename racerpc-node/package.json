@@ -30,7 +30,7 @@
   "license": "Apache-2.0",
   "devDependencies": {
     "node-zookeeper-client": "^1.2.1",
-    "protobufjs-cli": "^1.1.0"
+    "protobufjs-cli": "^2.7.1"
   },
   "dependencies": {
     "prom-client": "^15.1.3",
