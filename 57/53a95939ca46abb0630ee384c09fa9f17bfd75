@@ -1,0 +1,28 @@
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 216,241
+docs/InterfaceDefinition.md
+  h_3407f4a8b1f0e2 354,363,366,370-371
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/LoadBalance.java
+  h_3407f4a8b1f0e2 13,19
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/RoundRobinLoadBalance.java
+  h_3407f4a8b1f0e2 1-42
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/LoadBalanceRegistryTest.java
+  h_3407f4a8b1f0e2 70-78
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/RoundRobinLoadBalanceTest.java
+  h_3407f4a8b1f0e2 1-120
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 11,178
+racerpc-spring-boot-starter/src/test/java/com/meepio/middleware/rpc/spring/RpcAutoConfigurationLoadBalanceTest.java
+  h_3407f4a8b1f0e2 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5753a95939ca46abb0630ee384c09fa9f17bfd75",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
