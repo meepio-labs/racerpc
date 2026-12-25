@@ -24,7 +24,7 @@
         <grpc.version>1.65.1</grpc.version>
         <sentinel.version>1.8.10</sentinel.version>
         <thrift.version>0.17.0</thrift.version>
-        <protobuf.version>3.25.5</protobuf.version>
+        <protobuf.version>4.37.1</protobuf.version>
         <nacos.version>2.3.2</nacos.version>
         <apollo.version>2.3.0</apollo.version>
         <slf4j.version>1.7.36</slf4j.version>
