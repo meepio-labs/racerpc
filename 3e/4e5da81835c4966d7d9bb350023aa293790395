@@ -1,0 +1,16 @@
+racerpc-java/src/main/java/com/meepio/middleware/rpc/cluster/RoundRobinLoadBalance.java
+  h_3407f4a8b1f0e2 27-28,36
+racerpc-java/src/test/java/com/meepio/middleware/rpc/cluster/RoundRobinLoadBalanceTest.java
+  h_3407f4a8b1f0e2 16,79,89-90,97-101,113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3e4e5da81835c4966d7d9bb350023aa293790395",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
