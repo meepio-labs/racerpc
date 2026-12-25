@@ -1,0 +1,16 @@
+.github/dependabot.yml
+  h_3407f4a8b1f0e2 14-27,29-59,63-69
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/ProviderProtocolsTest.java
+  h_3407f4a8b1f0e2 280-281,283,289
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ed71c39c08b39e3bf1aa22ece3d1770d9b181eab",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
