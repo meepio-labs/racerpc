@@ -1,0 +1,34 @@
+README.md
+  h_3407f4a8b1f0e2 151
+docs/就绪探针.md
+  h_3407f4a8b1f0e2 1-63
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/Readiness.java
+  h_3407f4a8b1f0e2 1-67
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 294-295,1192-1193,1211-1227,1332-1335
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RpcServerReadinessTest.java
+  h_3407f4a8b1f0e2 1-101
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 16-17
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/ProtocolListeners.java
+  h_3407f4a8b1f0e2 95-98
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 214-229
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcHealthIndicator.java
+  h_3407f4a8b1f0e2 1-36
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 56,82-92
+racerpc-spring-boot-starter/src/test/java/com/meepio/middleware/rpc/spring/RpcHealthIndicatorTest.java
+  h_3407f4a8b1f0e2 1-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "57cb92deb123b22cd555b466febf9a56cbc2776a",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
