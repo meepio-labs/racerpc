@@ -1,0 +1,14 @@
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 13-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5b675ba8ef50dcc04374a8e18e241ebd2a79df16",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
