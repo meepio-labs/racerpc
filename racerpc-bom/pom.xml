@@ -20,19 +20,19 @@
 
     <properties>
         <spring.boot.version>2.7.18</spring.boot.version>
-        <netty.version>4.1.108.Final</netty.version>
-        <grpc.version>1.65.1</grpc.version>
+        <netty.version>4.2.22.Final</netty.version>
+        <grpc.version>1.86.0</grpc.version>
         <sentinel.version>1.8.10</sentinel.version>
-        <thrift.version>0.17.0</thrift.version>
-        <protobuf.version>3.25.5</protobuf.version>
-        <nacos.version>2.3.2</nacos.version>
-        <apollo.version>2.3.0</apollo.version>
+        <thrift.version>0.25.0</thrift.version>
+        <protobuf.version>3.25.9</protobuf.version>
+        <nacos.version>2.5.5</nacos.version>
+        <apollo.version>2.5.0</apollo.version>
         <slf4j.version>1.7.36</slf4j.version>
-        <logback.version>1.2.13</logback.version>
+        <logback.version>1.6.10</logback.version>
         <junit.version>4.13.2</junit.version>
         <hessian.version>4.0.66</hessian.version>
-        <gson.version>2.10.1</gson.version>
-        <curator.version>5.5.0</curator.version>
+        <gson.version>2.15.0</gson.version>
+        <curator.version>5.9.0</curator.version>
         <skywalking.version>8.16.0</skywalking.version>
         <prometheus.version>0.16.0</prometheus.version>
     </properties>
