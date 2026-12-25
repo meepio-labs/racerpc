@@ -211,6 +211,22 @@ public class RpcAutoConfiguration {
         }
     }
 
+    /**
+     * 就绪探针装配。actuator 不在 classpath 时整段跳过，轻量部署不受影响。
+     * 需要在 management.endpoint.health.group.readiness.include 里加上 rpc，
+     * 该指标才会出现在 /actuator/health/readiness。
+     */
+    @Configuration
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    @ConditionalOnProperty(prefix = "rpc.readiness", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public static class ReadinessConfiguration {
+        @Bean
+        @ConditionalOnMissingBean(RpcHealthIndicator.class)
+        public RpcHealthIndicator rpcHealthIndicator(RpcServer server) {
+            return new RpcHealthIndicator(server);
+        }
+    }
+
     @Bean
     public RpcClient rpcClient(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
                                ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryInterceptor> interceptors) {

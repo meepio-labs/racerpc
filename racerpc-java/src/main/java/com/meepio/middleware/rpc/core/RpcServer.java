@@ -291,6 +291,8 @@ public class RpcServer {
     public void start(int port, final Consumer<Frame> frameFilter) {
         checkAuthenticationOnStart(port);
         transportServer.bind(port, withAllowedSerializers(frameFilter == null ? this::submit : frameFilter));
+        started = true;
+        publishReadinessGauge();
         log.info("rpc server started on port {}", transportServer.boundPort());
     }
 
@@ -1187,6 +1189,8 @@ public class RpcServer {
     private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
     /** 是否已进入优雅下线（摘流）状态：摘流后拒绝新请求 */
     private volatile boolean draining = false;
+    /** 是否成功启动过监听器：用于区分纯 Consumer 应用与已下线的 Provider */
+    private volatile boolean started = false;
     /** 背压：inflight 并发上限（批次 6⑨，对齐 Go/Python 默认 1024）。<=0 表示不限。
      *  溢出时新请求回写 "LIMIT: server busy"。 */
     public static final int DEFAULT_MAX_INFLIGHT = 1024;
@@ -1203,6 +1207,23 @@ public class RpcServer {
     public int getInFlight() { return inFlight.get(); }
     public boolean isDraining() { return draining; }
     public int getMaxInflight() { return maxInflight; }
+
+    /** 是否成功启动过监听器。未启动的纯 Consumer 应用健康检查应视为正常。 */
+    public boolean hasStarted() { return started; }
+
+    /**
+     * Provider 就绪快照，供 K8s readiness 探针与运维接口读取。
+     * 判断依据是监听器是否存活、是否已摘流，以及在途请求数。
+     */
+    public Readiness readiness() {
+        boolean listening = transportServer.isActive();
+        return new Readiness(listening && !draining, listening, draining,
+                listening ? transportServer.boundPort() : -1, inFlight.get());
+    }
+
+    private void publishReadinessGauge() {
+        metrics.setGauge("rpc_server_ready", readiness().isReady() ? 1 : 0, null);
+    }
 
     /** Stop accepting traffic and let already queued business tasks finish. */
     public void shutdownGracefully() {
@@ -1308,7 +1329,10 @@ public class RpcServer {
     }
 
     /** 标记进入摘流状态，在入队前拒绝新请求 */
-    public synchronized void markDraining() { this.draining = true; }
+    public synchronized void markDraining() {
+        this.draining = true;
+        publishReadinessGauge();
+    }
 
     private volatile Consumer<Frame> sendBackHook;
 

@@ -92,7 +92,10 @@ final class ProtocolListeners implements TransportServer {
     public int boundPort() { return servers.values().iterator().next().boundPort(); }
 
     @Override
-    public boolean isActive() { return servers.values().stream().allMatch(TransportServer::isActive); }
+    public boolean isActive() {
+        // 没有任何监听器时不能算存活，否则 consumer-only 场景会误报就绪。
+        return !servers.isEmpty() && servers.values().stream().allMatch(TransportServer::isActive);
+    }
 
     @Override
     public void shutdownGracefully() {

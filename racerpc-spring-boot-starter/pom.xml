@@ -13,5 +13,7 @@
         <dependency><groupId>com.meepio.middleware</groupId><artifactId>racerpc-observability</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency>
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-configuration-processor</artifactId><optional>true</optional></dependency>
+        <!-- 仅测试用：验证 RpcHealthIndicator 的逻辑，运行期 actuator 仍由使用方引入 -->
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-actuator</artifactId><scope>test</scope></dependency>
     </dependencies>
 </project>
