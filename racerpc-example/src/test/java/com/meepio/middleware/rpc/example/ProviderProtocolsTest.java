@@ -277,14 +277,16 @@ public class ProviderProtocolsTest {
     public void sentinelAndConcurrencyRejectBeforeWorkAcrossAllListeners() throws Exception {
         Map<String, Object> ports = new LinkedHashMap<>();
         for (String protocol : Arrays.asList("native", "grpc-standard", "thrift")) ports.put(protocol, 0);
-        // qps=0 isolates the Sentinel rejection; with ample QPS, a held call occupies the only concurrency slot.
+        // qps=0 isolates the Sentinel rejection. qps=2 给并发槽位留出余量，避免响应写回与
+        // 槽位归还之间的瞬时窗口抢先返回并发 LIMIT；qps=10000 则用唯一槽位验证并发保护。
         for (int qps : new int[]{0, 2, 10000}) {
+            int quota = qps == 2 ? 8 : 1;
             Map<String, Object> rules = new HashMap<>();
             rules.put("rpc.governance.sentinel.enabled", true);
             rules.put("rpc.governance.sentinel.rules[0].service-key", KEY);
             rules.put("rpc.governance.sentinel.rules[0].method", "echo");
             rules.put("rpc.governance.sentinel.rules[0].qps", qps);
-            try (AnnotationConfigApplicationContext ctx = context(ports, 1, rules,
+            try (AnnotationConfigApplicationContext ctx = context(ports, quota, rules,
                     SentinelProviderAutoConfiguration.class, Consumer.class, Echo.class)) {
                 RegistryDiscovery discovery = ctx.getBean(RegistryDiscovery.class);
                 RpcServer server = ctx.getBean(RpcServer.class);
