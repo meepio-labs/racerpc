@@ -839,6 +839,34 @@ class Server:
     def is_draining(self):
         return self._draining
 
+    def readiness(self):
+        """返回就绪状态快照，字段与 Java 侧 Readiness 对齐。
+
+        ``listening`` 表示 listener 已绑定（start 成功且未 stop），``draining``
+        表示正在优雅停机、新请求会被拒。``reason`` 取 serving / draining /
+        listener-not-bound，可直接作为健康检查的 detail 输出。
+        """
+        listening = self._ln is not None and not self._stopped
+        draining = self._draining
+        if draining:
+            reason = "draining"
+        elif not listening:
+            reason = "listener-not-bound"
+        else:
+            reason = "serving"
+        return {
+            "ready": listening and not draining,
+            "listening": listening,
+            "draining": draining,
+            "addr": self._actual_addr,
+            "inflight": self.inflight(),
+            "reason": reason,
+        }
+
+    def is_ready(self):
+        """就绪判定：listener 已绑定且未进入摘流。供健康检查 / K8s 探针直接调用。"""
+        return self.readiness()["ready"]
+
     def _acquire_inflight(self):
         """占一个 inflight 额度。draining 或超限时返回 False。"""
         if self._draining:

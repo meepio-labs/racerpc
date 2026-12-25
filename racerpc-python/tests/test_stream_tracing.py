@@ -61,6 +61,21 @@ def _wait_ended(span, timeout=3.0):
     return span.ended > 0
 
 
+def _wait_role(tracer, role, timeout=3.0):
+    """等某个角色的 span 出现。
+
+    Provider 的 span 由服务端线程收到 STREAM_OPEN 后才创建，客户端 close() 返回时
+    服务端可能还没处理到这一帧，直接取 by_role(...)[0] 会偶发 IndexError。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        spans = tracer.by_role(role)
+        if spans:
+            return spans[0]
+        time.sleep(0.01)
+    raise AssertionError("no %s span recorded in %.1fs" % (role, timeout))
+
+
 class _BidiEchoHandler(srv_mod.BidiStreamHandler):
     def new_client_message(self):
         return EchoReq()
@@ -116,8 +131,8 @@ class StreamTracingTest(unittest.TestCase):
         self.assertIsNone(bs.recv(timeout=2))
 
         self.assertEqual(2, len(tracer.spans))
-        consumer = tracer.by_role("consumer")[0]
-        provider = tracer.by_role("provider")[0]
+        consumer = _wait_role(tracer, "consumer")
+        provider = _wait_role(tracer, "provider")
         for span in (consumer, provider):
             self.assertEqual(SERVICE_KEY + "#bidiEcho", span.name)
             self.assertTrue(_wait_ended(span), "stream span not ended")
@@ -148,8 +163,8 @@ class StreamTracingTest(unittest.TestCase):
             got.append(r.message)
         self.assertEqual(["s1", "s2", "s3"], got)
 
-        provider = tracer.by_role("provider")[0]
-        consumer = tracer.by_role("consumer")[0]
+        provider = _wait_role(tracer, "provider")
+        consumer = _wait_role(tracer, "consumer")
         self.assertTrue(_wait_ended(provider))
         self.assertTrue(_wait_ended(consumer))
         self.assertEqual("3", provider.tags.get("streamDataFrames"))
@@ -167,8 +182,8 @@ class StreamTracingTest(unittest.TestCase):
                                     lambda: EchoResp(), timeout_millis=5000)
         bs.close()
 
-        consumer = tracer.by_role("consumer")[0]
-        provider = tracer.by_role("provider")[0]
+        consumer = _wait_role(tracer, "consumer")
+        provider = _wait_role(tracer, "provider")
         self.assertTrue(_wait_ended(consumer))
         self.assertTrue(_wait_ended(provider))
         self.assertEqual(1, consumer.ended)
@@ -187,7 +202,7 @@ class StreamTracingTest(unittest.TestCase):
         with self.assertRaises(cli_mod.RpcError):
             bs.recv(timeout=2)
 
-        provider = tracer.by_role("provider")[0]
+        provider = _wait_role(tracer, "provider")
         self.assertEqual(SERVICE_KEY + "#missing", provider.name)
         self.assertTrue(_wait_ended(provider))
         self.assertEqual(1, provider.ended)
