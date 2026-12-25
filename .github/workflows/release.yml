@@ -80,6 +80,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -130,12 +134,16 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Build Python sdist and wheel
+        if: inputs.publish == 'pypi'
+        run: |
+          python -m pip install --upgrade build
+          python -m build racerpc-python --outdir dist/python
+
+      # Trusted Publishing：用 GitHub OIDC 换取 PyPI 的短期凭据，仓库里不保存长期 token。
+      # 前提是 PyPI 项目侧把本仓库的 release.yml 登记为 trusted publisher。
       - name: Publish to PyPI
         if: inputs.publish == 'pypi'
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          python -m pip install --upgrade build twine
-          python -m build racerpc-python --outdir dist/python
-          twine upload dist/python/*
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python

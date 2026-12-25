@@ -57,7 +57,9 @@ tag 推送后 [release.yml](../.github/workflows/release.yml) 会构建 Java jar
 | --- | --- | --- |
 | maven-github | 无，使用内置 GITHUB_TOKEN | https://maven.pkg.github.com/meepio-labs/racerpc |
 | npm | `NPM_TOKEN` | https://www.npmjs.com/package/racerpc-node |
-| pypi | `PYPI_API_TOKEN` | https://pypi.org/project/racerpc-python/ |
+| pypi | 无，走 Trusted Publishing | https://pypi.org/project/racerpc-python/ |
+
+PyPI 走 Trusted Publishing，需要在 PyPI 项目的 Publishing 设置里把本仓库的 `release.yml` 登记为 trusted publisher，之后仓库里不需要保存 PyPI token。npm 仍使用带 publish 权限的 granular token，写入仓库 Secret `NPM_TOKEN`。
 
 Go 模块按 tag 直接可下载，没有额外的发布步骤。
 
