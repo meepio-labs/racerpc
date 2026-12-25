@@ -982,7 +982,7 @@ protoc --plugin=protoc-gen-rpc=protoc-gen-rpc.sh \
 | version | 1.0.0 | 服务版本，需与 Provider 一致 |
 | timeoutMillis | 0(跟随全局) | 单方法超时覆盖 |
 | cluster | ""(跟随全局) | failfast / failover |
-| loadBalance | ""(跟随全局) | random / consistenthash / leastactive，按类型匹配已注册实现 |
+| loadBalance | ""(跟随全局) | random / roundrobin / consistenthash / leastactive，按类型匹配已注册实现 |
 | retries | -1(跟随全局) | failover 重试次数。仅在 Java 服务接口方法显式标注 `@RpcIdempotent` 且错误码为 `NETWORK` 或 `TIMEOUT` 时生效。标注前需确认重复执行的业务结果一致。 |
 
 > **重要**：group + version + interfaceClass 三者构成 serviceKey，Provider 与 Consumer 必须完全一致才能匹配。
