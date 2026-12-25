@@ -1,0 +1,14 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 37-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "af74dcd74f60a83d990e0b07265788878b876541",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
