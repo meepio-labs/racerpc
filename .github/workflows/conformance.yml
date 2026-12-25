@@ -34,7 +34,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          # 与 racerpc-go/go.mod 的 go 指令保持一致，避免依赖 toolchain 自动下载
+          go-version-file: racerpc-go/go.mod
+          check-latest: false
           cache-dependency-path: racerpc-go/go.sum
 
       - name: Set up Node
