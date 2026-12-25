@@ -8,6 +8,7 @@ import com.meepio.middleware.rpc.cluster.LoadBalance;
 import com.meepio.middleware.rpc.cluster.LoadBalanceRegistry;
 import com.meepio.middleware.rpc.cluster.LeastActiveLoadBalance;
 import com.meepio.middleware.rpc.cluster.RandomLoadBalance;
+import com.meepio.middleware.rpc.cluster.RoundRobinLoadBalance;
 import com.meepio.middleware.rpc.core.ContextMapper;
 import com.meepio.middleware.rpc.core.DefaultContextMapper;
 import com.meepio.middleware.rpc.core.ReferFactory;
@@ -174,6 +175,7 @@ public class RpcAutoConfiguration {
     @ConditionalOnMissingBean
     public LoadBalanceRegistry loadBalanceRegistry(List<LoadBalance> loadBalances) {
         List<LoadBalance> implementations = new ArrayList<LoadBalance>(loadBalances);
+        addBuiltInIfMissing(implementations, "roundrobin", new RoundRobinLoadBalance());
         addBuiltInIfMissing(implementations, "consistenthash", new ConsistentHashLoadBalance());
         addBuiltInIfMissing(implementations, "leastactive", new LeastActiveLoadBalance());
         return new LoadBalanceRegistry(implementations);
