@@ -1,0 +1,14 @@
+racerpc-python/tests/test_stream_tracing.py
+  h_3407f4a8b1f0e2 64-78,134-135,166-167,185-186,205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d9f73d74d27b399fbccc8d7a404cd07092bdb602",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
