@@ -590,7 +590,7 @@ message MethodRule {
   string timeout = 1;            // 例 "500ms"
   int32 retries = 2;
   string cluster = 3;            // failover|failfast|...
-  string load_balance = 4;       // random|consistenthash|...
+  string load_balance = 4;       // random|roundrobin|consistenthash|leastactive
   bool streaming = 5;            // 是否流式
   string consistency_level = 6;  // AP|CP，注册元数据用
 }
