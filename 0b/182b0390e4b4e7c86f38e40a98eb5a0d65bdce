@@ -1,0 +1,16 @@
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 16-17
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0b182b0390e4b4e7c86f38e40a98eb5a0d65bdce",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
