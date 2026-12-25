@@ -1,0 +1,16 @@
+README.md
+  h_3407f4a8b1f0e2 151
+docs/就绪探针.md
+  h_3407f4a8b1f0e2 61,63-101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b49eeb04277d669cec04d6c9d2e5c67f4a2c8f20",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
