@@ -1,0 +1,24 @@
+racerpc-go/server/readiness_test.go
+  h_3407f4a8b1f0e2 1-64
+racerpc-go/server/server.go
+  h_3407f4a8b1f0e2 400-451,720,722-723,745,748-753
+racerpc-node/server/server.js
+  h_3407f4a8b1f0e2 486-510
+racerpc-node/test/readiness.test.js
+  h_3407f4a8b1f0e2 1-61
+racerpc-python/racerpc/server.py
+  h_3407f4a8b1f0e2 842-869
+racerpc-python/tests/test_readiness.py
+  h_3407f4a8b1f0e2 1-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a47c482deb1276ec99418976ceae888872224908",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
