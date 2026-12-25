@@ -83,7 +83,7 @@ public static class Provider implements EchoService {
         &lt;dependency&gt;
             &lt;groupId&gt;com.meepio.middleware&lt;/groupId&gt;
             &lt;artifactId&gt;racerpc-bom&lt;/artifactId&gt;
-            &lt;version&gt;1.0.0&lt;/version&gt;
+            &lt;version&gt;1.1.0&lt;/version&gt;
             &lt;type&gt;pom&lt;/type&gt;
             &lt;scope&gt;import&lt;/scope&gt;
         &lt;/dependency&gt;
@@ -259,7 +259,7 @@ print(response.message)</code></pre><p class="source"><a href="../../racerpc-pyt
 <section data-page id="nacos">
 <div class="crumb">发现与运维 / 注册中心</div><h1>Nacos 服务发现</h1>
 <p class="lead">让两个 Java Spring 进程按服务名通信。Nacos 提供实例地址，业务请求由 Consumer 直接发给 Provider。</p>
-<h2>两端使用同一注册中心</h2><p>Provider 和 Consumer 均引入 <code>com.meepio.middleware:racerpc-spring-boot-starter</code> 和同版本的 <code>com.meepio.middleware:racerpc-registry-nacos</code>。本仓库示例使用 <code>1.0.0</code>；独立应用本地调试前可从仓库根目录运行 <code>mvn install -DskipTests</code> 安装模块。</p>
+<h2>两端使用同一注册中心</h2><p>Provider 和 Consumer 均引入 <code>com.meepio.middleware:racerpc-spring-boot-starter</code> 和同版本的 <code>com.meepio.middleware:racerpc-registry-nacos</code>。本仓库示例使用 <code>1.1.0</code>；独立应用可从 GitHub Packages 引入，或本地调试前从仓库根目录运行 <code>mvn install -DskipTests</code> 安装模块。</p>
 <pre data-label="application.yml"><code>rpc:
   registry:
     type: nacos
