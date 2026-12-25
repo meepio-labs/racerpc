@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -75,6 +76,7 @@ public class RoundRobinLoadBalanceTest {
         final CountDownLatch start = new CountDownLatch(1);
         final CountDownLatch done = new CountDownLatch(threads);
         final AtomicBoolean failed = new AtomicBoolean(false);
+        final AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         try {
             for (int i = 0; i < threads; i++) {
@@ -84,12 +86,19 @@ public class RoundRobinLoadBalanceTest {
                         for (int j = 0; j < callsPerThread; j++) {
                             InstanceInfo selected = loadBalance.select(invokers, invocation);
                             if (selected == null || !invokers.contains(selected)) {
+                                failure.compareAndSet(null,
+                                        new AssertionError("selected an instance outside the candidate list"));
                                 failed.set(true);
                                 return;
                             }
                         }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
+                        failure.compareAndSet(null, e);
+                        failed.set(true);
+                    } catch (Throwable t) {
+                        // 线程池会吞掉任务异常，这里显式记录，避免断言通过但选择过程其实已经抛错。
+                        failure.compareAndSet(null, t);
                         failed.set(true);
                     } finally {
                         done.countDown();
@@ -101,7 +110,7 @@ public class RoundRobinLoadBalanceTest {
         } finally {
             pool.shutdownNow();
         }
-        assertTrue("concurrent selection returned an instance outside the candidate list", !failed.get());
+        assertTrue("concurrent selection failed: " + failure.get(), !failed.get());
     }
 
     private static List<InstanceInfo> instances(int count) {
