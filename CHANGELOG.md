@@ -2,26 +2,66 @@
 
 本文件记录 RaceRPC 的对外版本变更。版本号遵循语义化版本，Java、Go、Node.js、Python 四套 SDK 使用同一版本号。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-25
+
+1.0.0 之后的第二版，重点补齐跨语言一致的生产化能力：协议健壮性、流式背压与隔离、注册中心覆盖、认证与 TLS、治理语义对齐、可观测性。
+
+### 协议与传输
+
+- RACE 帧支持 GZIP 正文压缩，只压缩 body，attachments 保持明文；压缩后体积不减小自动回退 NONE，默认关闭。
+- 四端统一头部校验，非法 magic、版本、压缩标识与超长长度直接判协议错误并关闭连接；未知帧类型按头部长度跳过并告警，支持滚动升级期间新旧实例混跑。
+- Java 新增 native RACE 的 client-streaming 与双向流，四端流式 API 对齐。
+- 四端流式写入背压：Java 按 Netty 出站水位等待，Go/Python/Python Server 设置单帧写超时，Node.js 使用有界缓冲；写失败转 `NETWORK`，不再补发正常 `STREAM_CLOSE`。
+- 客户端单连接待响应上限对齐 Java，编码失败时释放已占用的槽位。
+- Provider 的 unary 响应超过帧上限时回 `SERIALIZE`，不再写半帧。
 
 ### 服务发现
 
-- Java Consumer 首次解析服务键时订阅注册中心并缓存实例快照，注册中心推送变更时刷新，RPC 调用不再逐次查询注册中心。
-- 订阅失败时降级为每次调用直接查询，并每 30 秒重试订阅；Spring 容器关闭或手动调用 `RegistryDiscovery.close()` 时退订。
-- 同一 `Registry` 实例支持多个 Consumer 并行订阅同一服务键；Nacos、ZooKeeper、Consul 与 `StaticRegistry` 复用底层监听资源，并按监听器精确退订，避免关闭一个 Consumer 时误摘其他 Consumer。
-- Java、Go、Python、Node.js 四套 SDK 对齐多监听器订阅语义：同一服务键只建立一份原生订阅、watch 或轮询器，事件扇出给全部本地监听器；后加入的监听器立即收到当前快照；最后一个监听器移除后才释放原生资源。`ClusterClient.close()` 只退订自身监听器。
+- Java Consumer 首次解析服务键时订阅注册中心并缓存实例快照，注册中心推送变更时刷新，RPC 调用不再逐次查询注册中心；订阅失败降级为直查并每 30 秒重试。
+- 新增 ZooKeeper 与 Consul 注册中心适配，Java、Go、Python、Node.js 四端路径布局与节点数据格式一致，可以互相发现。
+- 四端注册中心多监听器语义对齐：同一 serviceKey 只保留一份原生订阅、watch 或轮询器，支持精确退订，最后一个监听器移除后才释放原生资源。
+- 新增 Nacos 真实环境跨语言验收脚本，覆盖注册、发现、权重、元数据、注销、重启、group 与 namespace 隔离、鉴权失败与 StaticRegistry 兜底。
+
+### 安全
+
+- 四端新增调用方认证与授权，Provider 按服务键与方法名做 ACL 判定。
+- Provider 未配置认证时默认告警放行，打开 `require-auth` 后启动直接失败，避免误以为已开启鉴权。
+- TLS 覆盖 Java 全部 Provider 入口，修正 native TLS 的服务端主机名校验；Go/Python/Node.js 同样支持单向 TLS 与 mTLS。
+- 四端单协议监听器新增入站连接数上限，超限连接立即关闭。
+
+### 治理
+
+- 四端 Provider 新增接口级与方法级在途隔离，方法级优先于接口级；流式请求从 `STREAM_OPEN` 起占用配额，慢流不挤占同进程其他接口。
+- 四端 Consumer 的超时、重试、滑动窗口熔断与降级语义对齐，每次重试都受整体 deadline 约束。
+- Go/Python/Node.js 新增本地降级（fallback）能力。
+- 直连客户端默认开启指数退避重连。
+- 生产默认日志等级调整为 WARN 及以上结构化输出到 stderr，可通过 `RACERPC_LOG_LEVEL` 调整。
 
 ### 可观测性
 
-- 流式调用接入链路追踪：server-streaming 与 bidi/client-streaming 按“一条流一个 Span”采集，`STREAM_OPEN` 开启，`STREAM_CLOSE`、`STREAM_RST`、超时、取消或断连结束。
-- 流式 Span 结束时写入 `stream`、`streamRole`、`streamDataFrames`、`serviceKey`、`method` 标签；数据帧只计数，不逐帧上报。
-- 四端 Span 新增可选的 `tag(key, value)` 能力（Go 为 `racetrace.Tagger`），未实现时标签静默丢弃，既有 Tracer 无需改动。
-- Provider 流式准入拒绝（认证、限流、在途配额、未知方法、执行器饱和等）在回写 `STREAM_RST` 前生成短 Span，并以拒绝异常结束。
+- 四端调用上下文与 metadata 透传，跨语言调用可携带调用方标识与自定义标签。
+- 四端新增链路追踪钩子；流式调用按“一条流一个 Span”采集，`STREAM_OPEN` 开启，`STREAM_CLOSE`、`STREAM_RST`、超时、取消或断连结束，数据帧只计数。
+- Provider 流式准入拒绝在回写 `STREAM_RST` 前生成短 Span，并以拒绝异常结束。
+- Prometheus 指标写入失败与 RPC 响应隔离，指标故障不影响业务返回。
+- 新增 10 条 SLO 告警规则，覆盖实例存活、错误率、p99 绝对值与漂移、在途请求、准入拒绝、限流、熔断与降级失败。
+- 新增跨语言性能基线采集脚本，输出 QPS、p50、p99 与采集元数据，供灰度期 p99 漂移对照。
 
 ### 修复
 
-- Python Provider 在客户端 `STREAM_CLOSE` 半关闭后未回 `STREAM_CLOSE`，导致客户端只能等本端超时才结束流；现在正常关闭后立即回 CLOSE。
+- 四端 bidi 入站队列同时限制条数与字节预算，超限只重置该流并回 `LIMIT`，同连接的 unary、心跳与其他流不受影响。
+- 流式 handler 正常返回后框架自动发送 `STREAM_CLOSE`，重复关闭不会多写终止帧。
+- 客户端发送 `STREAM_RST` 时把结束原因传导到 Provider sender，Provider 主动取消对应流。
+- 修复 Go bidi 会话未按连接隔离导致不同客户端同 `streamId` 串流的问题，断链时取消该连接上的全部流。
+- 修复 Node.js Provider 断链后 bidi handler 永久阻塞的问题。
+- Python Provider 在客户端半关闭后立即回 `STREAM_CLOSE`，不再让客户端等到本端超时。
 - Go Provider 的流式 handler panic 不再导致进程退出，转为 `UNKNOWN: stream handler panic` 并通过 `STREAM_RST` 回传。
+
+### SDK
+
+- Java `com.meepio.middleware:*` 1.1.0
+- Go `github.com/meepio-labs/racerpc/racerpc-go` v1.1.0
+- Node.js `racerpc-node` 1.1.0
+- Python `racerpc-python` 1.1.0
 
 ## [1.0.0] - 2026-12-23
 

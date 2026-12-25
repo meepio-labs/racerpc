@@ -1,6 +1,6 @@
 {
   "name": "racerpc-node",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "RaceRPC Node.js SDK for the RACE wire protocol.",
   "main": "index.js",
   "files": [

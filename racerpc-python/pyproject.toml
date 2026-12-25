@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "racerpc-python"
-version = "1.0.0"
+version = "1.1.0"
 description = "RaceRPC Python SDK for the RACE wire protocol"
 dependencies = ["protobuf>=6.33.1"]
 
