@@ -1,0 +1,68 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 5-16,20-38,42-47,51-56,59-65
+README.md
+  h_3407f4a8b1f0e2 75
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 75,928
+docs/Release.md
+  h_3407f4a8b1f0e2 19-20
+pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen-maven-plugin/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-apollo/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-example/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-governance-sentinel/pom.xml
+  h_3407f4a8b1f0e2 5
+racerpc-governance/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-java/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-node/package-lock.json
+  h_3407f4a8b1f0e2 3,9
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 3
+racerpc-observability/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-protocol/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-python/pyproject.toml
+  h_3407f4a8b1f0e2 7
+racerpc-registry-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-consul/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-zookeeper/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-transport-grpc/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-transport-native/pom.xml
+  h_3407f4a8b1f0e2 7
+racerpc-transport-thrift/pom.xml
+  h_3407f4a8b1f0e2 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "858e3ad36dd98a90ac1e50b23751a1a5a3d4cbd6",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
