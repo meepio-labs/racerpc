@@ -20,7 +20,7 @@
 
     <properties>
         <spring.boot.version>2.7.18</spring.boot.version>
-        <netty.version>4.1.108.Final</netty.version>
+        <netty.version>4.1.142.Final</netty.version>
         <grpc.version>1.65.1</grpc.version>
         <sentinel.version>1.8.10</sentinel.version>
         <thrift.version>0.17.0</thrift.version>
