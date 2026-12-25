@@ -24,7 +24,8 @@ public class RoundRobinLoadBalance implements LoadBalance {
         if (invokers == null || invokers.isEmpty()) {
             return null;
         }
-        if (invokers.size() == 1) {
+        int size = invokers.size();
+        if (size == 1) {
             return invokers.get(0);
         }
         String key = invocation == null || invocation.getServiceKey() == null
@@ -32,7 +33,7 @@ public class RoundRobinLoadBalance implements LoadBalance {
         AtomicLong sequence = sequences.computeIfAbsent(key, k -> new AtomicLong());
         // 序号溢出后仍要得到非负下标，直接对负数取模会让索引越界。
         long index = sequence.getAndIncrement() & Long.MAX_VALUE;
-        return invokers.get((int) (index % invokers.size()));
+        return invokers.get((int) (index % size));
     }
 
     @Override
