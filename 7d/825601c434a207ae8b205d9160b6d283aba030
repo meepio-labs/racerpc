@@ -1,0 +1,20 @@
+.github/CODEOWNERS
+  h_3407f4a8b1f0e2 1-10
+.github/dependabot.yml
+  h_3407f4a8b1f0e2 1-60
+CONTRIBUTING.md
+  h_3407f4a8b1f0e2 1-72
+SECURITY.md
+  h_3407f4a8b1f0e2 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7d825601c434a207ae8b205d9160b6d283aba030",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
