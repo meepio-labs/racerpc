@@ -351,7 +351,7 @@ public interface InvocationAction {
 package com.meepio.middleware.rpc.cluster;
 public interface LoadBalance {
     InstanceInfo select(List<InstanceInfo> invokers, Invocation invocation);
-    String type();   // random | consistenthash | leastactive
+    String type();   // random | roundrobin | consistenthash | leastactive
     default void onCallStart(InstanceInfo instance, Invocation invocation) {}  // 调用发出前
     default void onCallEnd(InstanceInfo instance, Invocation invocation) {}    // 响应、失败或超时后
 }
@@ -360,13 +360,15 @@ public interface LoadBalance {
 实现通过 `LoadBalanceRegistry` 按 `type()` 注册，策略名大小写不敏感。`rpc.governance.load-balance`
 与 `@RpcReferenced(loadBalance = ...)` 都走这个注册表解析，未知策略名回落默认实现并打 WARN。
 不指定策略时使用第一个注册的实现，Spring Starter 把应用自定义 Bean 排在前面，内置
-`ConsistentHashLoadBalance` 与 `LeastActiveLoadBalance` 追加在后，因此单个自定义 `LoadBalance` Bean
+`RoundRobinLoadBalance`、`ConsistentHashLoadBalance` 与 `LeastActiveLoadBalance` 追加在后，因此单个自定义 `LoadBalance` Bean
 仍然整体替换默认实现。
 
-框架自带三种实现：
+框架自带四种实现：
 
 - `RandomLoadBalance`：按实例权重随机，默认策略。权重是 `double`，与 Nacos 的小数权重直接对齐；权重小于等于 0
   的实例在其他实例权重为正时不会被选中，全部实例权重非正时退化为等概率随机。
+- `RoundRobinLoadBalance`：按服务键维护独立序号，依次轮询实例列表，与 Go、Python、Node.js 的行为一致。
+  序号只存在客户端本地，实例权重不参与轮询，注册中心返回的实例顺序变化会改变后续落点。
 - `ConsistentHashLoadBalance`：每实例 160 个虚拟节点，MD5 取前 4 字节成环；请求 key 由方法名、参数类型名和参数
   值组成，参数对象需要稳定的 `toString()`，数组按内容参与哈希；实例权重不参与哈希分布。哈希环按实例地址与权重
   生成快照，实例顺序变化不会重建，实例集合变化时原子替换。

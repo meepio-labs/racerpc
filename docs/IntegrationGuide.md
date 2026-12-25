@@ -213,7 +213,7 @@ rpc:
     retry: 0                  # failover 重试次数，默认 0
     timeout-millis: 3000      # 全局默认超时
     cluster: failfast         # failfast | failover
-    load-balance: random      # random | consistenthash | leastactive
+    load-balance: random      # random | roundrobin | consistenthash | leastactive
   trace:
     type: noop          # noop | skywalking
   serialize:
@@ -238,7 +238,7 @@ rpc:
 | rpc.governance.timeout-millis | 3000 | 方法级可在 `@RpcReferenced` 覆盖 |
 | rpc.governance.cluster | failfast | failfast 立即报错；failover 重试 |
 | rpc.governance.retry | 0 | 配合 failover，建议 ≤2 防重试风暴 |
-| rpc.governance.load-balance | random | random 按权重随机，权重支持 Nacos 下发的小数，非正权重实例在有正权重实例时不参与；consistenthash 同参数固定落到同一实例；leastactive 优先选客户端在途请求最少的实例。策略名大小写不敏感，未知策略回落默认实现并打 WARN。 |
+| rpc.governance.load-balance | random | random 按权重随机，权重支持 Nacos 下发的小数，非正权重实例在有正权重实例时不参与；roundrobin 按服务键依次轮询实例列表，权重不参与轮询；consistenthash 同参数固定落到同一实例；leastactive 优先选客户端在途请求最少的实例。策略名大小写不敏感，未知策略回落默认实现并打 WARN。 |
 | rpc.serialize.type | HESSIAN2 | Consumer 的出站序列化格式。跨语言调用使用 PROTOBUF。 |
 | rpc.serialize.allowed-types | [PROTOBUF, HESSIAN2, JSON] | Java Provider 接受的入站序列化格式。可配置为非空子集，重启 Provider 后生效。Go、Python、Node 服务端只实现 PROTOBUF，收到其他格式时在解析正文前返回 SERIALIZE。 |
 | rpc.trace.type | noop | Java Starter 注册的 `TraceProvider`。`noop` 只透传 `traceId`/`spanId`，不产生 Span；`skywalking` 反射接入 toolkit，agent 不在场时自动降级为 noop。填入其他值会在启动阶段抛 `IllegalArgumentException`。 |

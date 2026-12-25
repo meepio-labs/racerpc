@@ -67,6 +67,15 @@ public class LoadBalanceRegistryTest {
         assertSame(leastActive, registry.resolve("LeastActive"));
     }
 
+    @Test
+    public void roundRobinIsResolvedCaseInsensitively() {
+        RoundRobinLoadBalance roundRobin = new RoundRobinLoadBalance();
+        LoadBalanceRegistry registry = new LoadBalanceRegistry(Arrays.<LoadBalance>asList(
+                new RandomLoadBalance(), roundRobin));
+
+        assertSame(roundRobin, registry.resolve("RoundRobin"));
+    }
+
     @Test(expected = IllegalStateException.class)
     public void duplicateTypeIsRejected() {
         new LoadBalanceRegistry(Arrays.<LoadBalance>asList(

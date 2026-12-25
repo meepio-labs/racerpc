@@ -10,13 +10,13 @@ import java.util.Set;
  * 负载均衡 SPI。
  * <p>
  * 实现按 {@link #type()} 注册进 {@link LoadBalanceRegistry}，由 rpc.governance.load-balance
- * 或 {@code @RpcReferenced(loadBalance = ...)} 选择。框架自带 random、consistenthash 与 leastactive。
+ * 或 {@code @RpcReferenced(loadBalance = ...)} 选择。框架自带 random、roundrobin、consistenthash 与 leastactive。
  */
 public interface LoadBalance {
 
     InstanceInfo select(List<InstanceInfo> invokers, Invocation invocation);
 
-    String type();   // random | consistenthash | leastactive
+    String type();   // random | roundrobin | consistenthash | leastactive
 
     /**
      * 一次实例调用开始前回调，框架在真正发起调用前触发。
