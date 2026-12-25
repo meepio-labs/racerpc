@@ -6,6 +6,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # 大版本升级（如 protobuf-java 3.x -> 4.x、nacos-client 2.x -> 3.x）需要人工评估兼容性
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       maven-minor-patch:
         patterns:
@@ -19,6 +24,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       go-minor-patch:
         patterns:
@@ -32,6 +41,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       node-minor-patch:
         patterns:
@@ -45,6 +58,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       python-minor-patch:
         patterns:
