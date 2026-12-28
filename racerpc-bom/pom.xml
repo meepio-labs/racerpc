@@ -82,6 +82,11 @@
             </dependency>
             <dependency>
                 <groupId>com.meepio.middleware</groupId>
+                <artifactId>racerpc-registry-weaver</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.meepio.middleware</groupId>
                 <artifactId>racerpc-config-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
