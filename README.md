@@ -72,7 +72,7 @@ Go、Python 和 Node.js 的直连客户端默认在异常断链后按指数退�
 
 三端默认 logger 将 `warn` 及以上事件以结构化记录写入 stderr，连接失败、重连失败、协议错误、handler panic 和过载拒绝无需额外配置即可见。`RACERPC_LOG_LEVEL=info` 可增加建连与生命周期事件，`error` 可收窄输出，`off` 可关闭。应用仍可通过 Go `SetLogger`、Python `set_logger` 和 Node.js `setLogger` 接入现有日志平台。
 
-Java 模块版本为 `1.1.0`，已发布到 GitHub Packages（`https://maven.pkg.github.com/meepio-labs/racerpc`），按 [发布流程](docs/Release.md) 配好仓库与凭据后可直接引入 `racerpc-bom` 与所需模块；也可以从仓库根目录执行 `mvn install -DskipTests` 安装到本地仓库。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
+Java 模块版本为 `1.2.0`，已发布到 GitHub Packages（`https://maven.pkg.github.com/meepio-labs/racerpc`），按 [发布流程](docs/Release.md) 配好仓库与凭据后可直接引入 `racerpc-bom` 与所需模块；也可以从仓库根目录执行 `mvn install -DskipTests` 安装到本地仓库。需要从 Protobuf 服务定义生成 Java 接口和调用代码时，可使用 `racerpc-codegen-maven-plugin` 的 `generate` 目标。[普通 Java 接入示例](racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcIntegrationTest.java) · [代码生成插件](racerpc-codegen-maven-plugin)
 
 Java 产物按 JDK 8 编译，CI 除 JDK 8 全量一致性测试外，还会在 JDK 17 运行时上跑一遍单测。Spring Boot 集成目前是 2.7（`javax`），Spring Boot 3 的 `jakarta` 命名空间尚未适配。
 
@@ -82,11 +82,11 @@ Java 产物按 JDK 8 编译，CI 除 JDK 8 全量一致性测试外，还会在 
 | --- | --- |
 | 直连已知地址 | 直接传入 `host:port` 发起 RPC，可独立启动 Provider 和 Consumer。命令行 Echo 的客户端演示了这条路径。 |
 | 单进程开发或测试 | Java Starter 默认 `rpc.registry.type=static`。每个进程各自保存实例表，跨进程演示需像 Hello 示例一样显式提供 Provider 地址。 |
-| 跨进程服务发现 | Java 按注册中心类型引入 `racerpc-registry-nacos`、`racerpc-registry-zookeeper` 或 `racerpc-registry-consul`，设置 `rpc.registry.type` 和 `rpc.registry.address`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry`、`ZooKeeperRegistry` 或 `ConsulRegistry`，Consul 适配按 TTL check 续约、轮询健康实例并在查询失败时回退缓存。ZooKeeper 提供 Java、Go、Python 与 Node.js 四端适配，路径布局和节点数据格式一致，可以互相发现。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java Consumer 首用订阅并缓存实例快照，注册中心推送时刷新，订阅失败自动降级为直查并按 30 秒重试；Go、Python 与 Node.js 的 `ClusterClient` 使用同一模型。四端都支持 group 与 cluster，注销时沿用注册时的临时实例语义。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
+| 跨进程服务发现 | Java 按注册中心类型引入 `racerpc-registry-nacos`、`racerpc-registry-zookeeper`、`racerpc-registry-consul` 或 `racerpc-registry-weaver`，设置 `rpc.registry.type` 和 `rpc.registry.address`。其中 Weaver 适配当前仅提供 Java 版本，支持 AP 临时实例（默认）与 CP 持久实例（`rpc.registry.consistencyLevel=CP`，需 Weaver Server 启用 CP 控制面）及完整快照订阅推送，服务键按 `group/interface:version` 解析：group 段（必填非空）写入 Weaver `ServiceKey.group`，`serviceName` 只保留 `interface:version`（剩余 `/` 替换为 `.`），cluster 作为 Weaver 实例属性传递并回填到 `InstanceInfo.cluster`。Go、Python 和 Node.js 可使用各自的 `NacosRegistry`、`ZooKeeperRegistry` 或 `ConsulRegistry`，Consul 适配按 TTL check 续约、轮询健康实例并在查询失败时回退缓存。ZooKeeper 提供 Java、Go、Python 与 Node.js 四端适配，路径布局和节点数据格式一致，可以互相发现。Provider 登记服务键、地址和协议，Consumer 按服务键和协议选址，随后直连 Provider。Java Consumer 首用订阅并缓存实例快照，注册中心推送时刷新，订阅失败自动降级为直查并按 30 秒重试；Go、Python 与 Node.js 的 `ClusterClient` 使用同一模型。四端都支持 group 与 cluster，注销时沿用注册时的临时实例语义。四端集群客户端都支持加权随机、轮询、一致性哈希和最少活跃数；启用 failover 后，只有显式标记为幂等的调用会在 `NETWORK` 或 `TIMEOUT` 时换实例重试。 |
 | 接收外部配置 | `ConfigCenter` SPI 独立于注册中心。Nacos 适配器支持读、订阅和发布。Apollo 适配器支持读和订阅，发布走 Apollo 自身的入口。应用可通过监听回调应用配置变更。下文的 Starter 治理规则在进程启动时加载。 |
 | 优雅下线 | Java、Go、Python、Node.js Provider 先进入摘流状态并拒绝新请求，再注销已发布的端点，等待在途请求完成或达到排空时限，最后关闭传输层。 |
 
-[注册中心 SPI](racerpc-registry-api) · [Nacos 注册适配](racerpc-registry-nacos) · [ZooKeeper 注册适配](racerpc-registry-zookeeper) · [Consul 注册适配](racerpc-registry-consul) · [Go ZooKeeper](racerpc-go/registry/zookeeper.go) · [Python ZooKeeper](racerpc-python/racerpc/registry/zookeeper.py) · [Node ZooKeeper](racerpc-node/registry/zookeeper.js) · [Go Consul](racerpc-go/registry/consul.go) · [Python Consul](racerpc-python/racerpc/registry/consul.py) · [Node Consul](racerpc-node/registry/consul.js) · [配置中心 SPI](racerpc-config-api)
+[注册中心 SPI](racerpc-registry-api) · [Nacos 注册适配](racerpc-registry-nacos) · [ZooKeeper 注册适配](racerpc-registry-zookeeper) · [Consul 注册适配](racerpc-registry-consul) · [Weaver 注册适配](racerpc-registry-weaver) · [Go ZooKeeper](racerpc-go/registry/zookeeper.go) · [Python ZooKeeper](racerpc-python/racerpc/registry/zookeeper.py) · [Node ZooKeeper](racerpc-node/registry/zookeeper.js) · [Go Consul](racerpc-go/registry/consul.go) · [Python Consul](racerpc-python/racerpc/registry/consul.py) · [Node Consul](racerpc-node/registry/consul.js) · [配置中心 SPI](racerpc-config-api)
 
 ## 限流、熔断与降级
 

@@ -1,8 +1,10 @@
 package com.meepio.middleware.rpc.spring;
 
+import com.meepio.middleware.rpc.protocol.ConsistencyLevel;
 import com.meepio.middleware.rpc.protocol.SerializeType;
 import com.meepio.middleware.rpc.protocol.CompressionConfig;
 import com.meepio.middleware.rpc.core.RpcServer;
+import com.meepio.middleware.rpc.registry.RegisterOptions;
 import com.meepio.middleware.rpc.governance.consumer.ConsumerRule;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.nativec.NativeTransportFactory;
@@ -11,6 +13,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -186,6 +189,7 @@ public class RpcProperties {
         public void setUsername(String username) { this.username = username; }
         public String getPassword() { return password; }
         public void setPassword(String password) { this.password = password; }
+        /** 注册一致性级别配置：AP（默认，临时实例）或 CP（持久实例），大小写不敏感。 */
         private String consistencyLevel = "AP";
         private Map<String, String> extra;
         public String getType() { return type; }
@@ -197,7 +201,40 @@ public class RpcProperties {
         public String getConsistencyLevel() { return consistencyLevel; }
         public void setConsistencyLevel(String s) { this.consistencyLevel = s; }
         public Map<String, String> getExtra() { return extra; }
-        public void setExtra(Map<String, String> e) { this.extra = e; }
+        public void setExtra(Map<String, String> e) { extra = e; }
+
+        /**
+         * 解析注册一致性级别：空或空白按 AP 处理；大小写不敏感；非法值启动期 fail-fast。
+         *
+         * @return AP 或 CP
+         * @throws IllegalArgumentException 配置值无法识别时
+         */
+        public ConsistencyLevel resolveConsistencyLevel() {
+            String raw = consistencyLevel == null ? "" : consistencyLevel.trim();
+            if (raw.isEmpty()) {
+                return ConsistencyLevel.AP;
+            }
+            try {
+                return ConsistencyLevel.valueOf(raw.toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Invalid rpc.registry.consistencyLevel: " + consistencyLevel
+                        + " (supported: AP, CP)");
+            }
+        }
+
+        /**
+         * 构造 Provider 注册选项：CP 对应非临时持久实例，AP 对应临时实例。
+         *
+         * <p>每次调用返回新对象，避免注册中心适配器修改共享选项影响后续注册。</p>
+         *
+         * @return 新的注册选项
+         */
+        public RegisterOptions newRegisterOptions() {
+            ConsistencyLevel level = resolveConsistencyLevel();
+            return new RegisterOptions()
+                    .setConsistencyLevel(level)
+                    .setEphemeral(level != ConsistencyLevel.CP);
+        }
     }
 
     public static class ConfigProps {
