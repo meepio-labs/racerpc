@@ -1,0 +1,32 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 5-11
+README.md
+  h_3407f4a8b1f0e2 85
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 49,206,208-209,240,1194,1196,1213,1217,1224-1227,1233,1242,1247,1250,1252,1254,1257,1259-1260
+racerpc-registry-weaver/pom.xml
+  h_3407f4a8b1f0e2 23
+racerpc-registry-weaver/src/main/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistry.java
+  h_3407f4a8b1f0e2 19,40-43,60-67,80-81,105-106,153-174,194-209,221-248,267,414,541-585,598-627
+racerpc-registry-weaver/src/test/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistryIntegrationTest.java
+  h_3407f4a8b1f0e2 3,12,85-140
+racerpc-registry-weaver/src/test/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistryTest.java
+  h_3407f4a8b1f0e2 26,147,149-174,176-179,182-208
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 3,7,16,192,204-237
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcServicePublisher.java
+  h_3407f4a8b1f0e2 4,29-30,40-41,137-140
+racerpc-spring-boot-starter/src/test/java/com/meepio/middleware/rpc/spring/RpcRegistryConsistencyLevelTest.java
+  h_3407f4a8b1f0e2 1-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "124def30969f269a9c97f370fb678dad802f119a",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
