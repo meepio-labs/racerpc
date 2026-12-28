@@ -1,0 +1,36 @@
+.github/workflows/conformance.yml
+  h_3407f4a8b1f0e2 10-13,38-56,119-137
+.github/workflows/release.yml
+  h_3407f4a8b1f0e2 41-59,122-123,134-138
+README.md
+  h_3407f4a8b1f0e2 85,89
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 49,237-238,1004,1012,1190-1250
+pom.xml
+  h_3407f4a8b1f0e2 24,45-59
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 83-87
+racerpc-registry-weaver/pom.xml
+  h_3407f4a8b1f0e2 1-26
+racerpc-registry-weaver/src/main/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistry.java
+  h_3407f4a8b1f0e2 1-650
+racerpc-registry-weaver/src/main/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistryFactory.java
+  h_3407f4a8b1f0e2 1-36
+racerpc-registry-weaver/src/main/resources/META-INF/rpc/com.meepio.middleware.rpc.registry.RegistryFactory
+  h_3407f4a8b1f0e2 1
+racerpc-registry-weaver/src/test/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistryIntegrationTest.java
+  h_3407f4a8b1f0e2 1-107
+racerpc-registry-weaver/src/test/java/com/meepio/middleware/rpc/registry/weaver/WeaverRegistryTest.java
+  h_3407f4a8b1f0e2 1-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7250b5b419310cc90d03089805ad31efc5515755",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
