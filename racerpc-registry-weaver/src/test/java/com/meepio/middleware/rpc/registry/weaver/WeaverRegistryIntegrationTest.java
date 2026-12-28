@@ -1,5 +1,6 @@
 package com.meepio.middleware.rpc.registry.weaver;
 
+import com.meepio.middleware.rpc.protocol.ConsistencyLevel;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
 import com.meepio.middleware.rpc.registry.NotifyListener;
 import com.meepio.middleware.rpc.registry.RegisterOptions;
@@ -8,6 +9,7 @@ import com.meepio.middleware.rpc.registry.SubscribeOptions;
 import org.junit.Assume;
 import org.junit.Test;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -76,6 +78,62 @@ public class WeaverRegistryIntegrationTest {
             registry.subscribe(serviceKey, SubscribeOptions.defaultInstance(), removalListener);
             assertTrue("unregister removal push timeout", removed.await(5, TimeUnit.SECONDS));
         } finally {
+            registry.close();
+        }
+    }
+
+    /**
+     * CP 持久实例端到端：注册（CP/ephemeral=false）-> list 可见 -> 注销 -> list 归零。
+     *
+     * <p>需设置环境变量 {@code WEAVER_IT_CP=true}（或系统属性 {@code weaver.it.cp=true}）且目标
+     * Weaver Server 已启用 CP 控制面；未开启时自动跳过。</p>
+     */
+    @Test
+    public void cpRegisterListAndUnregister() throws Exception {
+        String endpoint = System.getProperty("weaver.it.endpoint", System.getenv("WEAVER_IT_ENDPOINT"));
+        Assume.assumeTrue("weaver.it.endpoint not configured", endpoint != null && !endpoint.trim().isEmpty());
+        boolean cpEnabled = Boolean.parseBoolean(System.getProperty("weaver.it.cp", System.getenv("WEAVER_IT_CP")));
+        Assume.assumeTrue("weaver.it.cp not enabled", cpEnabled);
+        String serviceKey = "racerpc-cp-it/com.meepio.middleware.rpc.example.api.CpEchoService:1.0.0";
+        HashMap<String, String> extra = new HashMap<String, String>();
+        extra.put("cluster", "default");
+        RegistryConfig config = new RegistryConfig()
+                .setType("weaver")
+                .setAddress(endpoint.trim())
+                .setNamespace("default")
+                .setExtra(extra);
+        WeaverRegistry registry = new WeaverRegistry(config);
+        boolean registered = false;
+        InstanceInfo info = new InstanceInfo()
+                .setServiceKey(serviceKey)
+                .setHost("10.20.30.40")
+                .setPort(18888)
+                .setTransportType("native")
+                .setWeight(2.5d)
+                .setMetadata(Collections.singletonMap("idc", "bj"));
+        try {
+            RegisterOptions cp = new RegisterOptions()
+                    .setConsistencyLevel(ConsistencyLevel.CP)
+                    .setEphemeral(false);
+            registry.register(info, cp);
+            registered = true;
+
+            List<InstanceInfo> listed = waitFor(registry, serviceKey, 1, 5000L);
+            assertInstance(listed.get(0), serviceKey, "native", 2.5d);
+            assertEquals("bj", listed.get(0).getMetadata().get("idc"));
+
+            registry.unregister(info);
+            registered = false;
+            waitFor(registry, serviceKey, 0, 5000L);
+        } finally {
+            if (registered) {
+                // 失败时尽力删除 CP 持久实例，避免污染下一次运行。
+                try {
+                    registry.unregister(info);
+                } catch (RuntimeException ignored) {
+                    // 清理失败不影响原始断言异常。
+                }
+            }
             registry.close();
         }
     }

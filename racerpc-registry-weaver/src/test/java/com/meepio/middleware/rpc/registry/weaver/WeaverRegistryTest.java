@@ -1,8 +1,6 @@
 package com.meepio.middleware.rpc.registry.weaver;
 
-import com.meepio.middleware.rpc.protocol.ConsistencyLevel;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
-import com.meepio.middleware.rpc.registry.RegisterOptions;
 import com.meepio.middleware.rpc.registry.RegistryConfig;
 import com.meepio.middleware.rpc.registry.RegistryException;
 import com.meepio.middleware.rpc.registry.RegistryFactory;
@@ -25,7 +23,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * WeaverRegistry 单元测试：服务键映射、实例转换（metadata/weight/transportType）、健康过滤、工厂与 SPI 注册、CP 拒绝。
+ * WeaverRegistry 单元测试：服务键映射、AP/CP 实例转换（metadata/weight/transportType/instanceId）、健康过滤、工厂与 SPI 注册。
  */
 public class WeaverRegistryTest {
 
@@ -146,22 +144,66 @@ public class WeaverRegistryTest {
         }
     }
 
-    /** CP/非临时实例明确拒绝（当前适配器仅支持 AP 临时实例）。 */
+    /** CP 持久实例转换：字段映射到 Weaver CP 请求（整数权重近似 + metadata 保留小数权重 + instanceId 生成）。 */
     @Test
-    public void rejectsCpPersistentRegistration() {
-        RegistryConfig config = new RegistryConfig().setType("weaver").setAddress("127.0.0.1:1");
-        WeaverRegistry registry = new WeaverRegistry(config);
+    public void mapsInstanceInfoToPersistentRegistration() {
+        HashMap<String, String> metadata = new HashMap<String, String>();
+        metadata.put("idc", "sh");
+        InstanceInfo info = new InstanceInfo()
+                .setServiceKey("group/com.meepio.Echo:1.0.0")
+                .setHost(" 10.0.0.8 ")
+                .setPort(18889)
+                .setTransportType("native")
+                .setWeight(2.5d)
+                .setMetadata(metadata);
+
+        com.meepio.middleware.weaver.sdk.cp.PersistentInstanceRegistration registration =
+                WeaverRegistry.toPersistentRegistration("prod", "bj", info);
+
+        assertEquals("prod", registration.serviceKey().getNamespace());
+        assertEquals("bj", registration.serviceKey().getCluster());
+        assertEquals("group.com.meepio.Echo:1.0.0", registration.serviceKey().getServiceName());
+        assertEquals("10.0.0.8", registration.host());
+        assertEquals(18889, registration.port());
+        assertEquals("10.0.0.8:18889", registration.instanceId());
+        assertTrue(registration.enabled());
+        assertEquals(3, registration.weight());
+        assertEquals("native", registration.protocol());
+        assertEquals("native", registration.metadata().get(WeaverRegistry.META_TRANSPORT_TYPE));
+        assertEquals("2.5", registration.metadata().get(WeaverRegistry.META_RPC_WEIGHT));
+        assertEquals("sh", registration.metadata().get("idc"));
         try {
-            InstanceInfo info = new InstanceInfo().setServiceKey("g/i:1").setHost("127.0.0.1").setPort(8080);
-            RegisterOptions cp = new RegisterOptions()
-                    .setConsistencyLevel(ConsistencyLevel.CP)
-                    .setEphemeral(false);
-            registry.register(info, cp);
-            fail("expected RegistryException");
-        } catch (RegistryException expected) {
-            assertTrue(expected.getMessage().contains("AP ephemeral"));
-        } finally {
-            registry.close();
+            registration.metadata().put("x", "y");
+            fail("metadata must be immutable");
+        } catch (UnsupportedOperationException expected) {
+            // 预期：metadata 为不可变副本。
         }
+    }
+
+    /** CP 实例标识可由 metadata rpc.instanceId 覆盖，便于跨协议/重启保持稳定标识。 */
+    @Test
+    public void persistentInstanceIdCanBeOverriddenByMetadata() {
+        HashMap<String, String> metadata = new HashMap<String, String>();
+        metadata.put(WeaverRegistry.META_INSTANCE_ID, "fixed-instance-id");
+        InstanceInfo info = new InstanceInfo()
+                .setServiceKey("group/com.meepio.Echo:1.0.0")
+                .setHost("10.0.0.8")
+                .setPort(18889)
+                .setMetadata(metadata);
+        com.meepio.middleware.weaver.sdk.cp.PersistentInstanceRegistration registration =
+                WeaverRegistry.toPersistentRegistration("default", "default", info);
+        assertEquals("fixed-instance-id", registration.instanceId());
+    }
+
+    /** RaceRPC 小数权重到 Weaver CP 整数权重：正数四舍五入至少 1，非正/非法回落 0（使用服务策略默认权重）。 */
+    @Test
+    public void mapsWeightToCpIntegerWeight() {
+        assertEquals(0, WeaverRegistry.toCpWeight(0.0d));
+        assertEquals(0, WeaverRegistry.toCpWeight(-3.0d));
+        assertEquals(0, WeaverRegistry.toCpWeight(Double.NaN));
+        assertEquals(0, WeaverRegistry.toCpWeight(Double.POSITIVE_INFINITY));
+        assertEquals(1, WeaverRegistry.toCpWeight(0.4d));
+        assertEquals(2, WeaverRegistry.toCpWeight(1.5d));
+        assertEquals(3, WeaverRegistry.toCpWeight(2.5d));
     }
 }

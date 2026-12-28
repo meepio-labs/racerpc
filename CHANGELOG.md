@@ -2,6 +2,13 @@
 
 本文件记录 RaceRPC 的对外版本变更。版本号遵循语义化版本，Java、Go、Node.js、Python 四套 SDK 使用同一版本号。
 
+## [Unreleased]
+
+### 服务发现
+
+- 新增 Weaver 注册中心适配模块 `racerpc-registry-weaver`（Java）：`rpc.registry.type=weaver`，支持完整快照订阅与缓存兜底。
+- `rpc.registry.consistencyLevel` 正式接线到 Provider 注册：`AP`（默认）使用 Weaver 临时实例，`CP` 使用 Weaver CP 持久实例；CP 需 Weaver Server 启用 CP 控制面，支持显式注销与持久实例合并视图。
+
 ## [1.1.0] - 2026-12-25
 
 1.0.0 之后的第二版，重点补齐跨语言一致的生产化能力：协议健壮性、流式背压与隔离、注册中心覆盖、认证与 TLS、治理语义对齐、可观测性。
