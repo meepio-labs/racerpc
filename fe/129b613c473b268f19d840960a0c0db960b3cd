@@ -1,0 +1,18 @@
+pom.xml
+  h_3407f4a8b1f0e2 113
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 24,27,29,34-35
+racerpc-codegen-maven-plugin/pom.xml
+  h_3407f4a8b1f0e2 24,30,36,42,51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fe129b613c473b268f19d840960a0c0db960b3cd",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
