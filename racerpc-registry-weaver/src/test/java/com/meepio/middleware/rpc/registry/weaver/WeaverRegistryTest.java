@@ -27,14 +27,28 @@ import static org.junit.Assert.fail;
  */
 public class WeaverRegistryTest {
 
-    /** 服务键映射：RaceRPC 的 group/interface:version 转成无路径分隔符的 Weaver serviceName。 */
+    /** 服务键映射：RaceRPC group 提升为 Weaver ServiceKey.group，serviceName 只保留 interface:version。 */
     @Test
     public void mapsServiceKeyToWeaverServiceKey() {
-        ServiceKey key = WeaverRegistry.toWeaverServiceKey("prod", "bj",
+        ServiceKey key = WeaverRegistry.toWeaverServiceKey("prod",
                 "racerpc-it/com.meepio.middleware.rpc.example.api.EchoService:1.0.0");
         assertEquals("prod", key.getNamespace());
-        assertEquals("bj", key.getCluster());
-        assertEquals("racerpc-it.com.meepio.middleware.rpc.example.api.EchoService:1.0.0", key.getServiceName());
+        assertEquals("racerpc-it", key.getGroup());
+        assertEquals("racerpc-it", key.getGroup());
+        assertEquals("com.meepio.middleware.rpc.example.api.EchoService:1.0.0", key.getServiceName());
+        // 缺少 group 段或空 group 属于非法 serviceKey，直接拒绝。
+        try {
+            WeaverRegistry.toWeaverServiceKey("default", "com.meepio.Echo:1.0.0");
+            fail("expected IllegalArgumentException for missing group");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("group/interface:version"));
+        }
+        try {
+            WeaverRegistry.toWeaverServiceKey("default", "/com.meepio.Echo:1.0.0");
+            fail("expected IllegalArgumentException for empty group");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("group"));
+        }
     }
 
     /** 注册转换：transportType/weight 写入 metadata 与 protocol，其它 metadata 原样保留。 */
@@ -50,7 +64,9 @@ public class WeaverRegistryTest {
                 .setWeight(2.5d)
                 .setMetadata(metadata);
         InstanceRegistration registration = WeaverRegistry.toRegistration("default", "default", info);
-        assertEquals("group.com.meepio.Echo:1.0.0", registration.getServiceKey().getServiceName());
+        assertEquals("group", registration.getServiceKey().getGroup());
+        assertEquals("com.meepio.Echo:1.0.0", registration.getServiceKey().getServiceName());
+        assertEquals("default", registration.getCluster());
         assertEquals("127.0.0.1", registration.getHost());
         assertEquals(18888, registration.getPort());
         assertEquals("grpc", registration.getProtocol());
@@ -64,10 +80,11 @@ public class WeaverRegistryTest {
     public void mapsSnapshotInstancesAndFiltersUnavailable() {
         InstanceView healthy = InstanceView.newBuilder()
                 .setKey(InstanceKey.newBuilder().setServiceKey(ServiceKey.newBuilder()
-                        .setNamespace("default").setServiceName("svc").setCluster("default"))
+                        .setNamespace("default").setGroup("default").setServiceName("svc"))
                         .setHost("10.0.0.1").setPort(8080))
                 .setEnabled(true)
                 .setHealth(HealthStatus.HEALTHY)
+                .setCluster("blue")
                 .setProtocol("native")
                 .putMetadata(WeaverRegistry.META_TRANSPORT_TYPE, "grpc")
                 .putMetadata(WeaverRegistry.META_RPC_WEIGHT, "1.5")
@@ -75,14 +92,14 @@ public class WeaverRegistryTest {
                 .build();
         InstanceView disabled = InstanceView.newBuilder()
                 .setKey(InstanceKey.newBuilder().setServiceKey(ServiceKey.newBuilder()
-                        .setNamespace("default").setServiceName("svc").setCluster("default"))
+                        .setNamespace("default").setGroup("default").setServiceName("svc"))
                         .setHost("10.0.0.2").setPort(8081))
                 .setEnabled(false)
                 .setHealth(HealthStatus.HEALTHY)
                 .build();
         InstanceView unhealthy = InstanceView.newBuilder()
                 .setKey(InstanceKey.newBuilder().setServiceKey(ServiceKey.newBuilder()
-                        .setNamespace("default").setServiceName("svc").setCluster("default"))
+                        .setNamespace("default").setGroup("default").setServiceName("svc"))
                         .setHost("10.0.0.3").setPort(8082))
                 .setEnabled(true)
                 .setHealth(HealthStatus.UNHEALTHY)
@@ -94,6 +111,7 @@ public class WeaverRegistryTest {
         assertEquals("group/com.meepio.Echo:1.0.0", info.getServiceKey());
         assertEquals("10.0.0.1", info.getHost());
         assertEquals(8080, info.getPort());
+        assertEquals("blue", info.getCluster());
         assertEquals("grpc", info.getTransportType());
         assertEquals(1.5d, info.getWeight(), 0.0001d);
         assertEquals("sh", info.getMetadata().get("idc"));
@@ -104,7 +122,7 @@ public class WeaverRegistryTest {
     public void defaultsWeightWhenMetadataMissing() {
         InstanceView view = InstanceView.newBuilder()
                 .setKey(InstanceKey.newBuilder().setServiceKey(ServiceKey.newBuilder()
-                        .setNamespace("default").setServiceName("svc").setCluster("default"))
+                        .setNamespace("default").setGroup("default").setServiceName("svc"))
                         .setHost("10.0.0.1").setPort(8080))
                 .setEnabled(true)
                 .setHealth(HealthStatus.HEALTHY)
@@ -161,8 +179,9 @@ public class WeaverRegistryTest {
                 WeaverRegistry.toPersistentRegistration("prod", "bj", info);
 
         assertEquals("prod", registration.serviceKey().getNamespace());
-        assertEquals("bj", registration.serviceKey().getCluster());
-        assertEquals("group.com.meepio.Echo:1.0.0", registration.serviceKey().getServiceName());
+        assertEquals("group", registration.serviceKey().getGroup());
+        assertEquals("com.meepio.Echo:1.0.0", registration.serviceKey().getServiceName());
+        assertEquals("bj", registration.cluster());
         assertEquals("10.0.0.8", registration.host());
         assertEquals(18889, registration.port());
         assertEquals("10.0.0.8:18889", registration.instanceId());

@@ -50,8 +50,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>关键映射约定（Provider 与 Consumer 必须一致）：</p>
  * <ul>
  *   <li>RaceRPC {@code serviceKey = group/interface:version} → Weaver
- *       {@code ServiceKey(namespace, cluster, serviceName)}，其中
- *       {@code serviceName = serviceKey.replace('/', '.')}（避免 {@code /} 破坏管理 HTTP 路径分段）；</li>
+ *       {@code ServiceKey(namespace, group, serviceName)}：group 段提升为 Weaver 一等
+ *       {@code ServiceKey.group} 字段（必填非空，不做缺省填充），{@code serviceName = interface:version}
+ *       中的剩余 {@code /} 替换为 {@code .}（避免破坏管理 HTTP 路径分段）；</li>
+ *   <li>cluster 属于实例属性：优先使用 {@link InstanceInfo#getCluster()}，未设置时回落到
+ *       {@code rpc.registry.extra.cluster/clusterName} 配置（默认 {@code default}），写入 Weaver
+ *       {@code InstanceRegistration.cluster} / CP 持久实例 spec.cluster；消费快照时原样回填到
+ *       {@link InstanceInfo#setCluster(String)}；</li>
  *   <li>{@code transportType}（native/grpc）写入实例 metadata 的 {@code transportType} 键，同时写入
  *       Weaver {@code protocol} 字段，读取时优先从 metadata 还原；</li>
  *   <li>{@code weight}（double）写入 metadata 的 {@code rpc.weight} 键，读取时还原来供 RaceRPC 负载均衡使用。</li>
@@ -231,7 +236,7 @@ public class WeaverRegistry implements Registry {
             final String host;
             final int port;
             try {
-                weaverKey = toWeaverServiceKey(namespace, cluster, instance.getServiceKey());
+                weaverKey = toWeaverServiceKey(namespace, instance.getServiceKey());
                 host = validateHost(instance.getHost());
                 port = validatePort(instance.getPort());
             } catch (IllegalArgumentException invalid) {
@@ -248,7 +253,7 @@ public class WeaverRegistry implements Registry {
         }
         final InstanceKey key;
         try {
-            key = toInstanceKey(namespace, cluster, instance);
+            key = toInstanceKey(namespace, instance);
         } catch (IllegalArgumentException invalid) {
             throw new RegistryException(invalid.getMessage(), invalid);
         }
@@ -281,7 +286,7 @@ public class WeaverRegistry implements Registry {
             throw new RegistryException("serviceKey is required");
         }
         ensureStarted();
-        final ServiceKey weaverKey = toWeaverServiceKey(namespace, cluster, serviceKey);
+        final ServiceKey weaverKey = toWeaverServiceKey(namespace, serviceKey);
         ServiceEntry entry = subscriptions.get(serviceKey);
         if (entry == null) {
             ServiceEntry created = new ServiceEntry(serviceKey, weaverKey);
@@ -381,7 +386,7 @@ public class WeaverRegistry implements Registry {
         }
         try {
             ensureStarted();
-            ServiceViewSnapshot snapshot = client.fetchServiceSnapshot(toWeaverServiceKey(namespace, cluster, serviceKey));
+            ServiceViewSnapshot snapshot = client.fetchServiceSnapshot(toWeaverServiceKey(namespace, serviceKey));
             List<InstanceInfo> fetched = Collections.unmodifiableList(
                     new ArrayList<InstanceInfo>(toInstanceInfos(serviceKey, snapshot.instances())));
             cache.put(serviceKey, fetched);
@@ -506,33 +511,44 @@ public class WeaverRegistry implements Registry {
      * <p>将 {@code /} 替换为 {@code .}，保证 serviceName 不含路径分隔符（管理 HTTP 路由按 / 分段），
      * 例如 {@code racerpc-it/com.meepio.EchoService:1.0.0} → {@code racerpc-it.com.meepio.EchoService:1.0.0}。</p>
      */
-    static ServiceKey toWeaverServiceKey(String namespace, String cluster, String raceServiceKey) {
+    static ServiceKey toWeaverServiceKey(String namespace, String raceServiceKey) {
         String trimmed = trimToNull(raceServiceKey);
         if (trimmed == null) {
             throw new IllegalArgumentException("serviceKey must not be empty");
         }
-        String serviceName = trimmed.replace('/', '.');
+        // RaceRPC serviceKey 必须为 group/interface:version；首段作为 Weaver 一等 group（必填非空），
+        // 剩余部分作为 serviceName（'/' -> '.' 避免管理 HTTP 路径分段冲突）。
+        int slash = trimmed.indexOf('/');
+        if (slash <= 0 || slash == trimmed.length() - 1) {
+            throw new IllegalArgumentException("serviceKey must be formatted as group/interface:version");
+        }
+        String group = trimmed.substring(0, slash);
+        String servicePart = trimmed.substring(slash + 1);
+        if (group.trim().isEmpty() || servicePart.trim().isEmpty()) {
+            throw new IllegalArgumentException("serviceKey group and service name must not be empty");
+        }
+        String serviceName = servicePart.replace('/', '.');
         return ServiceKey.newBuilder()
                 .setNamespace(namespace)
+                .setGroup(group)
                 .setServiceName(serviceName)
-                .setCluster(cluster)
                 .build();
     }
 
     /** 构造 Weaver 实例键（用于注销与心跳）。 */
-    static InstanceKey toInstanceKey(String namespace, String cluster, InstanceInfo instance) {
+    static InstanceKey toInstanceKey(String namespace, InstanceInfo instance) {
         if (instance == null) {
             throw new IllegalArgumentException("instance is required");
         }
         return InstanceKey.newBuilder()
-                .setServiceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
+                .setServiceKey(toWeaverServiceKey(namespace, instance.getServiceKey()))
                 .setHost(validateHost(instance.getHost()))
                 .setPort(validatePort(instance.getPort()))
                 .build();
     }
 
-    /** 构造 Weaver 临时实例注册载荷（metadata 携带 transportType 与权重）。 */
-    static InstanceRegistration toRegistration(String namespace, String cluster, InstanceInfo instance) {
+    /** 构造 Weaver 临时实例注册载荷（metadata 携带 transportType 与权重，cluster 写入实例属性）。 */
+    static InstanceRegistration toRegistration(String namespace, String defaultCluster, InstanceInfo instance) {
         if (instance == null) {
             throw new IllegalArgumentException("instance is required");
         }
@@ -540,9 +556,10 @@ public class WeaverRegistry implements Registry {
         int port = validatePort(instance.getPort());
         String transport = trimToNull(instance.getTransportType());
         return InstanceRegistration.newBuilder()
-                .setServiceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
+                .setServiceKey(toWeaverServiceKey(namespace, instance.getServiceKey()))
                 .setHost(host)
                 .setPort(port)
+                .setCluster(resolveCluster(defaultCluster, instance))
                 .setProtocol(transport == null ? "" : transport)
                 .putAllMetadata(buildMetadata(instance, transport))
                 .build();
@@ -559,7 +576,7 @@ public class WeaverRegistry implements Registry {
      *   <li>{@code instanceId} 优先取 metadata {@code rpc.instanceId}，否则使用 {@code host:port}。</li>
      * </ul>
      */
-    static PersistentInstanceRegistration toPersistentRegistration(String namespace, String cluster,
+    static PersistentInstanceRegistration toPersistentRegistration(String namespace, String defaultCluster,
                                                                    InstanceInfo instance) {
         if (instance == null) {
             throw new IllegalArgumentException("instance is required");
@@ -570,9 +587,10 @@ public class WeaverRegistry implements Registry {
         Map<String, String> metadata = buildMetadata(instance, transport);
         String instanceId = firstNonBlank(metadata.get(META_INSTANCE_ID), host + ":" + port);
         return PersistentInstanceRegistration.builder()
-                .serviceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
+                .serviceKey(toWeaverServiceKey(namespace, instance.getServiceKey()))
                 .host(host)
                 .port(port)
+                .cluster(resolveCluster(defaultCluster, instance))
                 .instanceId(instanceId)
                 .enabled(true)
                 .weight(toCpWeight(normalizeWeight(instance.getWeight())))
@@ -659,6 +677,7 @@ public class WeaverRegistry implements Registry {
                     .setServiceKey(raceServiceKey)
                     .setHost(key.getHost().trim())
                     .setPort(key.getPort())
+                    .setCluster(view.getCluster())
                     .setTransportType(transport)
                     .setWeight(weight)
                     .setMetadata(metadata);
@@ -697,6 +716,16 @@ public class WeaverRegistry implements Registry {
             throw new IllegalArgumentException("instance host must not be empty");
         }
         return trimmed;
+    }
+
+    /** 解析实例所属集群：实例显式 cluster 优先，否则使用注册中心配置的默认 cluster（非空）。 */
+    private static String resolveCluster(String defaultCluster, InstanceInfo instance) {
+        String explicit = trimToNull(instance.getCluster());
+        if (explicit != null) {
+            return explicit;
+        }
+        String fallback = trimToNull(defaultCluster);
+        return fallback == null ? DEFAULT_CLUSTER : fallback;
     }
 
     /** 校验实例端口范围 1..65535（Weaver 不接受 0 端口注册）。 */

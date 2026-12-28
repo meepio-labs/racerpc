@@ -73,7 +73,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
         <dependency>
             <groupId>com.meepio.middleware</groupId>
             <artifactId>racerpc-bom</artifactId>
-            <version>1.1.0</version>
+            <version>1.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -928,7 +928,7 @@ Go 的降级回调要把结果写入调用方传入的 `out` 并返回 `nil`，�
 <plugin>
   <groupId>com.meepio.middleware</groupId>
   <artifactId>racerpc-codegen-maven-plugin</artifactId>
-  <version>1.1.0</version>
+  <version>1.2.0</version>
   <executions>
     <execution>
       <goals><goal>generate</goal></goals>
@@ -1193,7 +1193,7 @@ mvn -Pnacos-discovery-it -pl racerpc-example -am test -Dtest=NacosDiscoveryIT -D
 
 引入 `com.meepio.middleware:racerpc-registry-weaver`（当前仅提供 Java 版本），`rpc.registry.type` 设为 `weaver`，`rpc.registry.address` 填 Weaver Server gRPC 地址列表（逗号分隔）。Provider 注册模式由 `rpc.registry.consistency-level` 决定：`AP`（默认）使用 Weaver 临时实例，`CP` 使用 Weaver CP 持久实例；两种模式均基于完整快照订阅推送。
 
-`weaver-sdk:0.2.0` 发布在 GitHub Packages；根 POM 已声明仓库 `github-weaver`（`https://maven.pkg.github.com/meepio-labs/weaver`）。首次构建前在 `~/.m2/settings.xml` 配置该 server id 的 GitHub 用户名与具备 `read:packages` 权限的 Token，或先在本地 Weaver 仓库执行 `mvn install`：
+`weaver-sdk:0.3.0` 发布在 GitHub Packages；根 POM 已声明仓库 `github-weaver`（`https://maven.pkg.github.com/meepio-labs/weaver`）。首次构建前在 `~/.m2/settings.xml` 配置该 server id 的 GitHub 用户名与具备 `read:packages` 权限的 Token，或先在本地 Weaver 仓库执行 `mvn install`：
 
 ```xml
 <settings>
@@ -1232,13 +1232,14 @@ rpc:
 | `rpc.registry.address` | 必填 | Weaver Server gRPC 地址列表，多个地址以逗号分隔。 |
 | `rpc.registry.consistency-level` | `AP` | Provider 注册模式：`AP` 临时实例，`CP` 持久实例。 |
 | `rpc.registry.namespace` | `default` | Weaver namespace。 |
-| `rpc.registry.extra.cluster` | `default` | Weaver cluster；兼容 `clusterName` 键。 |
+| `rpc.registry.extra.cluster` | `default` | 缺省 Weaver 实例 cluster（实例属性）；兼容 `clusterName` 键；实例显式设置 `InstanceInfo.cluster` 时优先使用实例值。 |
 | `rpc.registry.extra.clientId` | `racerpc-registry-weaver` | Weaver 会话客户端标识。 |
 | `rpc.registry.extra.rpcTimeoutMs` | `5000` | 单次连接/查询 RPC 超时毫秒；兼容 `timeoutMs` 键。 |
 
 映射约定（Provider 与 Consumer 使用同一适配器，自动保持一致）：
 
-- RaceRPC 的 `serviceKey = group/interface:version` 映射为 Weaver `ServiceKey(namespace, cluster, serviceName)`，其中 `serviceName` 将 `/` 替换为 `.`，例如 `racerpc-it/com.meepio.EchoService:1.0.0` → `racerpc-it.com.meepio.EchoService:1.0.0`。这样处理是为了避免 `/` 破坏 Weaver 管理 HTTP 路由的路径分段。
+- RaceRPC 的 `serviceKey = group/interface:version` 映射为 Weaver `ServiceKey(namespace, group, serviceName)`：group 段（必填非空）写入 `ServiceKey.group`，`serviceName` 只保留 `interface:version`（剩余 `/` 替换为 `.`，避免破坏 Weaver 管理 HTTP 路由的路径分段）。例如 `racerpc-it/com.meepio.EchoService:1.0.0` → group=`racerpc-it`、serviceName=`com.meepio.EchoService:1.0.0`；缺少 group 段的 serviceKey 会被拒绝。
+- cluster 是 Weaver 实例属性（不参与服务键隔离）：Provider 注册时优先使用 `InstanceInfo.cluster`，未设置则回落到 `rpc.registry.extra.cluster`（默认 `default`），写入 Weaver `InstanceRegistration.cluster` / CP 持久实例 `spec.cluster`；Consumer 消费快照时将 `InstanceView.cluster` 回填到 `InstanceInfo.cluster`，同一订阅可见服务的全部集群实例。
 - Provider 的 `transportType` 写入 Weaver 实例 `protocol` 字段和 metadata 的 `transportType` 键；`weight` 写入 metadata 的 `rpc.weight` 键（字符串形式的 double）；RaceRPC 原有 metadata 原样透传。CP 模式下 Weaver `PersistentInstanceSpec.weight` 为整数，正数按四舍五入取整且至少为 1（非正/非法回落 0 表示使用服务策略默认权重），RaceRPC Consumer 仍优先读取 metadata 中的小数 `rpc.weight`。
 - Consumer 消费完整快照时过滤 `enabled=false` 与 `health=UNHEALTHY` 的实例；`transportType` 优先从 metadata 还原，缺失时回退 Weaver `protocol`，再回退 `native`；`weight` 优先读 `rpc.weight`，非法或缺失时回退 Weaver 视图权重（非正数回落 `1.0`）。
 
@@ -1249,7 +1250,7 @@ rpc:
 - `list` 与 Nacos、ZooKeeper、Consul 适配器一致：每次直查 Weaver 最新完整快照并刷新本地缓存；Weaver 不可用或调用失败时回退最近一次成功快照，无缓存时返回空列表，不向上抛出异常中断调用方。
 - CP 模式（`rpc.registry.consistency-level=CP`，或直接调用 `Registry.register` 时传 `ConsistencyLevel.CP` / `ephemeral=false`）通过 Weaver CP 控制面写入持久实例并记录注册模式；`unregister` 按记录的模式调用 CP 删除或 AP 注销。CP 模式要求 Weaver Server 启用 CP 控制面，否则返回 `UNSUPPORTED`；持久实例不随会话关闭自动删除，进程异常退出后需依赖 Weaver 主动探测或人工清理（建议生产开启 `server.probe`）。CP `instanceId` 优先取 metadata `rpc.instanceId`，否则使用 `host:port`。
 
-在 Weaver 管理后台中按 namespace、cluster 查看服务名 `group.interface:version` 即可看到 Provider 实例；未启用主动健康探测时健康状态默认为 `HEALTHY`。AP 实例摘除以会话心跳超时或连接关闭为准；CP 持久实例需显式删除，或由主动探测标记不健康。
+在 Weaver 管理后台中按 namespace/group/serviceName 查看服务（serviceName 为 `interface:version`，group 为独立字段），实例列表展示并支持按 `cluster` 过滤即可看到 Provider 实例；未启用主动健康探测时健康状态默认为 `HEALTHY`。AP 实例摘除以会话心跳超时或连接关闭为准；CP 持久实例需显式删除，或由主动探测标记不健康。
 
 集成测试 `WeaverRegistryIntegrationTest` 在设置环境变量 `WEAVER_IT_ENDPOINT`（或系统属性 `weaver.it.endpoint`）后连接真实 Weaver Server 验证 AP 临时实例注册、list、订阅与注销；设置 `WEAVER_IT_CP=true` 后额外验证 CP 持久实例注册、list 与注销。未设置时自动跳过：
 
