@@ -13,6 +13,8 @@ public class InstanceInfo {
     private String host;
     private int port;
     private String transportType;     // native | grpc
+    /** 实例所属集群（Weaver 实例属性，用于机房/泳道分组；不参与服务键隔离）。 */
+    private String cluster;
     /** 实例权重，默认 1。Nacos 等注册中心允许小数权重。 */
     private double weight = 1.0d;
     private Map<String, String> metadata;
@@ -28,6 +30,9 @@ public class InstanceInfo {
 
     public String getTransportType() { return transportType; }
     public InstanceInfo setTransportType(String transportType) { this.transportType = transportType; return this; }
+
+    public String getCluster() { return cluster; }
+    public InstanceInfo setCluster(String cluster) { this.cluster = cluster; return this; }
 
     public double getWeight() { return weight; }
     public InstanceInfo setWeight(double weight) { this.weight = weight; return this; }
