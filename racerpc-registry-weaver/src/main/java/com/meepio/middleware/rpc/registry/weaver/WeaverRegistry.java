@@ -16,6 +16,7 @@ import com.meepio.middleware.weaver.proto.InstanceView;
 import com.meepio.middleware.weaver.proto.ServiceKey;
 import com.meepio.middleware.weaver.sdk.WeaverClient;
 import com.meepio.middleware.weaver.sdk.config.SdkOptions;
+import com.meepio.middleware.weaver.sdk.cp.PersistentInstanceRegistration;
 import com.meepio.middleware.weaver.sdk.subscription.ServiceViewListener;
 import com.meepio.middleware.weaver.sdk.subscription.SubscriptionHandle;
 import com.meepio.middleware.weaver.sdk.view.ServiceViewSnapshot;
@@ -36,8 +37,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>能力映射：</p>
  * <ul>
- *   <li>注册/注销：使用 Weaver Java SDK 的临时实例链路（{@code OpenSession} + {@code Register}/{@code Deregister}），
- *       Provider 断连或服务端清理后由 Weaver 自动摘除并通知订阅方；</li>
+ *   <li>注册/注销：支持 AP 临时实例与 CP 持久实例两种模式——AP 走 Weaver Java SDK 的
+ *       {@code OpenSession} + {@code Register}/{@code Deregister}，断连或服务端清理后自动摘除；
+ *       CP 走 Weaver CP 控制面 {@code PUT_PERSISTENT_INSTANCE}/{@code DELETE_PERSISTENT_INSTANCE}，
+ *       不随会话关闭自动删除；</li>
  *   <li>订阅：使用 Weaver {@code Subscribe} 完整快照推送，按服务缓存最新实例列表并分发给 RaceRPC 的
  *       {@link NotifyListener}；</li>
  *   <li>本地兜底：{@link #list(String)} 在注册中心不可用时返回最近一次成功快照（含订阅推送更新的快照）；</li>
@@ -54,8 +57,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *   <li>{@code weight}（double）写入 metadata 的 {@code rpc.weight} 键，读取时还原来供 RaceRPC 负载均衡使用。</li>
  * </ul>
  *
- * <p>当前限制：仅支持 AP 临时实例（RaceRPC {@code RegisterOptions.defaultInstance()} 默认值）；
- * CP 持久实例需走 Weaver 管理 HTTP {@code PUT_PERSISTENT_INSTANCE}，传入 CP/ephemeral=false 时本适配器明确拒绝。</p>
+ * <p>注册模式由 {@link RegisterOptions} 决定（Spring Boot Provider 侧来自
+ * {@code rpc.registry.consistencyLevel}）：</p>
+ * <ul>
+ *   <li>AP + ephemeral（默认）：会话临时实例，Provider 异常退出后由 Weaver 心跳超时自动摘除；</li>
+ *   <li>CP 或 ephemeral=false：CP 持久实例，不随会话关闭自动删除；Provider 优雅停机时通过
+ *       {@link #unregister(InstanceInfo)} 显式删除，进程异常退出需依赖 Weaver 主动探测或人工清理；</li>
+ *   <li>CP 模式要求 Weaver Server 已启用 CP 控制面，否则返回 {@code UNSUPPORTED}。</li>
+ * </ul>
  *
  * <p>线程安全：Registry 实现可能被 Provider/Consumer 多线程共享；内部缓存与订阅表使用并发容器，
  * SDK 客户端创建与关闭通过 {@code clientLock} 串行化。</p>
@@ -68,6 +77,8 @@ public class WeaverRegistry implements Registry {
     static final String META_TRANSPORT_TYPE = "transportType";
     /** 实例 metadata 中保存 RaceRPC 权重（double 字符串）的键名。 */
     static final String META_RPC_WEIGHT = "rpc.weight";
+    /** 实例 metadata 中可选覆盖 CP 持久实例稳定标识的键名。 */
+    static final String META_INSTANCE_ID = "rpc.instanceId";
     /** 缺省 Weaver namespace。 */
     static final String DEFAULT_NAMESPACE = "default";
     /** 缺省 Weaver cluster。 */
@@ -91,6 +102,8 @@ public class WeaverRegistry implements Registry {
     private final ConcurrentMap<String, List<InstanceInfo>> cache = new ConcurrentHashMap<String, List<InstanceInfo>>();
     /** RaceRPC serviceKey → 共享订阅条目。 */
     private final ConcurrentMap<String, ServiceEntry> subscriptions = new ConcurrentHashMap<String, ServiceEntry>();
+    /** 已注册实例模式跟踪：serviceKey|host:port → true=CP 持久实例，false=AP 临时实例。 */
+    private final ConcurrentMap<String, Boolean> registrationModes = new ConcurrentHashMap<String, Boolean>();
     /** 是否已关闭。 */
     private volatile boolean closed;
 
@@ -134,13 +147,31 @@ public class WeaverRegistry implements Registry {
         if (closed) {
             throw new RegistryException("weaver registry is closed");
         }
-        if (opts != null && (!opts.isEphemeral() || opts.getConsistencyLevel() == ConsistencyLevel.CP)) {
-            throw new RegistryException("weaver registry adapter supports AP ephemeral instances only; "
-                    + "CP persistent registration is not supported by the SDK");
-        }
         if (instance == null) {
             throw new RegistryException("instance is required");
         }
+        final boolean persistent = opts != null
+                && (!opts.isEphemeral() || opts.getConsistencyLevel() == ConsistencyLevel.CP);
+        final String modeKey;
+        try {
+            modeKey = registrationKey(instance);
+        } catch (IllegalArgumentException invalid) {
+            throw new RegistryException(invalid.getMessage(), invalid);
+        }
+        // 先记录模式再发起网络写入：CP 写可能已在服务端提交但客户端等待 ACK 超时；
+        // Provider 启动失败回滚 close() 时 unregister 仍能按 CP 持久实例执行删除。
+        registrationModes.put(modeKey, persistent);
+        if (persistent) {
+            registerPersistent(instance);
+        } else {
+            registerEphemeral(instance);
+        }
+        // 实例集合已变化：失效无订阅缓存的旧列表，下一次 list 将重新拉取；订阅活跃时由推送刷新。
+        cache.remove(instance.getServiceKey());
+    }
+
+    /** AP 临时实例注册：OpenSession 会话注册帧，进程失联后由 Weaver 心跳超时自动摘除。 */
+    private void registerEphemeral(InstanceInfo instance) {
         InstanceRegistration registration;
         try {
             registration = toRegistration(namespace, cluster, instance);
@@ -160,8 +191,22 @@ public class WeaverRegistry implements Registry {
             String message = ack == null ? "empty register ack" : ack.getMessage();
             throw new RegistryException("weaver register rejected: code=" + code + " message=" + message);
         }
-        // 实例集合已变化：失效无订阅缓存的旧列表，下一次 list 将重新拉取；订阅活跃时由推送刷新。
-        cache.remove(instance.getServiceKey());
+    }
+
+    /** CP 持久实例注册：通过 CP 控制面写入持久实例，不随会话关闭自动摘除。 */
+    private void registerPersistent(InstanceInfo instance) {
+        PersistentInstanceRegistration registration;
+        try {
+            registration = toPersistentRegistration(namespace, cluster, instance);
+        } catch (IllegalArgumentException invalid) {
+            throw new RegistryException(invalid.getMessage(), invalid);
+        }
+        ensureStarted();
+        try {
+            client.putPersistentInstance(registration);
+        } catch (RuntimeException e) {
+            throw failure("register persistent", e);
+        }
     }
 
     /** {@inheritDoc} */
@@ -173,13 +218,40 @@ public class WeaverRegistry implements Registry {
         if (instance == null) {
             throw new RegistryException("instance is required");
         }
+        final String modeKey;
+        try {
+            modeKey = registrationKey(instance);
+        } catch (IllegalArgumentException invalid) {
+            throw new RegistryException(invalid.getMessage(), invalid);
+        }
+        final boolean persistent = Boolean.TRUE.equals(registrationModes.get(modeKey));
+        ensureStarted();
+        if (persistent) {
+            final ServiceKey weaverKey;
+            final String host;
+            final int port;
+            try {
+                weaverKey = toWeaverServiceKey(namespace, cluster, instance.getServiceKey());
+                host = validateHost(instance.getHost());
+                port = validatePort(instance.getPort());
+            } catch (IllegalArgumentException invalid) {
+                throw new RegistryException(invalid.getMessage(), invalid);
+            }
+            try {
+                client.deletePersistentInstance(weaverKey, host, port);
+            } catch (RuntimeException e) {
+                throw failure("unregister persistent", e);
+            }
+            registrationModes.remove(modeKey);
+            cache.remove(instance.getServiceKey());
+            return;
+        }
         final InstanceKey key;
         try {
             key = toInstanceKey(namespace, cluster, instance);
         } catch (IllegalArgumentException invalid) {
             throw new RegistryException(invalid.getMessage(), invalid);
         }
-        ensureStarted();
         List<InstanceAck> acks;
         try {
             acks = client.deregister(Collections.singletonList(key));
@@ -192,6 +264,7 @@ public class WeaverRegistry implements Registry {
             String message = ack == null ? "empty deregister ack" : ack.getMessage();
             throw new RegistryException("weaver unregister rejected: code=" + code + " message=" + message);
         }
+        registrationModes.remove(modeKey);
         cache.remove(instance.getServiceKey());
     }
 
@@ -338,6 +411,7 @@ public class WeaverRegistry implements Registry {
         }
         subscriptions.clear();
         cache.clear();
+        registrationModes.clear();
         try {
             client.close();
         } catch (RuntimeException e) {
@@ -464,6 +538,51 @@ public class WeaverRegistry implements Registry {
         }
         String host = validateHost(instance.getHost());
         int port = validatePort(instance.getPort());
+        String transport = trimToNull(instance.getTransportType());
+        return InstanceRegistration.newBuilder()
+                .setServiceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
+                .setHost(host)
+                .setPort(port)
+                .setProtocol(transport == null ? "" : transport)
+                .putAllMetadata(buildMetadata(instance, transport))
+                .build();
+    }
+
+    /**
+     * 构造 Weaver CP 持久实例注册请求。
+     *
+     * <p>字段映射：</p>
+     * <ul>
+     *   <li>{@code transportType} → CP {@code protocol} 与 metadata {@code transportType}；</li>
+     *   <li>{@code weight}（double）→ metadata {@code rpc.weight} 保留完整精度；CP spec 权重为整数，
+     *       正数按四舍五入取整且至少为 1，非正/非法权重回落 0（表示使用 Weaver 服务策略默认权重）；</li>
+     *   <li>{@code instanceId} 优先取 metadata {@code rpc.instanceId}，否则使用 {@code host:port}。</li>
+     * </ul>
+     */
+    static PersistentInstanceRegistration toPersistentRegistration(String namespace, String cluster,
+                                                                   InstanceInfo instance) {
+        if (instance == null) {
+            throw new IllegalArgumentException("instance is required");
+        }
+        String host = validateHost(instance.getHost());
+        int port = validatePort(instance.getPort());
+        String transport = trimToNull(instance.getTransportType());
+        Map<String, String> metadata = buildMetadata(instance, transport);
+        String instanceId = firstNonBlank(metadata.get(META_INSTANCE_ID), host + ":" + port);
+        return PersistentInstanceRegistration.builder()
+                .serviceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
+                .host(host)
+                .port(port)
+                .instanceId(instanceId)
+                .enabled(true)
+                .weight(toCpWeight(normalizeWeight(instance.getWeight())))
+                .metadata(metadata)
+                .protocol(transport == null ? "" : transport)
+                .build();
+    }
+
+    /** 共享 metadata 构造：复制业务 metadata，写入 transportType 与 rpc.weight。 */
+    private static Map<String, String> buildMetadata(InstanceInfo instance, String transport) {
         Map<String, String> metadata = new LinkedHashMap<String, String>();
         if (instance.getMetadata() != null) {
             for (Map.Entry<String, String> entry : instance.getMetadata().entrySet()) {
@@ -472,18 +591,40 @@ public class WeaverRegistry implements Registry {
                 }
             }
         }
-        String transport = trimToNull(instance.getTransportType());
         if (transport != null) {
             metadata.put(META_TRANSPORT_TYPE, transport);
         }
         metadata.put(META_RPC_WEIGHT, Double.toString(normalizeWeight(instance.getWeight())));
-        return InstanceRegistration.newBuilder()
-                .setServiceKey(toWeaverServiceKey(namespace, cluster, instance.getServiceKey()))
-                .setHost(host)
-                .setPort(port)
-                .setProtocol(transport == null ? "" : transport)
-                .putAllMetadata(metadata)
-                .build();
+        return metadata;
+    }
+
+    /**
+     * RaceRPC 权重（double）→ Weaver CP 整数权重。
+     *
+     * <p>Weaver CP 权重为非负整数，0 表示“使用服务策略默认权重”。RaceRPC 小数权重通过 metadata
+     * {@code rpc.weight} 完整保留（RaceRPC Consumer 优先读取），这里仅提供兼容 Weaver 其他消费者的整数近似值。</p>
+     */
+    static int toCpWeight(double weight) {
+        if (Double.isNaN(weight) || Double.isInfinite(weight) || weight <= 0d) {
+            return 0;
+        }
+        long rounded = Math.round(weight);
+        if (rounded < 1L) {
+            return 1;
+        }
+        if (rounded > Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) rounded;
+    }
+
+    /** 计算注册模式跟踪键：serviceKey|host:port（与协议无关，同一端点只保留一种模式）。 */
+    private static String registrationKey(InstanceInfo instance) {
+        String serviceKey = trimToNull(instance.getServiceKey());
+        if (serviceKey == null) {
+            throw new IllegalArgumentException("instance serviceKey must not be empty");
+        }
+        return serviceKey + "|" + validateHost(instance.getHost()) + ":" + validatePort(instance.getPort());
     }
 
     /**
