@@ -6,7 +6,7 @@
 
     <groupId>com.meepio.middleware</groupId>
     <artifactId>racerpc-parent</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <packaging>pom</packaging>
     <name>RaceRPC（飞驿）</name>
 
@@ -21,6 +21,7 @@
         <module>racerpc-registry-nacos</module>
         <module>racerpc-registry-zookeeper</module>
         <module>racerpc-registry-consul</module>
+        <module>racerpc-registry-weaver</module>
         <module>racerpc-config-api</module>
         <module>racerpc-config-nacos</module>
         <module>racerpc-config-apollo</module>
@@ -40,6 +41,21 @@
             <url>https://maven.pkg.github.com/meepio-labs/racerpc</url>
         </repository>
     </distributionManagement>
+
+    <!-- weaver-sdk 发布在 GitHub Packages；仓库 id 与 ~/.m2/settings.xml 中的 server id 对应。 -->
+    <repositories>
+        <repository>
+            <id>github-weaver</id>
+            <name>Weaver GitHub Packages</name>
+            <url>https://maven.pkg.github.com/meepio-labs/weaver</url>
+            <releases>
+                <enabled>true</enabled>
+            </releases>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
 
     <properties>
         <maven.compiler.source>8</maven.compiler.source>
