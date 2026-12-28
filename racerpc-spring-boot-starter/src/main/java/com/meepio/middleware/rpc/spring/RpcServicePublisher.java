@@ -1,6 +1,7 @@
 package com.meepio.middleware.rpc.spring;
 
 import com.meepio.middleware.rpc.core.LifecycleManager;
+import com.meepio.middleware.rpc.protocol.ConsistencyLevel;
 import com.meepio.middleware.rpc.core.RpcServer;
 import com.meepio.middleware.rpc.core.ServiceKeyUtil;
 import com.meepio.middleware.rpc.registry.InstanceInfo;
@@ -25,6 +26,8 @@ public class RpcServicePublisher implements SmartInitializingSingleton {
     private final Map<String, RpcProperties.ServiceExposure> rules = new LinkedHashMap<>();
     private final Map<String, List<String>> exports = new LinkedHashMap<>();
     private final List<InstanceInfo> instances = new ArrayList<>();
+    /** Provider 注册模式：由 rpc.registry.consistencyLevel 解析，AP 临时实例 / CP 持久实例。 */
+    private final ConsistencyLevel consistencyLevel;
     private boolean started;
     private boolean ready;
 
@@ -34,6 +37,8 @@ public class RpcServicePublisher implements SmartInitializingSingleton {
         this.registry = registry;
         this.props = props;
         this.defaultType = defaultType;
+        // 启动期解析配置：非法一致性级别在 Bean 创建阶段 fail-fast。
+        this.consistencyLevel = props.getRegistry().resolveConsistencyLevel();
         this.listeners = server.getTransportServer() instanceof ProtocolListeners
                 ? (ProtocolListeners) server.getTransportServer() : null;
         Set<String> enabled = listeners == null ? Collections.singleton(defaultType) : listeners.types();
@@ -129,7 +134,10 @@ public class RpcServicePublisher implements SmartInitializingSingleton {
                     .setPort(port).setTransportType(type);
             // Include the attempted registration in rollback if a remote write committed before an error.
             instances.add(instance);
-            registry.register(instance, RegisterOptions.defaultInstance());
+            // 按 rpc.registry.consistencyLevel 选择 AP 临时实例或 CP 持久实例；每次构造新选项避免适配器修改共享状态。
+            registry.register(instance, new RegisterOptions()
+                    .setConsistencyLevel(consistencyLevel)
+                    .setEphemeral(consistencyLevel != ConsistencyLevel.CP));
         }
     }
 

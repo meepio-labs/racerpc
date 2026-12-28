@@ -46,6 +46,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
 | racerpc-registry-nacos | Nacos 适配（AP/CP） | 按需 |
 | racerpc-registry-zookeeper | ZooKeeper 适配（Curator，临时顺序节点） | 按需 |
 | racerpc-registry-consul | Consul 适配（HTTP API + TTL check） | 按需 |
+| racerpc-registry-weaver | Weaver 适配（AP 临时实例 / CP 持久实例 + 订阅推送，仅 Java） | 按需 |
 | racerpc-config-api | ConfigCenter SPI | 否 |
 | racerpc-config-nacos / racerpc-config-apollo | 配置中心适配 | 按需 |
 | racerpc-governance | 限流熔断 + 调用链路装饰器（CircuitBreakerInvoker/TracingClusterInvoker） | 否 |
@@ -72,7 +73,7 @@ RaceRPC（飞驿）是一个跨语言 RPC 框架，首版提供 Java SDK + Sprin
         <dependency>
             <groupId>com.meepio.middleware</groupId>
             <artifactId>racerpc-bom</artifactId>
-            <version>1.1.0</version>
+            <version>1.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -202,9 +203,10 @@ rpc:
       type: none        # none | gzip，仅 native RACE
       min-bytes: 1024   # 小于该值的 body 保持明文；0 表示所有非空 body 都可压缩
   registry:
-    type: static        # static（默认，进程内）| nacos（引入适配模块）
+    type: static        # static（默认，进程内）| nacos | zookeeper | consul | weaver（引入适配模块）
     address: 127.0.0.1:8848
-    namespace:          # 可选，填写 Nacos 命名空间 ID
+    namespace:          # 可选，填写 Nacos 命名空间 ID / Weaver namespace
+    consistency-level: AP  # AP（默认，临时实例）| CP（持久实例），Provider 注册模式
   config:
     type:               # nacos | apollo
     address:
@@ -233,8 +235,9 @@ rpc:
 | rpc.transport.max-stream-pending-bytes | 33554432 | 单条流已提交但尚未写完的正文上限，超过即回 `LIMIT`。小于等于 `0` 关闭该保护。 |
 | rpc.transport.write-buffer-low-water-mark | 32768 | native 监听器出站写缓冲低水位，缓冲回落到该值以下恢复可写。 |
 | rpc.transport.write-buffer-high-water-mark | 65536 | native 监听器出站写缓冲高水位，达到后流式发送进入等待。必须不小于低水位，且两者都要在 bind 前设置。 |
-| rpc.registry.type | static | static 仅同 JVM 可见，nacos 提供跨进程服务发现 |
-| rpc.registry.address | — | 选择 nacos 时必填 |
+| rpc.registry.type | static | static 仅同 JVM 可见；按引入的适配模块可选 nacos、zookeeper、consul、weaver |
+| rpc.registry.address | — | 选择 nacos / zookeeper / consul / weaver 时必填；weaver 填 gRPC 地址列表，多个地址以逗号分隔 |
+| rpc.registry.consistency-level | AP | Provider 注册模式：AP 临时实例（默认）或 CP 持久实例；Weaver CP 需服务端启用 CP 控制面，且进程异常退出后不会自动摘除（需开启 Weaver 主动探测或人工清理） |
 | rpc.governance.timeout-millis | 3000 | 方法级可在 `@RpcReferenced` 覆盖 |
 | rpc.governance.cluster | failfast | failfast 立即报错；failover 重试 |
 | rpc.governance.retry | 0 | 配合 failover，建议 ≤2 防重试风暴 |
@@ -925,7 +928,7 @@ Go 的降级回调要把结果写入调用方传入的 `out` 并返回 `nil`，�
 <plugin>
   <groupId>com.meepio.middleware</groupId>
   <artifactId>racerpc-codegen-maven-plugin</artifactId>
-  <version>1.1.0</version>
+  <version>1.2.0</version>
   <executions>
     <execution>
       <goals><goal>generate</goal></goals>
@@ -1000,7 +1003,7 @@ rpc:
     address: 127.0.0.1:8848
 ```
 
-启用鉴权的环境可通过 `RPC_REGISTRY_USERNAME`、`RPC_REGISTRY_PASSWORD` 提供凭据。启动 Provider 后，`@RpcService` 会登记实际监听端口；Consumer 通过 `@RpcReferenced` 按服务名选取实例并直接发送 RPC。关闭 Provider 的 Spring 容器时，它会摘除自己发布的服务并等待在途请求结束。选择 Nacos 时缺少适配器或地址会导致启动报错。应用自定义的 `Registry` Bean 优先。
+启用鉴权的环境可通过 `RPC_REGISTRY_USERNAME`、`RPC_REGISTRY_PASSWORD` 提供凭据。启动 Provider 后，`@RpcService` 会登记实际监听端口；Consumer 通过 `@RpcReferenced` 按服务名选取实例并直接发送 RPC。关闭 Provider 的 Spring 容器时，它会摘除自己发布的服务并等待在途请求结束。选择 Nacos 时缺少适配器或地址会导致启动报错。应用自定义的 `Registry` Bean 优先。 其它注册中心按上文替换适配模块与 `rpc.registry.type`；Weaver 适配的配置与映射约定见下文「Weaver 注册中心」。
 
 ### Consumer 服务发现缓存与订阅
 
@@ -1008,7 +1011,7 @@ Java Consumer 首次解析某个服务键时订阅注册中心，并保存一份
 
 订阅失败时自动降级为每次调用直接查询注册中心，并每 30 秒重试一次订阅；订阅恢复后回到缓存模式。首次订阅成功后框架还会主动取一次实例列表，覆盖订阅不推送初始快照的注册中心实现。
 
-同一个 `Registry` 实例可以被多个 Consumer 共享。Nacos、ZooKeeper、Consul 与 `StaticRegistry` 对同一服务键只维护一份注册中心监听或轮询资源，事件会分发给该服务键上的全部本地监听器；退订时只摘除指定监听器，最后一个监听器移除后才停止底层监听或轮询。Java 使用 `unsubscribe(serviceKey, listener)`，Go 的 `SubscribeWithHandle` 返回 `Subscription` 句柄，Python 使用 `unsubscribe_listener(service_key, listener)`，Node.js 使用 `unsubscribeListener(serviceKey, listener)`。基于旧版 `Registry` SPI 编译的第三方适配器没有按监听器退订能力，默认按服务键整体退订。
+同一个 `Registry` 实例可以被多个 Consumer 共享。Nacos、ZooKeeper、Consul、Weaver 与 `StaticRegistry` 对同一服务键只维护一份注册中心监听、订阅或轮询资源，事件会分发给该服务键上的全部本地监听器；退订时只摘除指定监听器，最后一个监听器移除后才停止底层监听或轮询。Java 使用 `unsubscribe(serviceKey, listener)`，Go 的 `SubscribeWithHandle` 返回 `Subscription` 句柄，Python 使用 `unsubscribe_listener(service_key, listener)`，Node.js 使用 `unsubscribeListener(serviceKey, listener)`。基于旧版 `Registry` SPI 编译的第三方适配器没有按监听器退订能力，默认按服务键整体退订。
 
 手动装配 `ReferFactory` 时复用同一个 `RegistryDiscovery`，退出前调用 `close()`：
 
@@ -1184,6 +1187,78 @@ RACERPC_CONSUL_ADDR=127.0.0.1:8500 ./ci/conformance.sh --java-only
 
 ```sh
 mvn -Pnacos-discovery-it -pl racerpc-example -am test -Dtest=NacosDiscoveryIT -Dsurefire.failIfNoSpecifiedTests=false -Dracerpc.it.nacos.address=127.0.0.1:8848
+```
+
+### Weaver 注册中心
+
+引入 `com.meepio.middleware:racerpc-registry-weaver`（当前仅提供 Java 版本），`rpc.registry.type` 设为 `weaver`，`rpc.registry.address` 填 Weaver Server gRPC 地址列表（逗号分隔）。Provider 注册模式由 `rpc.registry.consistency-level` 决定：`AP`（默认）使用 Weaver 临时实例，`CP` 使用 Weaver CP 持久实例；两种模式均基于完整快照订阅推送。
+
+`weaver-sdk:0.3.0` 发布在 GitHub Packages；根 POM 已声明仓库 `github-weaver`（`https://maven.pkg.github.com/meepio-labs/weaver`）。首次构建前在 `~/.m2/settings.xml` 配置该 server id 的 GitHub 用户名与具备 `read:packages` 权限的 Token，或先在本地 Weaver 仓库执行 `mvn install`：
+
+```xml
+<settings>
+  <servers>
+    <server>
+      <id>github-weaver</id>
+      <username>YOUR_GITHUB_USERNAME</username>
+      <password>YOUR_GITHUB_TOKEN_WITH_READ_PACKAGES</password>
+    </server>
+  </servers>
+</settings>
+```
+
+GitHub Actions 默认读取仓库 Secret `WEAVER_PACKAGES_TOKEN`（可选 `WEAVER_PACKAGES_USER`，默认取触发者），未配置时回退 `GITHUB_TOKEN`。
+
+```yaml
+# AP 临时实例（默认）
+rpc:
+  registry:
+    type: weaver
+    consistency-level: AP
+    address: 127.0.0.1:9090
+    namespace: default
+    extra:
+      cluster: default
+      clientId: racerpc-example
+      rpcTimeoutMs: "5000"
+
+# CP 持久实例（需 Weaver Server 启用 CP 控制面）
+# rpc.registry.consistency-level=CP 时 Provider 写入持久实例，优雅停机时显式删除；
+# 进程异常退出后实例不会随会话消失，需开启 Weaver 主动探测或人工清理。
+```
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `rpc.registry.address` | 必填 | Weaver Server gRPC 地址列表，多个地址以逗号分隔。 |
+| `rpc.registry.consistency-level` | `AP` | Provider 注册模式：`AP` 临时实例，`CP` 持久实例。 |
+| `rpc.registry.namespace` | `default` | Weaver namespace。 |
+| `rpc.registry.extra.cluster` | `default` | 缺省 Weaver 实例 cluster（实例属性）；兼容 `clusterName` 键；实例显式设置 `InstanceInfo.cluster` 时优先使用实例值。 |
+| `rpc.registry.extra.clientId` | `racerpc-registry-weaver` | Weaver 会话客户端标识。 |
+| `rpc.registry.extra.rpcTimeoutMs` | `5000` | 单次连接/查询 RPC 超时毫秒；兼容 `timeoutMs` 键。 |
+
+映射约定（Provider 与 Consumer 使用同一适配器，自动保持一致）：
+
+- RaceRPC 的 `serviceKey = group/interface:version` 映射为 Weaver `ServiceKey(namespace, group, serviceName)`：group 段（必填非空）写入 `ServiceKey.group`，`serviceName` 只保留 `interface:version`（剩余 `/` 替换为 `.`，避免破坏 Weaver 管理 HTTP 路由的路径分段）。例如 `racerpc-it/com.meepio.EchoService:1.0.0` → group=`racerpc-it`、serviceName=`com.meepio.EchoService:1.0.0`；缺少 group 段的 serviceKey 会被拒绝。
+- cluster 是 Weaver 实例属性（不参与服务键隔离）：Provider 注册时优先使用 `InstanceInfo.cluster`，未设置则回落到 `rpc.registry.extra.cluster`（默认 `default`），写入 Weaver `InstanceRegistration.cluster` / CP 持久实例 `spec.cluster`；Consumer 消费快照时将 `InstanceView.cluster` 回填到 `InstanceInfo.cluster`，同一订阅可见服务的全部集群实例。
+- Provider 的 `transportType` 写入 Weaver 实例 `protocol` 字段和 metadata 的 `transportType` 键；`weight` 写入 metadata 的 `rpc.weight` 键（字符串形式的 double）；RaceRPC 原有 metadata 原样透传。CP 模式下 Weaver `PersistentInstanceSpec.weight` 为整数，正数按四舍五入取整且至少为 1（非正/非法回落 0 表示使用服务策略默认权重），RaceRPC Consumer 仍优先读取 metadata 中的小数 `rpc.weight`。
+- Consumer 消费完整快照时过滤 `enabled=false` 与 `health=UNHEALTHY` 的实例；`transportType` 优先从 metadata 还原，缺失时回退 Weaver `protocol`，再回退 `native`；`weight` 优先读 `rpc.weight`，非法或缺失时回退 Weaver 视图权重（非正数回落 `1.0`）。
+
+行为语义：
+
+- AP 模式注册与注销走 Weaver 临时实例生命周期，`register` / `unregister` 校验 Weaver ack 的 `accepted`，被拒绝时抛出 `RegistryException`；关闭 Provider 的 Spring 容器会先注销并等待在途请求结束，进程异常退出时会话心跳超时后由 Weaver 摘除实例并通知 Consumer。
+- `subscribe` 对同一 serviceKey 共享一份 Weaver SDK 订阅并扇出给多个本地监听器，最后一个监听器退订时才取消 SDK 订阅；首份完整快照与后续变更都会刷新本地缓存并回调监听器。`unsubscribe(serviceKey, listener)` 与其它 Java 适配器语义一致。
+- `list` 与 Nacos、ZooKeeper、Consul 适配器一致：每次直查 Weaver 最新完整快照并刷新本地缓存；Weaver 不可用或调用失败时回退最近一次成功快照，无缓存时返回空列表，不向上抛出异常中断调用方。
+- CP 模式（`rpc.registry.consistency-level=CP`，或直接调用 `Registry.register` 时传 `ConsistencyLevel.CP` / `ephemeral=false`）通过 Weaver CP 控制面写入持久实例并记录注册模式；`unregister` 按记录的模式调用 CP 删除或 AP 注销。CP 模式要求 Weaver Server 启用 CP 控制面，否则返回 `UNSUPPORTED`；持久实例不随会话关闭自动删除，进程异常退出后需依赖 Weaver 主动探测或人工清理（建议生产开启 `server.probe`）。CP `instanceId` 优先取 metadata `rpc.instanceId`，否则使用 `host:port`。
+
+在 Weaver 管理后台中按 namespace/group/serviceName 查看服务（serviceName 为 `interface:version`，group 为独立字段），实例列表展示并支持按 `cluster` 过滤即可看到 Provider 实例；未启用主动健康探测时健康状态默认为 `HEALTHY`。AP 实例摘除以会话心跳超时或连接关闭为准；CP 持久实例需显式删除，或由主动探测标记不健康。
+
+集成测试 `WeaverRegistryIntegrationTest` 在设置环境变量 `WEAVER_IT_ENDPOINT`（或系统属性 `weaver.it.endpoint`）后连接真实 Weaver Server 验证 AP 临时实例注册、list、订阅与注销；设置 `WEAVER_IT_CP=true` 后额外验证 CP 持久实例注册、list 与注销。未设置时自动跳过：
+
+```bash
+# AP 用例
+WEAVER_IT_ENDPOINT=127.0.0.1:9090 mvn -pl racerpc-registry-weaver -am test
+# 同时验证 CP 用例（目标 Weaver Server 需启用 CP 控制面）
+WEAVER_IT_ENDPOINT=127.0.0.1:9090 WEAVER_IT_CP=true mvn -pl racerpc-registry-weaver -am test
 ```
 
 ### 真实 Nacos 跨语言验收
