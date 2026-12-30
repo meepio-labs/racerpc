@@ -19,6 +19,9 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 
 import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 为 @RpcReferenced 字段注入 Consumer 动态代理。
@@ -28,6 +31,11 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
     private static final Logger log = LoggerFactory.getLogger(RpcReferencedBeanPostProcessor.class);
 
     private ApplicationContext ctx;
+
+    /** 收集被 @RpcReferenced 引用的 serviceKey，供启动预热使用。 */
+    private final Set<String> referencedServiceKeys = ConcurrentHashMap.newKeySet();
+
+    public Set<String> getReferencedServiceKeys() { return Collections.unmodifiableSet(referencedServiceKeys); }
 
     @Override
     public void setApplicationContext(ApplicationContext applicationContext) throws BeansException {
@@ -60,6 +68,7 @@ public class RpcReferencedBeanPostProcessor implements InstantiationAwareBeanPos
 
         Class<?> interfaceClass = ref.interfaceClass();
         String serviceKey = ServiceKeyUtil.build(ref.group(), interfaceClass.getName(), ref.version());
+        referencedServiceKeys.add(serviceKey);
 
         InvocationOptions options = InvocationOptions.defaults()
                 .setTimeoutMillis(ref.timeoutMillis() > 0 ? ref.timeoutMillis() : props.getGovernance().getTimeoutMillis())

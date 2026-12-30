@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -70,6 +72,70 @@ public class RegistryDiscovery implements AutoCloseable {
         return registry;
     }
 
+    /**
+     * 预订阅并返回当前快照（可能为空）：触发注册中心订阅，不等待推送；用于启动预热。
+     */
+    public List<InstanceInfo> prewarm(String serviceKey) {
+        if (registry == null || serviceKey == null || serviceKey.isEmpty()) {
+            return Collections.emptyList();
+        }
+        CacheEntry entry = entry(serviceKey);
+        if (!closed) {
+            seed(entry, serviceKey);
+        }
+        List<InstanceInfo> snapshot = entry.instances;
+        return snapshot != null ? snapshot : Collections.emptyList();
+    }
+
+    /**
+     * 注册实例视图变更监听（实例上线/下线/权重变化）；同一 serviceKey 可注册多个监听。
+     * 监听回调在注册中心推送线程执行，监听实现必须快速返回，不能阻塞或做阻塞 IO。
+     */
+    public void addViewListener(String serviceKey, Consumer<List<InstanceInfo>> listener) {
+        if (serviceKey == null || serviceKey.isEmpty() || listener == null) {
+            return;
+        }
+        CacheEntry entry = entry(serviceKey);
+        if (!entry.viewListeners.contains(listener)) {
+            entry.viewListeners.add(listener);
+        }
+        if (!closed) {
+            seed(entry, serviceKey);
+        }
+        List<InstanceInfo> snapshot = entry.instances;
+        if (snapshot != null) {
+            try {
+                listener.accept(snapshot);
+            } catch (RuntimeException e) {
+                log.warn("racerpc discovery view listener failed for {}: {}", serviceKey, e.getMessage());
+            }
+        }
+    }
+
+    /** 移除实例视图变更监听。 */
+    public void removeViewListener(String serviceKey, Consumer<List<InstanceInfo>> listener) {
+        if (serviceKey == null || listener == null) {
+            return;
+        }
+        CacheEntry entry = entries.get(serviceKey);
+        if (entry != null) {
+            entry.viewListeners.remove(listener);
+        }
+    }
+
+    private static void notifyViewListeners(CacheEntry entry, String serviceKey, List<InstanceInfo> snapshot) {
+        if (entry.viewListeners.isEmpty()) {
+            return;
+        }
+        for (Consumer<List<InstanceInfo>> listener : entry.viewListeners) {
+            try {
+                listener.accept(snapshot);
+            } catch (RuntimeException e) {
+                log.warn("racerpc discovery view listener failed for {}: {}", serviceKey, e.getMessage());
+            }
+        }
+    }
+
     @Override
     public void close() {
         closed = true;
@@ -104,7 +170,9 @@ public class RegistryDiscovery implements AutoCloseable {
             try {
                 NotifyListener listener = (key, instances) -> {
                     entry.updates.incrementAndGet();
-                    entry.instances = immutableCopy(instances);
+                    List<InstanceInfo> snapshot = immutableCopy(instances);
+                    entry.instances = snapshot;
+                    notifyViewListeners(entry, serviceKey, snapshot);
                 };
                 entry.listener = listener;
                 registry.subscribe(serviceKey, SubscribeOptions.defaultInstance(), listener);
@@ -161,5 +229,6 @@ public class RegistryDiscovery implements AutoCloseable {
         private volatile NotifyListener listener;
         private volatile boolean subscribed;
         private volatile long retryAtMillis;
+        private final CopyOnWriteArrayList<Consumer<List<InstanceInfo>>> viewListeners = new CopyOnWriteArrayList<Consumer<List<InstanceInfo>>>();
     }
 }

@@ -1346,13 +1346,48 @@ public class RpcServer {
         if (methods == null) {
             return null;
         }
-        // 简化：按方法名匹配第一个（生产应按参数类型精确匹配）
-        for (Map.Entry<String, ServiceInvoker> e : methods.entrySet()) {
-            if (e.getKey().startsWith(request.getMethodName() + "(")) {
-                return e.getValue();
+        String methodName = request.getMethodName();
+        if (methodName == null) {
+            return null;
+        }
+        String[] parameterTypes = request.getParameterTypeNames();
+        // 1) 精确匹配：methodName(Class.getName(),...)，见 ReferInvocationHandler#toTypeNames
+        if (parameterTypes != null) {
+            ServiceInvoker exact = methods.get(methodName + "(" + joinNames(parameterTypes) + ")");
+            if (exact != null) {
+                return exact;
             }
         }
+        // 2) 回退：仅当方法名唯一时允许（兼容未携带参数类型的跨语言客户端）；多候选不猜测
+        ServiceInvoker candidate = null;
+        int candidates = 0;
+        for (Map.Entry<String, ServiceInvoker> e : methods.entrySet()) {
+            if (e.getKey().startsWith(methodName + "(")) {
+                candidates++;
+                candidate = e.getValue();
+            }
+        }
+        if (candidates == 1) {
+            return candidate;
+        }
+        if (candidates > 1) {
+            throw new RpcException(RpcErrorCode.BAD_REQUEST,
+                    "ambiguous method '" + methodName + "' on " + request.getServiceKey()
+                            + " for parameter types " + (parameterTypes == null ? "[]" : java.util.Arrays.toString(parameterTypes)));
+        }
         return null;
+    }
+
+    private static String joinNames(String[] names) {
+        if (names == null || names.length == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < names.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(names[i] == null ? "" : names[i]);
+        }
+        return sb.toString();
     }
 
     private static String joinTypes(Class<?>[] types) {

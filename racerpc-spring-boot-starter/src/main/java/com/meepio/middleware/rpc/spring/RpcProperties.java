@@ -57,6 +57,13 @@ public class RpcProperties {
     private SerializeProps serialize = new SerializeProps();
     private SecurityProps security = new SecurityProps();
     private ReadinessProps readiness = new ReadinessProps();
+    private ClientProps client = new ClientProps();
+    private ConsumerProps consumer = new ConsumerProps();
+
+    public ClientProps getClient() { return client; }
+    public void setClient(ClientProps client) { this.client = client; }
+    public ConsumerProps getConsumer() { return consumer; }
+    public void setConsumer(ConsumerProps consumer) { this.consumer = consumer; }
 
     public AppProps getApplication() { return application; }
     public void setApplication(AppProps application) { this.application = application; }
@@ -115,6 +122,8 @@ public class RpcProperties {
         private String type = "native";
         private int port = 18888;
         private int maxConnections = TransportServer.DEFAULT_MAX_CONNECTIONS;
+        /** 客户端建连超时（毫秒），默认 2000。 */
+        private long connectTimeoutMs = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_CONNECT_TIMEOUT_MILLIS;
         private long heartbeatIntervalMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_INTERVAL_MILLIS;
         private long heartbeatTimeoutMillis = NativeTransportFactory.DEFAULT_HEARTBEAT_TIMEOUT_MILLIS;
         private long streamWriteTimeoutMillis = RpcServer.DEFAULT_STREAM_WRITE_TIMEOUT_MILLIS;
@@ -127,6 +136,8 @@ public class RpcProperties {
         public void setCompress(CompressProps compress) { this.compress = compress; }
         public TlsProps getTls() { return tls; }
         public void setTls(TlsProps tls) { this.tls = tls; }
+        public long getConnectTimeoutMs() { return connectTimeoutMs; }
+        public void setConnectTimeoutMs(long value) { this.connectTimeoutMs = value; }
         public long getHeartbeatIntervalMillis() { return heartbeatIntervalMillis; }
         public void setHeartbeatIntervalMillis(long value) { this.heartbeatIntervalMillis = value; }
         public long getHeartbeatTimeoutMillis() { return heartbeatTimeoutMillis; }
@@ -250,6 +261,63 @@ public class RpcProperties {
         public void setNamespace(String namespace) { this.namespace = namespace; }
         public Map<String, String> getExtra() { return extra; }
         public void setExtra(Map<String, String> e) { this.extra = e; }
+    }
+
+    /** 客户端连接管理配置（rpc.client.*）。 */
+    public static class ClientProps {
+        /** 连接池上限；0 表示沿用 rpc.governance.client-max-connections。 */
+        private int maxConnections = 0;
+        /** 单连接 pending 上限；0 表示沿用 rpc.governance.client-max-pending-per-connection。 */
+        private int maxPendingPerConnection = 0;
+        private long reconnectBaseMs = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_RECONNECT_BASE_MILLIS;
+        private long reconnectMaxMs = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_RECONNECT_MAX_MILLIS;
+        private long reconnectJitterMs = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_RECONNECT_JITTER_MILLIS;
+        private long pendingWaitMs = 0L;
+        private int waitQueueCapacity = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_WAIT_QUEUE_CAPACITY;
+        private long orphanGraceMs = com.meepio.middleware.rpc.core.RpcClient.DEFAULT_ORPHAN_GRACE_MILLIS;
+
+        public int getMaxConnections() { return maxConnections; }
+        public void setMaxConnections(int maxConnections) { this.maxConnections = maxConnections; }
+        public int getMaxPendingPerConnection() { return maxPendingPerConnection; }
+        public void setMaxPendingPerConnection(int maxPendingPerConnection) { this.maxPendingPerConnection = maxPendingPerConnection; }
+        public long getReconnectBaseMs() { return reconnectBaseMs; }
+        public void setReconnectBaseMs(long reconnectBaseMs) { this.reconnectBaseMs = reconnectBaseMs; }
+        public long getReconnectMaxMs() { return reconnectMaxMs; }
+        public void setReconnectMaxMs(long reconnectMaxMs) { this.reconnectMaxMs = reconnectMaxMs; }
+        public long getReconnectJitterMs() { return reconnectJitterMs; }
+        public void setReconnectJitterMs(long reconnectJitterMs) { this.reconnectJitterMs = reconnectJitterMs; }
+        public long getPendingWaitMs() { return pendingWaitMs; }
+        public void setPendingWaitMs(long pendingWaitMs) { this.pendingWaitMs = pendingWaitMs; }
+        public int getWaitQueueCapacity() { return waitQueueCapacity; }
+        public void setWaitQueueCapacity(int waitQueueCapacity) { this.waitQueueCapacity = waitQueueCapacity; }
+        public long getOrphanGraceMs() { return orphanGraceMs; }
+        public void setOrphanGraceMs(long orphanGraceMs) { this.orphanGraceMs = orphanGraceMs; }
+    }
+
+    /** 消费端配置（rpc.consumer.*）。 */
+    public static class ConsumerProps {
+        private WarmupProps warmup = new WarmupProps();
+        public WarmupProps getWarmup() { return warmup; }
+        public void setWarmup(WarmupProps warmup) { this.warmup = warmup; }
+    }
+
+    /** 启动预热配置（rpc.consumer.warmup.*）。 */
+    public static class WarmupProps {
+        private boolean enabled = true;
+        private int concurrency = 8;
+        private long timeoutMs = 3000L;
+        private long jitterMs = 0L;
+        private boolean healthGate = false;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public int getConcurrency() { return concurrency; }
+        public void setConcurrency(int concurrency) { this.concurrency = concurrency; }
+        public long getTimeoutMs() { return timeoutMs; }
+        public void setTimeoutMs(long timeoutMs) { this.timeoutMs = timeoutMs; }
+        public long getJitterMs() { return jitterMs; }
+        public void setJitterMs(long jitterMs) { this.jitterMs = jitterMs; }
+        public boolean isHealthGate() { return healthGate; }
+        public void setHealthGate(boolean healthGate) { this.healthGate = healthGate; }
     }
 
     public static class GovernanceProps {

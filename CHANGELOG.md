@@ -2,6 +2,28 @@
 
 本文件记录 RaceRPC 的对外版本变更。版本号遵循语义化版本，Java、Go、Node.js、Python 四套 SDK 使用同一版本号。
 
+## [1.3.0] - 2026-12-30
+
+### Java 客户端连接管理
+
+- `RpcClient` 连接管理重构：按 provider 地址 `ConnectionSlot` + 单地址 singleflight 异步建连，移除全局 `synchronized` 锁；慢/不可达 provider 不再阻塞其它地址的调用。
+- 建连异步化：`TransportFactory` 新增 `createClientAsync`（默认实现兼容旧自定义实现）；native 使用 Netty 异步 connect + `CONNECT_TIMEOUT_MILLIS`（`rpc.transport.connect-timeout-ms`，默认 2000ms），gRPC 适配。
+- 调用 deadline：`timeoutMillis` 从调用入口开始计时，覆盖等待建连、等待 pending 名额与等待响应；建连超时/等待超时统一返回 `TIMEOUT`。
+- pending 限流：默认满额立即 `LIMIT`；`rpc.client.pending-wait-ms > 0` 时启用有界等待队列（`rpc.client.wait-queue-capacity`），等待计入 deadline，超时返回 `TIMEOUT`（与 `LIMIT` 区分）。
+- 断线重连：指数退避 + jitter（`rpc.client.reconnect-base-ms` / `reconnect-max-ms` / `reconnect-jitter-ms`），避免重连风暴。
+- 启动预热：`RpcClient.warmup(...)`、`RegistryDiscovery.prewarm(...)`；Spring Boot Starter 新增 `RpcWarmupRunner`（`rpc.consumer.warmup.*`，默认异步执行、不阻塞启动）、`RpcWarmupStatus`、`RpcWarmupHealthIndicator`（`health-gate=true` 时预热未完成 readiness DOWN）。
+- 实例快照联动：`RpcClient.onServiceView(...)`，注册中心实例上下线/权重变更时新增地址预热、下线地址优雅关闭（无在途连接立即关闭，有在途宽限 `rpc.client.orphan-grace-ms` 后关闭）、地址不变只刷新元数据不重连。
+- `RpcServer.lookup` 重载匹配修复：按 `methodName + parameterTypeNames` 精确匹配；无类型/未命中时仅唯一同名方法回退，多候选返回 `BAD_REQUEST`。
+- 客户端连接指标：`rpc_client_connect_total`、`rpc_client_connect_duration_seconds`、`rpc_client_connect_timeout_total`、`rpc_client_connections`、`rpc_client_pending`、`rpc_client_waiters`、`rpc_client_timeout_total{stage}`、`rpc_client_queue_rejected_total`、`rpc_client_warmup_total`、`rpc_client_warmup_duration_seconds`。
+
+### SDK
+
+- Java `com.meepio.middleware:*` 1.3.0
+- Go `github.com/meepio-labs/racerpc/racerpc-go` v1.3.0
+- Node.js `racerpc-node` 1.3.0
+- Python `racerpc-python` 1.3.0
+
+
 ## [1.2.0] - 2026-12-28
 
 ### 服务发现

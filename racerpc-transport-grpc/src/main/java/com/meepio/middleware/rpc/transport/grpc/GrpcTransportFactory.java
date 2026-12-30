@@ -6,6 +6,8 @@ import com.meepio.middleware.rpc.transport.TransportFactory;
 import com.meepio.middleware.rpc.transport.TransportServer;
 import com.meepio.middleware.rpc.transport.TlsSettings;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * gRPC 传输栈工厂。type = "grpc"。
  */
@@ -24,6 +26,11 @@ public class GrpcTransportFactory implements TransportFactory {
     @Override
     public Transport createClient(InstanceInfo instance) {
         return new GrpcTransport(instance, tls.clientContext());
+    }
+
+    @Override
+    public CompletableFuture<Transport> createClientAsync(InstanceInfo instance) {
+        return CompletableFuture.completedFuture(new GrpcTransport(instance, tls.clientContext()));
     }
 
     @Override

@@ -111,6 +111,7 @@ public class RpcAutoConfiguration {
                 props.getTransport().getHeartbeatIntervalMillis(),
                 props.getTransport().getHeartbeatTimeoutMillis(),
                 tls, compression);
+        nativeFactory.setConnectTimeoutMillis(props.getTransport().getConnectTimeoutMs());
         // 多协议监听器按扩展名解析 native 服务端。登记这个实例，使 native 无论是否为默认协议，
         // 其监听端口都使用同一份心跳与 TLS 配置。
         ExtensionLoader.get(TransportFactory.class).register("native", nativeFactory);
@@ -228,14 +229,28 @@ public class RpcAutoConfiguration {
         public RpcHealthIndicator rpcHealthIndicator(RpcServer server) {
             return new RpcHealthIndicator(server);
         }
+
+        @Bean
+        @ConditionalOnMissingBean(name = "rpcWarmupHealthIndicator")
+        public RpcWarmupHealthIndicator rpcWarmupHealthIndicator(RpcWarmupStatus status, RpcProperties props) {
+            return new RpcWarmupHealthIndicator(status, props.getConsumer().getWarmup().isHealthGate());
+        }
     }
 
     @Bean
     public RpcClient rpcClient(TransportFactory transportFactory, SerializerFactory sf, ContextMapper cm,
                                ObjectProvider<MetricsProvider> metrics, ObjectProvider<UnaryInterceptor> interceptors) {
         RpcClient client = new RpcClient(transportFactory, sf, cm, sf.getDefaultType());
-        client.setConnectionLimits(props.getGovernance().getClientMaxConnections(),
-                props.getGovernance().getClientMaxPendingPerConnection());
+        int maxConnections = props.getClient().getMaxConnections() > 0
+                ? props.getClient().getMaxConnections() : props.getGovernance().getClientMaxConnections();
+        int maxPending = props.getClient().getMaxPendingPerConnection() > 0
+                ? props.getClient().getMaxPendingPerConnection() : props.getGovernance().getClientMaxPendingPerConnection();
+        client.setConnectionLimits(maxConnections, maxPending);
+        client.setConnectTimeoutMillis(props.getTransport().getConnectTimeoutMs());
+        client.setReconnectBackoff(props.getClient().getReconnectBaseMs(), props.getClient().getReconnectMaxMs(),
+                props.getClient().getReconnectJitterMs());
+        client.setPendingWaitPolicy(props.getClient().getPendingWaitMs(), props.getClient().getWaitQueueCapacity());
+        client.setOrphanGraceMillis(props.getClient().getOrphanGraceMs());
         client.setStreamWriteTimeoutMillis(props.getTransport().getStreamWriteTimeoutMillis());
         client.setInterceptors(interceptors.orderedStream().collect(Collectors.toList()));
         metrics.ifAvailable(client::setMetricsProvider);
@@ -307,6 +322,19 @@ public class RpcAutoConfiguration {
             }
             return (method, args, cause) -> beans.getBean(name, RpcFallback.class).recover(method, args, cause);
         }, metrics.getIfAvailable(MetricsRegistry::get));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public RpcWarmupStatus rpcWarmupStatus() {
+        return new RpcWarmupStatus();
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public RpcWarmupRunner rpcWarmupRunner(RegistryDiscovery discovery, RpcClient client,
+                                           RpcWarmupStatus status, RpcReferencedBeanPostProcessor referenced) {
+        return new RpcWarmupRunner(discovery, client, status, props, referenced);
     }
 
     @Bean

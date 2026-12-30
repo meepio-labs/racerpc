@@ -9,6 +9,8 @@ import com.meepio.middleware.rpc.transport.Transport;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
@@ -20,7 +22,9 @@ import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,6 +37,9 @@ import java.util.function.Consumer;
 public class NativeTransport implements Transport {
 
     private static final Logger log = LoggerFactory.getLogger(NativeTransport.class);
+
+    /** 同步 connect() 兼容入口使用的默认建连超时（毫秒）。 */
+    private static final long DEFAULT_CONNECT_TIMEOUT_MILLIS = 2000L;
 
     /** 所有客户端连接共享同一个 EventLoopGroup，避免每次 new 导致线程泄漏与旧 channel 响应丢失 */
     private static final EventLoopGroup SHARED_GROUP = new NioEventLoopGroup(2);
@@ -91,9 +98,24 @@ public class NativeTransport implements Transport {
     }
 
     public synchronized void connect() throws InterruptedException {
+        try {
+            connectAsync(DEFAULT_CONNECT_TIMEOUT_MILLIS).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            throw new RuntimeException("connect failed: " + instance.address(), cause);
+        }
+    }
+
+    /** 异步建连（Netty connect + CONNECT_TIMEOUT_MILLIS），不阻塞调用线程。 */
+    public CompletableFuture<Void> connectAsync(long connectTimeoutMillis) {
         Bootstrap b = new Bootstrap();
         b.group(SHARED_GROUP)
                 .channel(NioSocketChannel.class)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) Math.max(1L, connectTimeoutMillis))
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
@@ -121,9 +143,17 @@ public class NativeTransport implements Transport {
                         ch.pipeline().addLast(new NativeChannelInboundHandler(frameCallbacks));
                     }
                 });
-        ChannelFuture f = b.connect(instance.getHost(), instance.getPort()).sync();
-        this.channel = f.channel();
-        log.info("connected to {}", instance.address());
+        CompletableFuture<Void> promise = new CompletableFuture<Void>();
+        b.connect(instance.getHost(), instance.getPort()).addListener((ChannelFutureListener) future -> {
+            if (future.isSuccess()) {
+                this.channel = future.channel();
+                log.info("connected to {}", instance.address());
+                promise.complete(null);
+            } else {
+                promise.completeExceptionally(future.cause());
+            }
+        });
+        return promise;
     }
 
     @Override

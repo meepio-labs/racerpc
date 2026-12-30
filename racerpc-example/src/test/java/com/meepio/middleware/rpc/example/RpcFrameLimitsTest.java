@@ -40,9 +40,9 @@ public class RpcFrameLimitsTest {
         AtomicInteger connections = new AtomicInteger();
         NativeTransportFactory transport = new NativeTransportFactory() {
             @Override
-            public Transport createClient(InstanceInfo instance) {
+            public CompletableFuture<Transport> createClientAsync(InstanceInfo instance) {
                 connections.incrementAndGet();
-                return super.createClient(instance);
+                return super.createClientAsync(instance);
             }
         };
         SerializerFactory serializers = new SerializerFactory();
