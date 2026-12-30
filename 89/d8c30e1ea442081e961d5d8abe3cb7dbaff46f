@@ -1,0 +1,102 @@
+CHANGELOG.md
+  h_3407f4a8b1f0e2 5-26
+README.md
+  h_3407f4a8b1f0e2 75
+docs/IntegrationGuide.md
+  h_3407f4a8b1f0e2 76,931
+docs/client-connection-rewrite.md
+  h_3407f4a8b1f0e2 1-349
+pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-bom/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen-maven-plugin/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-codegen/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-apollo/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-config-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-example/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-example/src/test/java/com/meepio/middleware/rpc/example/RpcFrameLimitsTest.java
+  h_3407f4a8b1f0e2 43,45
+racerpc-governance-sentinel/pom.xml
+  h_3407f4a8b1f0e2 5
+racerpc-governance/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-java/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RegistryDiscovery.java
+  h_3407f4a8b1f0e2 16-17,75-138,173-175,232
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcClient.java
+  h_3407f4a8b1f0e2 25-29,31,33,35,37-39,41-42,44,51-60,74-80,83-90,92-99,101-103,107-111,113-114,118-119,121-136,157-172,196-319,431-465,467-471,479,483-484,489-497,499-501,503,505,512,522,524-536,540-548,594-595,598,607-635,637-741,744-905,907,935-1084,1112-1114,1116-1118,1126,1139,1196-1198,1200-1201,1206-1213,1216,1227,1249,1297-1309,1311,1314
+racerpc-java/src/main/java/com/meepio/middleware/rpc/core/RpcServer.java
+  h_3407f4a8b1f0e2 1349-1363,1365-1367,1370-1377,1381-1392
+racerpc-java/src/main/java/com/meepio/middleware/rpc/transport/TransportFactory.java
+  h_3407f4a8b1f0e2 5-9,18-28,42-58,60
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/ClientConnectionManagementTest.java
+  h_3407f4a8b1f0e2 1-377
+racerpc-java/src/test/java/com/meepio/middleware/rpc/core/RpcServerLookupTest.java
+  h_3407f4a8b1f0e2 1-95
+racerpc-node/package-lock.json
+  h_3407f4a8b1f0e2 3,9
+racerpc-node/package.json
+  h_3407f4a8b1f0e2 3
+racerpc-observability/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-protocol/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-python/pyproject.toml
+  h_3407f4a8b1f0e2 7
+racerpc-registry-api/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-consul/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-nacos/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-registry-weaver/pom.xml
+  h_3407f4a8b1f0e2 9
+racerpc-registry-zookeeper/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-spring-boot-starter/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcAutoConfiguration.java
+  h_3407f4a8b1f0e2 114,232-237,244-253,327-339
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcProperties.java
+  h_3407f4a8b1f0e2 60-66,125-126,139-140,266-322
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcReferencedBeanPostProcessor.java
+  h_3407f4a8b1f0e2 22-24,35-39,71
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcWarmupHealthIndicator.java
+  h_3407f4a8b1f0e2 1-31
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcWarmupRunner.java
+  h_3407f4a8b1f0e2 1-119
+racerpc-spring-boot-starter/src/main/java/com/meepio/middleware/rpc/spring/RpcWarmupStatus.java
+  h_3407f4a8b1f0e2 1-61
+racerpc-transport-grpc/pom.xml
+  h_3407f4a8b1f0e2 4
+racerpc-transport-grpc/src/main/java/com/meepio/middleware/rpc/transport/grpc/GrpcTransportFactory.java
+  h_3407f4a8b1f0e2 9-10,31-35
+racerpc-transport-native/pom.xml
+  h_3407f4a8b1f0e2 7
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransport.java
+  h_3407f4a8b1f0e2 12-13,25,27,41-43,101-114,118,146-156
+racerpc-transport-native/src/main/java/com/meepio/middleware/rpc/transport/nativec/NativeTransportFactory.java
+  h_3407f4a8b1f0e2 3-4,11,15-17,34-35,97-106,123-141,155-157,164,166-167
+racerpc-transport-thrift/pom.xml
+  h_3407f4a8b1f0e2 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "89d8c30e1ea442081e961d5d8abe3cb7dbaff46f",
+  "prompts": {},
+  "humans": {
+    "h_3407f4a8b1f0e2": {
+      "author": "linzixiang199141 <45085325+linzixiang199141@users.noreply.github.com>"
+    }
+  }
+}
