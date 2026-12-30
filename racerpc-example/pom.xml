@@ -71,6 +71,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
                 <configuration>
                     <!-- 跨语言 conformance 测试需要知道仓库根路径来定位 Go 二进制 / Node 脚本 / Python venv。
                          默认指向 racerpc-example 的父目录（即仓库根）；CI 或本地可通过 -Drpc.project.root=... 覆盖。 -->
